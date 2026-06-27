@@ -10,6 +10,12 @@ struct KernelMemoryStatus {
     bool nxEnabled;
     bool writeProtectEnabled;
     bool kernelWxProtected;
+    bool smepSupported;
+    bool smepEnabled;
+    bool smapSupported;
+    bool smapEnabled;
+    bool umipSupported;
+    bool umipEnabled;
     uintptr_t textStart;
     uintptr_t textEnd;
     uintptr_t rodataStart;
@@ -25,6 +31,12 @@ struct KernelMemoryStatus {
 //         enables CR0.WP, and enables NX when the CPU supports it.
 // 32-bit: records that protected-mode paging permissions are not installed yet.
 void initKernelMemoryProtection();
+
+// Enable additional CR4 hardening bits (SMEP, SMAP, UMIP) when supported.
+void enableCr4Hardening();
+
+// Re-arm CR0.WP and the CR4 hardening bits. Safe to call repeatedly.
+void rearmKernelMemoryProtection();
 
 const KernelMemoryStatus& getKernelMemoryStatus();
 

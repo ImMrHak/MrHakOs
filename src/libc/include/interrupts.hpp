@@ -50,6 +50,17 @@ uint32_t timerTicks();
 uint32_t timerMillis();
 void pitSleepMs(uint32_t ms);
 
+// One-time probe (run after interrupts are enabled) that checks whether the PIT
+// IRQ0 actually advances the tick counter on this machine. Some real UEFI/GRUB
+// boots never deliver legacy IRQ0, in which case HLT-based idling would freeze.
+void calibrateTimerLiveness();
+// True once calibrateTimerLiveness() has confirmed IRQ0 is being delivered.
+bool timerInterruptsLive();
+// Idle hand-off for spin loops: halts the CPU until the next interrupt when the
+// timer IRQ is live (≈0% CPU), or falls back to a short PAUSE spin otherwise so
+// keyboard polling stays responsive on machines without a working IRQ0.
+void cpuRelax();
+
 #ifdef __cplusplus
 }
 #endif

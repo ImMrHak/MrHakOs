@@ -63,6 +63,13 @@ public:
     uint32_t beginTcpFetch(const char* host, uint16_t port, const char* path,
                            uint8_t* out, uint32_t outCap, uint32_t timeoutMs);
 
+    // Same transport, but caller supplies the full HTTP request.
+    uint32_t relayHttpFetch(const char* host, uint16_t port, const char* request,
+                            uint8_t* out, uint32_t outCap, uint32_t timeoutMs);
+
+    // Circuit state for persistent Tor mode.
+    bool circuitReady() const { return numHops > 0 && tls.established(); }
+
     void close();
 
     // ----- diagnostics -----
@@ -100,6 +107,8 @@ private:
 
     TorHop hops[3];
     int numHops = 0;
+
+    uint16_t nextStreamId_ = 5; // incrementing stream id for relayHttpFetch
 
     uint8_t keyProof[20];
 

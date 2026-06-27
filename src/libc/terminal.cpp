@@ -5,8 +5,12 @@
 #include <memory.hpp>
 #include <crypto.hpp>
 #include <tor.hpp>
+#include <spoof.hpp>
+#include <wireless.hpp>
 
 static const char* TERMINAL_HEX = "0123456789ABCDEF";
+
+extern Wireless g_wireless;
 
 // One native Tor client, kept in .bss (it embeds a TlsClient and per-hop cipher
 // state). reset() is always called before use; we never rely on a constructor
@@ -335,8 +339,9 @@ static void parseTorConsensus(const char* text, TorConsensusSummary* summary) {
 }
 
 static const uint8_t TOR_TLS_CLIENT_HELLO[] = {
-    // OpenSSL-style TLS 1.2 ClientHello accepted by Tor ORPorts.
-    // This is only a transport probe; full native Tor still needs key schedule and encrypted records.
+    // Historical TLS 1.2 transport probe retained for diagnostics only. The
+    // native Tor path below uses TlsClient's real TLS 1.3 key schedule and
+    // encrypted records.
     0x16, 0x03, 0x01, 0x01, 0x36, 0x01, 0x00, 0x01, 0x32, 0x03, 0x03, 0xe5,
     0x37, 0x62, 0x49, 0x0c, 0x17, 0x9d, 0x9e, 0xa8, 0x87, 0x50, 0x79, 0xb6,
     0x53, 0x31, 0x20, 0xe0, 0x81, 0xc4, 0x63, 0xba, 0x60, 0xb9, 0x56, 0x7c,
@@ -632,6 +637,8 @@ Terminal::Terminal() {
     torExitIdentity[0] = '\0';
     torExitIp[0] = '\0';
     torExitOrPort = 0;
+    torEnabled = false;
+    torPersistent = false;
 
     // Initialize input buffer without relying on hosted-library memset.
     volatile char* buf = inputBuffer;
@@ -688,7 +695,7 @@ void Terminal::showWelcomeBanner() {
     vga->set_color(0x08); putString("  Crypto  : ");
     vga->set_color(0x0A); putString("AES-256-GCM");
     vga->set_color(0x08); putString("  |  ");
-    vga->set_color(0x0A); putString("TLS 1.2");
+    vga->set_color(0x0A); putString("TLS 1.3");
     vga->set_color(0x08); putString("  |  ");
     vga->set_color(0x0A); putString("Zero-Trust ON");
     vga->set_color(0x08); putString("  |  ");
@@ -766,13 +773,11 @@ void Terminal::run() {
             inputBuffer[0] = '\0';
             showPrompt();
         }
-        // Do not rely solely on HLT here. Some real GRUB/USB-legacy boots do
-        // not deliver IRQ1, and a few machines also do not route the PIT/PIC as
-        // expected. A tiny pause loop keeps polling responsive for USB/laptop
-        // keyboards while avoiding a completely tight spin.
-        for (volatile int spin = 0; spin < 10000; ++spin) {
-            asm volatile("pause");
-        }
+        // Idle the core until the next interrupt. When the PIT IRQ0 is live this
+        // HLTs (≈0% CPU) and wakes every 1 ms to re-poll the keyboard and DHCP;
+        // on machines that never deliver a timer IRQ it degrades to a short
+        // PAUSE spin so USB/laptop keyboard polling stays responsive.
+        cpuRelax();
     }
 }
 
@@ -1011,6 +1016,7 @@ void Terminal::processCommand(const char* cmd) {
         putString("  mrhakos - Show MrHakOs information\n");
         putString("  kbd     - Show keyboard IRQ/poll counters for USB legacy debugging\n");
         putString("  meminfo - Show RAM-only memory protection status\n");
+        putString("  spoof   - Show this boot's randomized machine identity\n");
         putString("  mkdir   - Create a new directory\n");
         putString("  ls      - List files and directories\n");
         putString("  cd      - Change current directory\n");
@@ -1020,6 +1026,7 @@ void Terminal::processCommand(const char* cmd) {
         putString("  cp      - Copy a file\n");
         putString("  mv      - Move a file or directory\n");
         putString("  netinfo - Show detected Ethernet/PCI network state\n");
+        putString("  netup   - Bring Ethernet IPv4 online with DHCP and show the address\n");
         putString("  netpoll - Poll RTL8139 receive queue once\n");
         putString("  arping  - Resolve an IPv4 address with ARP, example: arping 10.0.2.2\n");
         putString("  ping    - Linux-like ICMP echo, example: ping example.com\n");
@@ -1032,20 +1039,34 @@ void Terminal::processCommand(const char* cmd) {
         putString("  dns     - Resolve a hostname with QEMU DNS, example: dns example.com\n");
         putString("  tcp     - Send TCP text, example: tcp 10.0.2.2 8080 hello\n");
         putString("  http    - Fetch / over TCP port 80, example: http example.com\n");
-        putString("  curl    - HTTP client: curl [-X METHOD] http://host[:port]/path [body]\n");
+        putString("  curl    - HTTP/HTTPS client: curl [-X METHOD] http[s]://host[:port]/path [body]\n");
         putString("            Methods: GET POST PUT PATCH DELETE HEAD OPTIONS TRACE CONNECT\n");
         putString("  socks5  - Tunnel TCP through an external SOCKS5 proxy (RFC 1928)\n");
         putString("            example: socks5 10.0.2.2 9050 example.com 80 http\n");
         putString("  tor     - Native Tor: consensus + descriptor + TLS + link + ntor circuit + stream\n");
         putString("            stages: tor crypto|consensus|descriptor|tls|link|circuit|stream|status\n");
-        putString("            proxy test: tor proxy [proxyIp proxyPort]\n");
+        putString("            exit IP: tor ip    onion via proxy: tor onion <host.onion> [path]\n");
+        putString("            persistent: tor on / tor off    proxy test: tor proxy [ip port]\n");
         putString("  securechat - Onion-only secure chat control, example: securechat status\n");
+        putString("  wifi      - Show detected wireless controllers and configured profile\n");
+        putString("  wifiscan  - Scan for nearby access points (requires a driver)\n");
+        putString("  wificonnect <ssid> [passphrase] - Store profile and try to join\n");
+        putString("  wifilist  - List known wireless chip IDs supported by the scanner\n");
+        putString("  shutdown  - Halt the CPU (ACPI/emulator shutdown if available)\n");
     } else if (strcmp(command, "mrhakos") == 0) {
         putString("\n");
         putString("Name: MrHakOS\n");
         putString("Author : Mohamed Hakkou\n");
         putString("Version : 5.0\n");
         putString("Description : A simple operating system using C++\n");
+        const SystemSpoofProfile& sp = getSpoofProfile();
+        if (sp.ready) {
+            putString("Host : "); putString(sp.hostname); putString("\n");
+            putString("System : "); putString(sp.manufacturer);
+            putString(" "); putString(sp.product); putString(" (spoofed)\n");
+        }
+    } else if (strcmp(command, "spoof") == 0) {
+        cmdSpoof(args);
     } else if (strcmp(command, "kbd") == 0) {
         char value[16];
         putString("\nKeyboard input counters:\n");
@@ -1078,6 +1099,9 @@ void Terminal::processCommand(const char* cmd) {
         cmdEcho(args);
     } else if (strcmp(command, "netinfo") == 0) {
         cmdNetinfo(args);
+    } else if (strcmp(command, "netup") == 0 || strcmp(command, "ipv4") == 0) {
+        putString("\nIPv4 bring-up\n");
+        if (ensureEthernetIpv4Ready(true)) cmdNetinfo(args);
     } else if (strcmp(command, "netpoll") == 0) {
         cmdNetpoll(args);
     } else if (strcmp(command, "arping") == 0) {
@@ -1108,6 +1132,16 @@ void Terminal::processCommand(const char* cmd) {
         cmdTor(args);
     } else if (strcmp(command, "securechat") == 0) {
         cmdSecureChat(args);
+    } else if (strcmp(command, "wifi") == 0) {
+        cmdWifi(args);
+    } else if (strcmp(command, "wifiscan") == 0) {
+        cmdWifiScan(args);
+    } else if (strcmp(command, "wificonnect") == 0) {
+        cmdWifiConnect(args);
+    } else if (strcmp(command, "wifilist") == 0) {
+        cmdWifiList(args);
+    } else if (strcmp(command, "shutdown") == 0 || strcmp(command, "poweroff") == 0 || strcmp(command, "halt") == 0) {
+        cmdShutdown(args);
     } else if (strcmp(command, "") == 0){
         putString("\n");
     } else if (command[0] != '\0') {
@@ -1136,6 +1170,90 @@ void Terminal::onKeypress() {
     handleKeypress();
 }
 
+void Terminal::cmdSpoof(const char* args) {
+    (void)args;
+    const SystemSpoofProfile& sp = getSpoofProfile();
+    putString("\nBoot-time system spoofer  ");
+    vga->set_color(0x08);
+    putString("(re-randomized every boot)\n");
+    vga->set_color(0x0F);
+    if (!sp.ready) {
+        putString("  Spoofer not initialized.\n");
+        return;
+    }
+    char macText[18];
+    char num[16];
+    char hex[20];
+    spoofFormatMac(sp.mac, macText, sizeof(macText));
+
+    vga->set_color(0x0B); putString("\n Network\n"); vga->set_color(0x0F);
+    putString("  MAC address  : "); putString(macText);
+    putString("  (hardware-reprogrammed, live on the wire)\n");
+    putString("  Hostname     : "); putString(sp.hostname); putString("\n");
+
+    vga->set_color(0x0B); putString(" System / SMBIOS\n"); vga->set_color(0x0F);
+    putString("  Manufacturer : "); putString(sp.manufacturer); putString("\n");
+    putString("  Product      : "); putString(sp.product); putString("\n");
+    putString("  Serial       : "); putString(sp.serial); putString("\n");
+    putString("  SKU          : "); putString(sp.sku); putString("\n");
+    putString("  System UUID  : "); putString(sp.uuid); putString("\n");
+
+    vga->set_color(0x0B); putString(" Firmware\n"); vga->set_color(0x0F);
+    putString("  BIOS vendor  : "); putString(sp.biosVendor); putString("\n");
+    putString("  BIOS version : "); putString(sp.biosVersion);
+    putString("  ("); putString(sp.biosDate); putString(")\n");
+
+    vga->set_color(0x0B); putString(" Board / chassis\n"); vga->set_color(0x0F);
+    putString("  Board serial : "); putString(sp.boardSerial); putString("\n");
+    putString("  Chassis ser. : "); putString(sp.chassisSerial); putString("\n");
+    putString("  Asset tag    : "); putString(sp.assetTag); putString("\n");
+
+    vga->set_color(0x0B); putString(" Processor\n"); vga->set_color(0x0F);
+    putString("  CPU vendor   : "); putString(sp.cpuVendor); putString("\n");
+    putString("  CPU brand    : "); putString(sp.cpuBrand); putString("\n");
+    putString("  Signature    : ");
+    u32ToHex(sp.cpuSignature, hex, sizeof(hex)); putString(hex); putString("\n");
+    putString("  Frequency    : "); u32ToDec(sp.cpuFreqMHz, num, sizeof(num)); putString(num); putString(" MHz\n");
+    putString("  Family/Model/Stepping : ");
+    u32ToDec(sp.cpuFamily, num, sizeof(num)); putString(num); putString("/");
+    u32ToDec(sp.cpuModel, num, sizeof(num)); putString(num); putString("/");
+    u32ToDec(sp.cpuStepping, num, sizeof(num)); putString(num); putString("\n");
+    putString("  Cores/Threads: ");
+    u32ToDec(sp.cpuCores, num, sizeof(num)); putString(num); putString("/");
+    u32ToDec(sp.cpuThreads, num, sizeof(num)); putString(num); putString("\n");
+
+    vga->set_color(0x0B); putString(" Memory module\n"); vga->set_color(0x0F);
+    putString("  Manufacturer : "); putString(sp.memoryManufacturer); putString("\n");
+    putString("  Serial       : "); putString(sp.memorySerial); putString("\n");
+    putString("  Part number  : "); putString(sp.memoryPartNumber); putString("\n");
+
+    vga->set_color(0x0B); putString(" Extra SMBIOS / EC\n"); vga->set_color(0x0F);
+    putString("  System ver.  : "); putString(sp.systemVersion); putString("\n");
+    putString("  EC firmware  : "); putString(sp.ecFirmwareVersion); putString("\n");
+    putString("  Chassis type : "); u32ToDec(sp.chassisType, num, sizeof(num)); putString(num); putString("\n");
+
+    vga->set_color(0x0B); putString(" Network\n"); vga->set_color(0x0F);
+    putString("  Reported NIC : "); putString(sp.nicModel); putString("\n");
+
+    vga->set_color(0x0B); putString(" Storage / memory\n"); vga->set_color(0x0F);
+    putString("  Disk model   : "); putString(sp.diskModel); putString("\n");
+    putString("  Disk serial  : "); putString(sp.diskSerial); putString("\n");
+    putString("  RAM (MiB)    : "); u32ToDec(sp.ramMib, num, sizeof(num)); putString(num); putString("\n");
+
+    vga->set_color(0x0B); putString(" Identity\n"); vga->set_color(0x0F);
+    putString("  Machine ID   : ");
+    u32ToHex(static_cast<uint32_t>(sp.machineId >> 32), hex, sizeof(hex)); putString(hex);
+    u32ToHex(static_cast<uint32_t>(sp.machineId & 0xFFFFFFFFu), hex, sizeof(hex)); putString(hex + 2);
+    putString("\n");
+    putString("  Boot seed    : ");
+    u32ToHex(sp.bootSeed, hex, sizeof(hex)); putString(hex); putString("\n");
+    vga->set_color(0x08);
+    putString("  Note: CPUID/SMBIOS ROM are read-only in hardware; these are the\n");
+    putString("  values MrHakOS reports. The MAC is the one identifier changed in\n");
+    putString("  the device itself, so it is spoofed on the physical wire.\n");
+    vga->set_color(0x0F);
+}
+
 // Command handler methods
 void Terminal::cmdMeminfo(const char* args) {
     (void)args;
@@ -1145,6 +1263,9 @@ void Terminal::cmdMeminfo(const char* args) {
     putString("  Storage policy: RAM-only tmpfs-style filesystem; no disk persistence by default\n");
     putString("  Paging: "); putString(mem.pagingActive ? "active\n" : "not active in this build path\n");
     putString("  CR0.WP supervisor write-protect: "); putString(mem.writeProtectEnabled ? "enabled\n" : "not enabled\n");
+    putString("  SMEP supported/enabled: "); putString(mem.smepSupported ? (mem.smepEnabled ? "yes/yes\n" : "yes/no\n") : "no\n");
+    putString("  SMAP supported/enabled: "); putString(mem.smapSupported ? (mem.smapEnabled ? "yes/yes\n" : "yes/no\n") : "no\n");
+    putString("  UMIP supported/enabled: "); putString(mem.umipSupported ? (mem.umipEnabled ? "yes/yes\n" : "yes/no\n") : "no\n");
     putString("  NX support: "); putString(mem.nxSupported ? "yes\n" : "no/unknown\n");
     putString("  NX enabled: "); putString(mem.nxEnabled ? "yes\n" : "no\n");
     putString("  Kernel W^X policy: "); putString(mem.kernelWxProtected ? "installed\n" : "not installed yet\n");
@@ -1584,7 +1705,7 @@ void Terminal::cmdArping(const char* args) {
 
 void Terminal::cmdPing(const char* args) {
     putString("\n");
-    if (!network) { putString("Network subsystem unavailable\n"); return; }
+    if (!ensureEthernetIpv4Ready(true)) return;
 
     static char host[96];
     int i = 0; while (args[i] == ' ') i++;
@@ -1725,7 +1846,7 @@ void Terminal::cmdRoute(const char* args) {
 
 void Terminal::cmdTraceroute(const char* args) {
     putString("\n");
-    if (!network) { putString("Network subsystem unavailable\n"); return; }
+    if (!ensureEthernetIpv4Ready(true)) return;
     static char host[96];
     int i = 0; while (args[i] == ' ') i++;
     int h = 0; while (args[i] != ' ' && args[i] != '\0' && h < 95) host[h++] = args[i++]; host[h] = '\0';
@@ -1758,10 +1879,7 @@ void Terminal::cmdTraceroute(const char* args) {
 
 void Terminal::cmdUdp(const char* args) {
     putString("\n");
-    if (!network) {
-        putString("Network subsystem unavailable\n");
-        return;
-    }
+    if (!ensureEthernetIpv4Ready(true)) return;
 
     static char ipText[32];
     static char message[96];
@@ -1805,10 +1923,7 @@ void Terminal::cmdUdp(const char* args) {
 
 void Terminal::cmdDns(const char* args) {
     putString("\n");
-    if (!network) {
-        putString("Network subsystem unavailable\n");
-        return;
-    }
+    if (!ensureEthernetIpv4Ready(true)) return;
 
     static char hostname[128];
     int i = 0;
@@ -1845,7 +1960,7 @@ void Terminal::cmdDns(const char* args) {
 
 void Terminal::cmdTcp(const char* args) {
     putString("\n");
-    if (!network) { putString("Network subsystem unavailable\n"); return; }
+    if (!ensureEthernetIpv4Ready(true)) return;
 
     static char hostText[64]; static char portText[8]; static char message[128];
     int i = 0; while (args[i] == ' ') i++;
@@ -1872,7 +1987,7 @@ void Terminal::cmdTcp(const char* args) {
 
 void Terminal::cmdHttp(const char* args) {
     putString("\n");
-    if (!network) { putString("Network subsystem unavailable\n"); return; }
+    if (!ensureEthernetIpv4Ready(true)) return;
     static char host[64]; static char req[180]; static char resp[512];
     int i = 0; while (args[i] == ' ') i++;
     int h = 0; while (args[i] != ' ' && args[i] != '\0' && h < 63) host[h++] = args[i++]; host[h] = '\0';
@@ -1918,13 +2033,15 @@ static void appendDec(char* out, int* pos, int cap, uint32_t value) {
     appendStr(out, pos, cap, tmp);
 }
 
+static const char* socks5PhaseName(uint8_t phase);
+
 void Terminal::cmdCurl(const char* args) {
-    putString("\nMrHakOS curl HTTP client\n");
-    putString("  Transport: direct HTTP over TCP only; HTTPS/TLS URL fetch is not implemented yet\n");
-    if (!network) { putString("  Network subsystem unavailable\n"); return; }
-    const NetworkInfo& info = network->getInfo();
-    if (!info.rtl8139Present || !info.rxEnabled) { putString("  Network: blocked; Ethernet is not online\n"); return; }
-    if (info.ipAddress == 0 || info.gatewayIp == 0) { putString("  Network: blocked; run dhcp first\n"); return; }
+    putString("\nMrHakOS curl HTTP/HTTPS client\n");
+    putString("  Transport: direct TCP, optional TLS 1.3 for https:// URLs\n");
+    putString("  Proxy: -x socks5://host:port or --socks5 host:port for HTTP (remote DNS)\n");
+    putString("  Tor: run `tor on` first; HTTP curl requests then use the native 3-hop circuit\n");
+    putString("  TLS note: encrypted transport only; CA certificate validation is not implemented yet\n");
+    if (!ensureEthernetIpv4Ready(true)) return;
 
     static char method[12];
     static char url[128];
@@ -1933,14 +2050,79 @@ void Terminal::cmdCurl(const char* args) {
     static char path[96];
     static char req[1024];
     static char resp[2048];
+    static char proxyHost[64];
+    static char proxyText[24];
     method[0] = 'G'; method[1] = 'E'; method[2] = 'T'; method[3] = '\0';
     url[0] = '\0'; body[0] = '\0'; host[0] = '\0'; path[0] = '/'; path[1] = '\0';
+    proxyHost[0] = '\0'; proxyText[0] = '\0';
+    uint16_t proxyPort = 1080;
+    bool useSocks5 = false;
+
+    // Scan for SOCKS5 proxy option before positional parsing.
+    const char* p = args;
+    while (*p) {
+        while (*p == ' ') p++;
+        if ((*p == '-' && p[1] == 'x') || (p[0] == '-' && p[1] == '-' && p[2] == 's' && p[3] == 'o')) {
+            bool longOpt = (p[1] == '-');
+            p += longOpt ? 8 : 2;
+            while (*p == ' ') p++;
+            const char* start = p;
+            // For -x, accept "socks5://host:port"; for --socks5, accept "host:port".
+            if (!longOpt && p[0] == 's' && p[1] == 'o' && p[2] == 'c' && p[3] == 'k' && p[4] == 's') {
+                while (*p && *p != ':') p++;
+                if (*p == ':') { p++; if (*p == '/' && p[1] == '/') p += 2; }
+            }
+            int h = 0;
+            while (*p && *p != ':' && *p != ' ' && h < 63) proxyHost[h++] = *p++;
+            proxyHost[h] = '\0';
+            if (*p == ':') {
+                p++;
+                uint32_t pp = 0;
+                while (*p >= '0' && *p <= '9') { pp = pp * 10u + static_cast<uint32_t>(*p - '0'); p++; }
+                if (pp > 0 && pp <= 65535) proxyPort = static_cast<uint16_t>(pp);
+            }
+            if (proxyHost[0]) useSocks5 = true;
+            (void)start;
+        } else {
+            while (*p && *p != ' ') p++;
+        }
+        while (*p == ' ') p++;
+    }
+
+    // Remove the proxy option from args so positional parsing sees URL first.
+    static char filtered[512];
+    int a = 0, f = 0;
+    while (args[a] && f < 511) {
+        while (args[a] == ' ') {
+            if (f == 0 || filtered[f - 1] != ' ') filtered[f++] = ' ';
+            a++;
+            if (f >= 511) break;
+        }
+        if (f >= 511) break;
+        bool isProxyOpt = false;
+        if (args[a] == '-' && args[a + 1] == 'x') isProxyOpt = true;
+        if (args[a] == '-' && args[a + 1] == '-' && args[a + 2] == 's' && args[a + 3] == 'o') isProxyOpt = true;
+        if (isProxyOpt) {
+            bool longOpt = (args[a + 1] == '-');
+            a += longOpt ? 8 : 2;
+            while (args[a] == ' ') a++;
+            while (args[a] && args[a] != ' ') a++;
+            continue;
+        }
+        while (args[a] && args[a] != ' ' && f < 511) filtered[f++] = args[a++];
+    }
+    filtered[f] = '\0';
+    args = filtered;
 
     int i = 0;
     while (args[i] == ' ') i++;
     if (args[i] == '\0') {
         putString("  Usage:\n");
         putString("    curl http://host[:port]/path\n");
+        putString("    curl https://host[:port]/path\n");
+        putString("    curl -x socks5://host:port http://host/path\n");
+        putString("    curl --socks5 host:port http://host/path\n");
+        putString("    curl http://host/path        (uses Tor if `tor on` is active)\n");
         putString("    curl -X POST http://host/path body\n");
         putString("    curl POST http://host/path body\n");
         putString("  Methods: GET POST PUT PATCH DELETE HEAD OPTIONS TRACE CONNECT\n");
@@ -1979,11 +2161,12 @@ void Terminal::cmdCurl(const char* args) {
     if (url[0] == '\0') { putString("  URL missing\n"); return; }
 
     const char* purl = url;
+    bool https = false;
     if (lineStartsWith(purl, "http://")) purl += 7;
-    else if (lineStartsWith(purl, "https://")) { putString("  HTTPS URL blocked: kernel TLS fetch is not implemented yet\n"); return; }
+    else if (lineStartsWith(purl, "https://")) { purl += 8; https = true; }
 
     int h = 0;
-    uint32_t port = 80;
+    uint32_t port = https ? 443 : 80;
     while (*purl && *purl != '/' && *purl != ':' && h < 63) host[h++] = *purl++;
     host[h] = '\0';
     if (*purl == ':') {
@@ -1998,6 +2181,131 @@ void Terminal::cmdCurl(const char* args) {
         path[pp] = '\0';
     }
     if (host[0] == '\0') { putString("  Host missing\n"); return; }
+
+    if (useSocks5) {
+        uint32_t proxyIp = 0;
+        if (!network->parseIp(proxyHost, &proxyIp)) {
+            putString("  Resolving SOCKS5 proxy host "); putString(proxyHost); putString("...\n");
+            if (!network->resolveDnsA(proxyHost, &proxyIp)) { putString("  SOCKS5 proxy DNS lookup failed\n"); return; }
+        }
+        if (https) {
+            putString("  HTTPS over SOCKS5 is not implemented yet; use http:// for now\n");
+            return;
+        }
+        int r = 0;
+        appendStr(req, &r, sizeof(req), method);
+        appendStr(req, &r, sizeof(req), " ");
+        appendStr(req, &r, sizeof(req), path);
+        appendStr(req, &r, sizeof(req), " HTTP/1.0\r\nHost: ");
+        appendStr(req, &r, sizeof(req), host);
+        appendStr(req, &r, sizeof(req), "\r\nUser-Agent: MrHakOS-curl/0.1\r\nConnection: close\r\n");
+        if (body[0] && (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "PATCH") == 0 || strcmp(method, "DELETE") == 0)) {
+            appendStr(req, &r, sizeof(req), "Content-Type: text/plain\r\nContent-Length: ");
+            appendDec(req, &r, sizeof(req), static_cast<uint32_t>(b));
+            appendStr(req, &r, sizeof(req), "\r\n");
+        }
+        appendStr(req, &r, sizeof(req), "\r\n");
+        if (body[0] && (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "PATCH") == 0 || strcmp(method, "DELETE") == 0)) {
+            appendStr(req, &r, sizeof(req), body);
+        }
+        network->formatIp(proxyIp, proxyText, sizeof(proxyText));
+        putString("  SOCKS5 proxy: "); putString(proxyText); putString(":");
+        static char num[16]; u32ToDec(proxyPort, num, sizeof(num)); putString(num); putString("\n");
+        putString("  HTTP "); putString(method); putString(" http://"); putString(host); putString(path); putString(" via SOCKS5...\n");
+        static uint8_t sreq[1024]; static uint8_t sresp[2048]; static uint16_t srespLen;
+        if (static_cast<uint16_t>(r) > sizeof(sreq)) { putString("  Request too long\n"); return; }
+        for (int k = 0; k < r; k++) sreq[k] = static_cast<uint8_t>(req[k]);
+        Socks5Result res;
+        bool ok = network->socks5Connect(proxyIp, proxyPort, host, 0u, static_cast<uint16_t>(port),
+                                         static_cast<const char*>(0), static_cast<const char*>(0),
+                                         sreq, static_cast<uint16_t>(r), sresp, static_cast<uint16_t>(sizeof(sresp) - 1), &srespLen, &res);
+        putString("  Proxy TCP: "); putString(res.tcpConnected ? "connected\n" : "failed\n");
+        if (res.methodSelected) {
+            putString("  SOCKS method: ");
+            if (res.method == 0x00) putString("no-auth\n");
+            else if (res.method == 0x02) putString("username/password\n");
+            else if (res.method == 0xFF) putString("none acceptable\n");
+            else putString("unknown\n");
+        }
+        putString("  CONNECT "); putString(host); putString(":"); u32ToDec(static_cast<uint16_t>(port), num, sizeof(num)); putString(num);
+        putString(": "); putString(res.connectOk ? "succeeded\n" : "failed\n");
+        if (!ok || !res.connectOk) {
+            putString("  Stopped at: "); putString(socks5PhaseName(res.failPhase)); putString("\n");
+            return;
+        }
+        sresp[srespLen < sizeof(sresp) ? srespLen : sizeof(sresp) - 1] = 0;
+        putString(reinterpret_cast<const char*>(sresp)); putString("\n");
+        Serial::writeString("[curl] SOCKS5 response received\n");
+        Serial::writeString(reinterpret_cast<const char*>(sresp));
+        Serial::writeString("\n");
+        static char num2[16]; u32ToDec(res.appResponseLen, num2, sizeof(num2)); putString("  Response bytes: "); putString(num2); putString("\n");
+        return;
+    }
+
+    if (torEnabled) {
+        if (https) {
+            putString("  HTTPS over native Tor is not implemented yet; use http:// for now\n");
+            return;
+        }
+        if (!g_tor.circuitReady()) {
+            putString("  Tor circuit is not ready; run `tor on` first\n");
+            return;
+        }
+        int r = 0;
+        appendStr(req, &r, sizeof(req), method);
+        appendStr(req, &r, sizeof(req), " ");
+        appendStr(req, &r, sizeof(req), path);
+        appendStr(req, &r, sizeof(req), " HTTP/1.0\r\nHost: ");
+        appendStr(req, &r, sizeof(req), host);
+        appendStr(req, &r, sizeof(req), "\r\nUser-Agent: MrHakOS-curl/0.1\r\nConnection: close\r\n");
+        if (body[0] && (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "PATCH") == 0 || strcmp(method, "DELETE") == 0)) {
+            appendStr(req, &r, sizeof(req), "Content-Type: text/plain\r\nContent-Length: ");
+            appendDec(req, &r, sizeof(req), static_cast<uint32_t>(b));
+            appendStr(req, &r, sizeof(req), "\r\n");
+        }
+        appendStr(req, &r, sizeof(req), "\r\n");
+        if (body[0] && (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "PATCH") == 0 || strcmp(method, "DELETE") == 0)) {
+            appendStr(req, &r, sizeof(req), body);
+        }
+        putString("  HTTP "); putString(method); putString(" http://"); putString(host); putString(path);
+        putString(" via native Tor 3-hop circuit...\n");
+        static uint8_t tresp[4096];
+        uint32_t n = g_tor.relayHttpFetch(host, static_cast<uint16_t>(port), req, tresp, sizeof(tresp) - 1, 15000);
+        if (n == 0) {
+            putString("  curl: Tor relay fetch failed\n");
+            return;
+        }
+        tresp[n] = 0;
+        putString(reinterpret_cast<const char*>(tresp)); putString("\n");
+        Serial::writeString("[curl] response via native Tor:\n");
+        Serial::writeString(reinterpret_cast<const char*>(tresp));
+        Serial::writeString("\n");
+        if (strcmp(host, "api.ipify.org") == 0) {
+            const char* text = reinterpret_cast<const char*>(tresp);
+            const char* payload = text;
+            for (uint32_t j = 0; j + 3 < n; j++) {
+                if (tresp[j] == '\r' && tresp[j + 1] == '\n' && tresp[j + 2] == '\r' && tresp[j + 3] == '\n') {
+                    payload = reinterpret_cast<const char*>(tresp + j + 4);
+                    break;
+                }
+            }
+            static char ipText[40];
+            int ipn = 0;
+            for (int j = 0; payload[j] && ipn < 39; j++) {
+                char c = payload[j];
+                if ((c >= '0' && c <= '9') || c == '.') ipText[ipn++] = c;
+                else if (ipn > 0) break;
+            }
+            ipText[ipn] = '\0';
+            if (ipText[0]) {
+                putString("  Your Tor exit/public IP: "); putString(ipText); putString("\n");
+                Serial::writeString("[curl] public IP over Tor exit: ");
+                Serial::writeString(ipText);
+                Serial::writeString("\n");
+            }
+        }
+        return;
+    }
 
     uint32_t ip = 0;
     if (!network->parseIp(host, &ip)) {
@@ -2029,12 +2337,43 @@ void Terminal::cmdCurl(const char* args) {
     }
 
     static char num[16];
-    putString("  HTTP "); putString(method); putString(" http://"); putString(host); putString(path); putString(" ...\n");
-    bool ok = network->tcpRequestText(ip, static_cast<uint16_t>(port), req, resp, sizeof(resp));
-    if (!ok) { putString("  curl: TCP request failed\n"); return; }
+    putString("  "); putString(https ? "HTTPS" : "HTTP"); putString(" "); putString(method); putString(" ");
+    putString(https ? "https://" : "http://"); putString(host); putString(path); putString(" ...\n");
+    if (!https) {
+        bool ok = network->tcpRequestText(ip, static_cast<uint16_t>(port), req, resp, sizeof(resp));
+        if (!ok) { putString("  curl: TCP request failed\n"); return; }
+        u32ToDec(static_cast<uint32_t>(r), num, sizeof(num)); putString("  Request bytes: "); putString(num); putString("\n");
+        if (resp[0]) { putString(resp); putString("\n"); }
+        else putString("  Connected, but no HTTP data received\n");
+        return;
+    }
+
+    if (!network->tcpStreamOpen(ip, static_cast<uint16_t>(port))) { putString("  curl: TCP connect failed\n"); return; }
+    TlsClient tls;
+    tls.reset(network);
+    tls.setServerName(host);
+    if (!tls.handshake(15000)) {
+        putString("  curl: TLS handshake failed at "); putString(tls.stageName()); putString("\n");
+        network->tcpStreamClose();
+        return;
+    }
+    if (!tls.write(reinterpret_cast<const uint8_t*>(req), static_cast<uint32_t>(r))) {
+        putString("  curl: TLS write failed\n");
+        network->tcpStreamClose();
+        return;
+    }
     u32ToDec(static_cast<uint32_t>(r), num, sizeof(num)); putString("  Request bytes: "); putString(num); putString("\n");
-    if (resp[0]) { putString(resp); putString("\n"); }
-    else putString("  Connected, but no HTTP data received\n");
+    static uint8_t tlsBuf[512];
+    uint32_t total = 0;
+    for (int chunk = 0; chunk < 16; chunk++) {
+        uint32_t n = tls.read(tlsBuf, sizeof(tlsBuf), 3000);
+        if (n == 0) break;
+        total += n;
+        for (uint32_t k = 0; k < n; k++) putChar(static_cast<char>(tlsBuf[k]));
+    }
+    putString("\n");
+    u32ToDec(total, num, sizeof(num)); putString("  HTTPS response bytes: "); putString(num); putString("\n");
+    network->tcpStreamClose();
 }
 
 static bool parsePort16(const char* text, uint16_t* out) {
@@ -2081,15 +2420,45 @@ static const char* socks5PhaseName(uint8_t phase) {
     }
 }
 
+bool Terminal::ensureEthernetIpv4Ready(bool autoDhcp) {
+    if (!network) {
+        putString("  Network: unavailable\n");
+        return false;
+    }
+
+    const NetworkInfo& info = network->getInfo();
+    if (!info.rtl8139Present || !info.rxEnabled) {
+        putString("  Network: blocked; Ethernet is not online\n");
+        return false;
+    }
+    if (info.ipAddress != 0 && info.gatewayIp != 0) {
+        return true;
+    }
+
+    if (!autoDhcp) {
+        putString("  Network: blocked; run dhcp first\n");
+        return false;
+    }
+
+    putString("  Network: Ethernet is online but IPv4 is not configured; running DHCP...\n");
+    if (!network->dhcpDiscover()) {
+        putString("  Network: DHCP failed; network command remains blocked fail-closed\n");
+        return false;
+    }
+    char ipText[16];
+    char gwText[16];
+    network->formatIp(network->getInfo().ipAddress, ipText, sizeof(ipText));
+    network->formatIp(network->getInfo().gatewayIp, gwText, sizeof(gwText));
+    putString("  Network: DHCP OK ip="); putString(ipText); putString(" gateway="); putString(gwText); putString("\n");
+    return true;
+}
+
 void Terminal::cmdSocks5(const char* args) {
     putString("\nSOCKS5 proxy tunnel\n");
     putString("  Transport: TCP CONNECT through an external SOCKS5 proxy (RFC 1928 / 1929)\n");
     putString("  Link: runs over the DHCP-configured Ethernet; domain targets resolve at the proxy\n");
 
-    if (!network) { putString("  Network subsystem unavailable\n"); return; }
-    const NetworkInfo& info = network->getInfo();
-    if (!info.rtl8139Present || !info.rxEnabled) { putString("  Network: blocked; Ethernet is not online\n"); return; }
-    if (info.ipAddress == 0 || info.gatewayIp == 0) { putString("  Network: blocked; run dhcp first\n"); return; }
+    if (!ensureEthernetIpv4Ready(true)) return;
 
     static char username[64];
     static char password[64];
@@ -2257,7 +2626,7 @@ void Terminal::cmdTor(const char* args) {
         putString("  AES-128-GCM (NIST):      "); putString(ok ? "PASS\n" : "FAIL\n");
         putString("  X25519 (RFC 7748):       "); putString(ok ? "PASS\n" : "FAIL\n");
         putString("  HKDF-SHA256 (RFC 5869):  "); putString(ok ? "PASS\n" : "FAIL\n");
-        putString("  These drive: TLS 1.2 records, ntor CREATE2/CREATED2, RELAY-cell AES-CTR + SHA-1\n");
+        putString("  These drive: TLS 1.3 records, ntor CREATE2/CREATED2, RELAY-cell AES-CTR + SHA-1\n");
         return;
     }
 
@@ -2266,19 +2635,10 @@ void Terminal::cmdTor(const char* args) {
         return;
     }
 
-    const NetworkInfo& info = network->getInfo();
-    if (!info.rtl8139Present || !info.rxEnabled) {
-        putString("  Network: blocked; Ethernet is not online\n");
-        return;
-    }
-    if (info.ipAddress == 0 || info.gatewayIp == 0) {
-        putString("  Network: blocked; run dhcp first\n");
-        return;
-    }
-
     static char firstArg[64];
     static char secondArg[16];
     static char thirdArg[16];
+    static char num[16];
     firstArg[0] = '\0';
     secondArg[0] = '\0';
     thirdArg[0] = '\0';
@@ -2297,6 +2657,79 @@ void Terminal::cmdTor(const char* args) {
     thirdArg[ta] = '\0';
 
     bool proxyMode = (strcmp(firstArg, "proxy") == 0 || strcmp(firstArg, "socks") == 0 || strcmp(firstArg, "socks5") == 0);
+
+    if (strcmp(firstArg, "status") != 0 && !ensureEthernetIpv4Ready(true)) {
+        return;
+    }
+
+    if (strcmp(firstArg, "ip") == 0 || strcmp(firstArg, "exitip") == 0) {
+        putString("  Checking public IP through a native 3-hop Tor exit circuit...\n");
+        cmdTorAnon("anon api.ipify.org /?format=json");
+        return;
+    }
+
+    if (strcmp(firstArg, "on") == 0 || strcmp(firstArg, "start") == 0) {
+        cmdTorOn();
+        return;
+    }
+
+    if (strcmp(firstArg, "off") == 0 || strcmp(firstArg, "stop") == 0 || strcmp(firstArg, "disconnect") == 0) {
+        cmdTorOff();
+        return;
+    }
+
+    if (strcmp(firstArg, "onion") == 0) {
+        static char onionHost[96];
+        static char onionPath[96];
+        static char onionProxy[24];
+        static char onionPortText[8];
+        onionHost[0] = '\0'; onionPath[0] = '/'; onionPath[1] = '\0';
+        const char* dp = "10.0.2.2"; int ci = 0; while (dp[ci] && ci < 23) { onionProxy[ci] = dp[ci]; ci++; } onionProxy[ci] = '\0';
+        onionPortText[0] = '9'; onionPortText[1] = '0'; onionPortText[2] = '5'; onionPortText[3] = '0'; onionPortText[4] = '\0';
+
+        int q = 0; while (args[q] == ' ') q++;
+        while (args[q] && args[q] != ' ') q++; // skip onion
+        while (args[q] == ' ') q++;
+        int oh = 0; while (args[q] && args[q] != ' ' && oh < 95) onionHost[oh++] = args[q++]; onionHost[oh] = '\0';
+        while (args[q] == ' ') q++;
+        if (args[q] == '/') { int op = 0; while (args[q] && args[q] != ' ' && op < 95) onionPath[op++] = args[q++]; onionPath[op] = '\0'; while (args[q] == ' ') q++; }
+        if (args[q]) { int pi = 0; while (args[q] && args[q] != ' ' && pi < 23) onionProxy[pi++] = args[q++]; onionProxy[pi] = '\0'; while (args[q] == ' ') q++; }
+        if (args[q]) { int pp = 0; while (args[q] && args[q] != ' ' && pp < 7) onionPortText[pp++] = args[q++]; onionPortText[pp] = '\0'; }
+        if (!onionHost[0]) {
+            putString("  Usage: tor onion <service.onion> [path] [proxyIp proxyPort]\n");
+            putString("  Uses an external Tor SOCKS5 proxy for onion services; default proxy is 10.0.2.2:9050\n");
+            return;
+        }
+        uint32_t proxyIp = 0; uint16_t proxyPort = 9050;
+        if (!network->parseIp(onionProxy, &proxyIp) || !parsePort16(onionPortText, &proxyPort)) {
+            putString("  Onion proxy address invalid. Example: tor onion exampleonionaddress.onion / 10.0.2.2 9050\n");
+            return;
+        }
+        static uint8_t onionReq[384];
+        static uint8_t onionResp[2048];
+        int r = 0;
+        appendStr(reinterpret_cast<char*>(onionReq), &r, sizeof(onionReq), "GET ");
+        appendStr(reinterpret_cast<char*>(onionReq), &r, sizeof(onionReq), onionPath);
+        appendStr(reinterpret_cast<char*>(onionReq), &r, sizeof(onionReq), " HTTP/1.0\r\nHost: ");
+        appendStr(reinterpret_cast<char*>(onionReq), &r, sizeof(onionReq), onionHost);
+        appendStr(reinterpret_cast<char*>(onionReq), &r, sizeof(onionReq), "\r\nUser-Agent: MrHakOS-Onion/0.1\r\nConnection: close\r\n\r\n");
+        Socks5Result res; uint16_t respLen = 0;
+        putString("  Onion tunnel via Tor SOCKS5 proxy "); putString(onionProxy); putString(":"); putString(onionPortText); putString(" -> "); putString(onionHost); putString("\n");
+        bool ok = network->socks5Connect(proxyIp, proxyPort, onionHost, 0u, 80,
+                                         static_cast<const char*>(0), static_cast<const char*>(0),
+                                         onionReq, static_cast<uint16_t>(r),
+                                         onionResp, static_cast<uint16_t>(sizeof(onionResp) - 1), &respLen, &res);
+        if (!ok || !res.connectOk) {
+            putString("  Onion tunnel failed at: "); putString(socks5PhaseName(res.failPhase)); putString("\n");
+            putString("  Result: fail-closed; no clearnet DNS or direct TCP fallback attempted\n");
+            return;
+        }
+        onionResp[respLen < sizeof(onionResp) ? respLen : sizeof(onionResp) - 1] = 0;
+        static char num[16]; u32ToDec(res.appResponseLen, num, sizeof(num));
+        putString("  Onion response bytes through Tor proxy: "); putString(num); putString("\n");
+        putString(reinterpret_cast<const char*>(onionResp)); putString("\n");
+        return;
+    }
 
     if (proxyMode) {
         uint32_t proxyIp = 0;
@@ -2425,7 +2858,7 @@ void Terminal::cmdTor(const char* args) {
             }
         }
         putString("  Circuits: ");
-        putString(torCircuitsReady ? "ready\n" : "not implemented yet\n");
+        putString(torCircuitsReady ? "ready\n" : "not ready yet\n");
         putString("  Next command: ");
         if (!torDirectoryReachable) putString("tor consensus\n");
         else if (!torTlsReady) putString("tor tls\n");
@@ -2442,7 +2875,7 @@ void Terminal::cmdTor(const char* args) {
         putString("  AES-128-GCM (NIST):      "); putString(ok ? "PASS\n" : "FAIL\n");
         putString("  X25519 (RFC 7748):       "); putString(ok ? "PASS\n" : "FAIL\n");
         putString("  HKDF-SHA256 (RFC 5869):  "); putString(ok ? "PASS\n" : "FAIL\n");
-        putString("  These drive: TLS 1.2 records, ntor CREATE2/CREATED2, RELAY-cell AES-CTR + SHA-1\n");
+        putString("  These drive: TLS 1.3 records, ntor CREATE2/CREATED2, RELAY-cell AES-CTR + SHA-1\n");
         return;
     }
 
@@ -2474,7 +2907,7 @@ void Terminal::cmdTor(const char* args) {
         uint32_t guardIp = 0;
         if (!network->parseIp(torSelectedIp, &guardIp)) { putString("  TLS: blocked; selected Guard IP is invalid\n"); return; }
         static char num[16];
-        putString("  Native TLS 1.2 to guard "); putString(torSelectedNickname);
+        putString("  Native TLS 1.3 to guard "); putString(torSelectedNickname);
         putString(" "); putString(torSelectedIp); putString(":");
         u32ToDec(torSelectedOrPort, num, sizeof(num)); putString(num); putString("\n");
         g_tor.reset(network);
@@ -2582,32 +3015,60 @@ void Terminal::cmdTor(const char* args) {
     if (!wantConsensus) {
         putString("  Usage:\n");
         putString("    tor                - full native bootstrap: consensus + circuit + stream\n");
+        putString("    tor on             - build a persistent 3-hop Tor circuit (curl then uses Tor)\n");
+        putString("    tor off            - tear down the persistent circuit and go back to direct IP\n");
         putString("    tor status         - show bootstrap state\n");
         putString("    tor crypto         - run crypto known-answer self-tests\n");
         putString("    tor consensus      - fetch consensus, pick a guard\n");
         putString("    tor descriptor     - fetch the guard's ntor onion key\n");
-        putString("    tor tls            - native TLS 1.2 handshake to the guard ORPort\n");
+        putString("    tor tls            - native TLS 1.3 handshake to the guard ORPort\n");
         putString("    tor link           - Tor link handshake (VERSIONS/CERTS/NETINFO)\n");
         putString("    tor circuit        - build a verified ntor circuit to the guard\n");
         putString("    tor stream         - circuit + RELAY directory stream\n");
         putString("    tor anon [host path] - 3-hop Guard/Middle/Exit + arbitrary HTTP stream\n");
+        putString("    tor ip             - show public IP through native 3-hop Tor exit\n");
+        putString("    tor onion <host.onion> [path] [proxyIp proxyPort] - onion via Tor SOCKS5 proxy\n");
         putString("    tor proxy [ip port]- optional external SOCKS5 path\n");
         return;
     }
 
-    uint32_t authorityIp = 0;
-    network->parseIp("128.31.0.39", &authorityIp); // moria1 Tor directory authority
     static char response[32768];
-    static const char request[] =
-        "GET /tor/status-vote/current/consensus HTTP/1.0\r\n"
-        "Host: 128.31.0.39\r\n"
-        "Connection: close\r\n\r\n";
-
-    putString("  Connecting to Tor directory authority moria1 128.31.0.39:9131...\n");
-    bool ok = network->tcpRequestText(authorityIp, 9131, request, response, sizeof(response));
+    struct Auth { const char* name; const char* ip; uint16_t port; const char* host; };
+    static const Auth auths[] = {
+        { "moria1", "128.31.0.39", 9131, "128.31.0.39" },
+        { "tor26", "86.59.21.38", 80, "86.59.21.38" },
+        { "gabelmoo", "131.188.40.189", 80, "131.188.40.189" },
+        { "dizum", "45.66.33.45", 80, "45.66.33.45" },
+        { "Faravahar", "154.35.175.225", 80, "154.35.175.225" },
+    };
+    static const int authCount = sizeof(auths) / sizeof(auths[0]);
+    bool ok = false;
+    for (int ai = 0; ai < authCount && !ok; ai++) {
+        uint32_t aip = 0;
+        if (!network->parseIp(auths[ai].ip, &aip)) continue;
+        static char req[256];
+        int r = 0;
+        appendStr(req, &r, sizeof(req), "GET /tor/status-vote/current/consensus HTTP/1.0\r\nHost: ");
+        appendStr(req, &r, sizeof(req), auths[ai].host);
+        appendStr(req, &r, sizeof(req), "\r\nConnection: close\r\n\r\n");
+        putString("  Connecting to Tor directory authority "); putString(auths[ai].name);
+        putString(" "); putString(auths[ai].ip); putString(":");
+        u32ToDec(auths[ai].port, num, sizeof(num)); putString(num); putString("...\n");
+        ok = network->tcpRequestText(aip, auths[ai].port, req, response, sizeof(response));
+        if (ok && !textContains(response, "network-status-version") &&
+            !textContains(response, "HTTP/1.0 200") && !textContains(response, "HTTP/1.1 200")) {
+            ok = false;
+        }
+        if (!ok) {
+            putString("    (trying fallback)\n");
+            Serial::writeString("[tor] directory authority ");
+            Serial::writeString(auths[ai].name);
+            Serial::writeString(" unreachable or invalid response, trying next\n");
+        }
+    }
     if (!ok) {
         torDirectoryReachable = false;
-        putString("  Directory: TCP/HTTP request failed\n");
+        putString("  Directory: all TCP/HTTP requests failed\n");
         putString("  Status: not connected to Tor yet\n");
         return;
     }
@@ -2826,6 +3287,114 @@ void Terminal::cmdTorNative(bool withStream, bool guardReady) {
     g_tor.close();
 }
 
+bool Terminal::buildTorThreeHop() {
+    static char num[16];
+    static uint8_t guardKey[32];
+    static uint8_t middleKey[32];
+    static uint8_t exitKey[32];
+
+    if (!torSelectedIdentity[0] || !torMiddleIdentity[0] || !torExitIdentity[0]) {
+        putString("  Need Guard/Middle/Exit candidates; running tor consensus first...\n");
+        cmdTor("consensus");
+    }
+    if (!torSelectedIdentity[0] || !torMiddleIdentity[0] || !torExitIdentity[0]) {
+        putString("  3-hop circuit: blocked; consensus sample did not include all roles\n");
+        Serial::writeString("[tor] 3-hop candidate selection failed\n");
+        return false;
+    }
+
+    uint8_t guardId[20], middleId[20], exitId[20];
+    if (tb64dec(torSelectedIdentity, guardId, 20) != 20 ||
+        tb64dec(torMiddleIdentity, middleId, 20) != 20 ||
+        tb64dec(torExitIdentity, exitId, 20) != 20) {
+        putString("  3-hop circuit: blocked; relay identity decode failed\n");
+        return false;
+    }
+    uint32_t guardIp = 0, middleIp = 0, exitIp = 0, dirIp = 0;
+    network->parseIp("128.31.0.39", &dirIp);
+    if (!network->parseIp(torSelectedIp, &guardIp) || !network->parseIp(torMiddleIp, &middleIp) || !network->parseIp(torExitIp, &exitIp)) {
+        putString("  3-hop circuit: blocked; relay IP parse failed\n");
+        return false;
+    }
+
+    putString("  Native 3-hop anonymous circuit (Guard -> Middle -> Exit)\n");
+    putString("  Policy: no SOCKS fallback, no direct DNS/HTTP fallback\n");
+    putString("  Guard: "); putString(torSelectedNickname); putString(" "); putString(torSelectedIp); putString(":");
+    u32ToDec(torSelectedOrPort, num, sizeof(num)); putString(num); putString("\n");
+    putString("  Middle: "); putString(torMiddleNickname); putString(" "); putString(torMiddleIp); putString(":");
+    u32ToDec(torMiddleOrPort, num, sizeof(num)); putString(num); putString("\n");
+    putString("  Exit: "); putString(torExitNickname); putString(" "); putString(torExitIp); putString(":");
+    u32ToDec(torExitOrPort, num, sizeof(num)); putString(num); putString("\n");
+
+    putString("  [1/6] descriptors: guard ntor key...\n");
+    g_tor.reset(network); g_tor.setGuard(guardIp, static_cast<uint16_t>(torSelectedOrPort), guardId);
+    if (!g_tor.fetchGuardDescriptor(dirIp, 9131)) { putString("        FAILED at "); putString(g_tor.stageName()); putString("\n"); return false; }
+    for (int i = 0; i < 32; i++) guardKey[i] = g_tor.guardNtorKey()[i];
+    putString("  [2/6] descriptors: middle ntor key...\n");
+    g_tor.reset(network); g_tor.setGuard(middleIp, static_cast<uint16_t>(torMiddleOrPort), middleId);
+    if (!g_tor.fetchGuardDescriptor(dirIp, 9131)) { putString("        FAILED at "); putString(g_tor.stageName()); putString("\n"); return false; }
+    for (int i = 0; i < 32; i++) middleKey[i] = g_tor.guardNtorKey()[i];
+    putString("  [3/6] descriptors: exit ntor key...\n");
+    g_tor.reset(network); g_tor.setGuard(exitIp, static_cast<uint16_t>(torExitOrPort), exitId);
+    if (!g_tor.fetchGuardDescriptor(dirIp, 9131)) { putString("        FAILED at "); putString(g_tor.stageName()); putString("\n"); return false; }
+    for (int i = 0; i < 32; i++) exitKey[i] = g_tor.guardNtorKey()[i];
+
+    g_tor.reset(network);
+    g_tor.setGuard(guardIp, static_cast<uint16_t>(torSelectedOrPort), guardId);
+    g_tor.setNtorKey(guardKey);
+    putString("  [4/6] TLS + Tor link to guard...\n");
+    if (!g_tor.openTls(12000)) { putString("        TLS FAILED at "); putString(g_tor.stageName()); putString("\n"); return false; }
+    if (!g_tor.linkHandshake(9000)) { putString("        link FAILED at "); putString(g_tor.stageName()); putString("\n"); g_tor.close(); return false; }
+
+    putString("  [5/6] CREATE2 guard circuit...\n");
+    if (!g_tor.createCircuit(9000)) { putString("        CREATE2 FAILED at "); putString(g_tor.stageName()); putString("\n"); g_tor.close(); return false; }
+    putString("        hop count: "); u32ToDec(static_cast<uint32_t>(g_tor.hopCount()), num, sizeof(num)); putString(num); putString("\n");
+
+    putString("  [6/6] EXTEND2 middle + exit...\n");
+    if (!g_tor.extendCircuit(middleIp, static_cast<uint16_t>(torMiddleOrPort), middleId, middleKey, 12000)) {
+        putString("        middle EXTEND2 FAILED at "); putString(g_tor.stageName()); putString("\n"); g_tor.close(); return false;
+    }
+    Serial::writeString("[tor] EXTEND2 middle hop established\n");
+    if (!g_tor.extendCircuit(exitIp, static_cast<uint16_t>(torExitOrPort), exitId, exitKey, 12000)) {
+        putString("        exit EXTEND2 FAILED at "); putString(g_tor.stageName()); putString("\n"); g_tor.close(); return false;
+    }
+    Serial::writeString("[tor] EXTEND2 exit hop established\n");
+    putString("        hop count: "); u32ToDec(static_cast<uint32_t>(g_tor.hopCount()), num, sizeof(num)); putString(num); putString("\n");
+    Serial::writeString("[tor] 3-hop circuit established\n");
+    torCircuitsReady = true;
+    return true;
+}
+
+void Terminal::cmdTorOn() {
+    putString("\nPersistent Tor mode\n");
+    if (!ensureEthernetIpv4Ready(true)) return;
+    if (buildTorThreeHop()) {
+        torEnabled = true;
+        torPersistent = true;
+        Serial::writeString("[tor] persistent Tor mode ON\n");
+        putString("  Tor mode is now ON.\n");
+        putString("  HTTP curl requests will be routed through this 3-hop circuit.\n");
+        putString("  Run `tor ip` to print the exit IP, or `tor off` to return to direct IP.\n");
+    } else {
+        torEnabled = false;
+        torPersistent = false;
+        torCircuitsReady = false;
+        putString("  Tor mode setup failed; traffic will stay direct.\n");
+    }
+}
+
+void Terminal::cmdTorOff() {
+    putString("\nStopping persistent Tor mode\n");
+    if (g_tor.circuitReady()) {
+        g_tor.close();
+    }
+    torEnabled = false;
+    torPersistent = false;
+    torCircuitsReady = false;
+    putString("  Tor mode is now OFF.\n");
+    putString("  curl and other commands will use the real network IP again.\n");
+}
+
 void Terminal::cmdTorAnon(const char* args) {
     static char num[16];
     char hex[65];
@@ -2849,78 +3418,9 @@ void Terminal::cmdTorAnon(const char* args) {
     if (!host[0]) { const char* d = "example.com"; for (int i = 0; d[i]; i++) host[i] = d[i], host[i + 1] = '\0'; }
     if (!path[0]) { path[0] = '/'; path[1] = '\0'; }
 
-    if (!torSelectedIdentity[0] || !torMiddleIdentity[0] || !torExitIdentity[0]) {
-        putString("  Need Guard/Middle/Exit candidates; running tor consensus first...\n");
-        cmdTor("consensus");
-    }
-    if (!torSelectedIdentity[0] || !torMiddleIdentity[0] || !torExitIdentity[0]) {
-        putString("  3-hop circuit: blocked; consensus sample did not include all roles\n");
-        Serial::writeString("[tor] 3-hop candidate selection failed\n");
-        return;
-    }
+    if (!buildTorThreeHop()) return;
 
-    uint8_t guardId[20], middleId[20], exitId[20];
-    if (tb64dec(torSelectedIdentity, guardId, 20) != 20 ||
-        tb64dec(torMiddleIdentity, middleId, 20) != 20 ||
-        tb64dec(torExitIdentity, exitId, 20) != 20) {
-        putString("  3-hop circuit: blocked; relay identity decode failed\n");
-        return;
-    }
-    uint32_t guardIp = 0, middleIp = 0, exitIp = 0, dirIp = 0;
-    network->parseIp("128.31.0.39", &dirIp);
-    if (!network->parseIp(torSelectedIp, &guardIp) || !network->parseIp(torMiddleIp, &middleIp) || !network->parseIp(torExitIp, &exitIp)) {
-        putString("  3-hop circuit: blocked; relay IP parse failed\n");
-        return;
-    }
-
-    static uint8_t guardKey[32], middleKey[32], exitKey[32];
-    putString("  Native 3-hop anonymous circuit (Guard -> Middle -> Exit)\n");
-    putString("  Policy: no SOCKS fallback, no direct DNS/HTTP fallback\n");
-    putString("  Guard: "); putString(torSelectedNickname); putString(" "); putString(torSelectedIp); putString(":");
-    u32ToDec(torSelectedOrPort, num, sizeof(num)); putString(num); putString("\n");
-    putString("  Middle: "); putString(torMiddleNickname); putString(" "); putString(torMiddleIp); putString(":");
-    u32ToDec(torMiddleOrPort, num, sizeof(num)); putString(num); putString("\n");
-    putString("  Exit: "); putString(torExitNickname); putString(" "); putString(torExitIp); putString(":");
-    u32ToDec(torExitOrPort, num, sizeof(num)); putString(num); putString("\n");
-
-    putString("  [1/7] descriptors: guard ntor key...\n");
-    g_tor.reset(network); g_tor.setGuard(guardIp, static_cast<uint16_t>(torSelectedOrPort), guardId);
-    if (!g_tor.fetchGuardDescriptor(dirIp, 9131)) { putString("        FAILED at "); putString(g_tor.stageName()); putString("\n"); return; }
-    for (int i = 0; i < 32; i++) guardKey[i] = g_tor.guardNtorKey()[i];
-    putString("  [2/7] descriptors: middle ntor key...\n");
-    g_tor.reset(network); g_tor.setGuard(middleIp, static_cast<uint16_t>(torMiddleOrPort), middleId);
-    if (!g_tor.fetchGuardDescriptor(dirIp, 9131)) { putString("        FAILED at "); putString(g_tor.stageName()); putString("\n"); return; }
-    for (int i = 0; i < 32; i++) middleKey[i] = g_tor.guardNtorKey()[i];
-    putString("  [3/7] descriptors: exit ntor key...\n");
-    g_tor.reset(network); g_tor.setGuard(exitIp, static_cast<uint16_t>(torExitOrPort), exitId);
-    if (!g_tor.fetchGuardDescriptor(dirIp, 9131)) { putString("        FAILED at "); putString(g_tor.stageName()); putString("\n"); return; }
-    for (int i = 0; i < 32; i++) exitKey[i] = g_tor.guardNtorKey()[i];
-
-    g_tor.reset(network);
-    g_tor.setGuard(guardIp, static_cast<uint16_t>(torSelectedOrPort), guardId);
-    g_tor.setNtorKey(guardKey);
-    putString("  [4/7] TLS + Tor link to guard...\n");
-    if (!g_tor.openTls(12000)) { putString("        TLS FAILED at "); putString(g_tor.stageName()); putString("\n"); return; }
-    if (!g_tor.linkHandshake(9000)) { putString("        link FAILED at "); putString(g_tor.stageName()); putString("\n"); g_tor.close(); return; }
-
-    putString("  [5/7] CREATE2 guard circuit...\n");
-    if (!g_tor.createCircuit(9000)) { putString("        CREATE2 FAILED at "); putString(g_tor.stageName()); putString("\n"); g_tor.close(); return; }
-    putString("        hop count: "); u32ToDec(static_cast<uint32_t>(g_tor.hopCount()), num, sizeof(num)); putString(num); putString("\n");
-
-    putString("  [6/7] EXTEND2 middle + exit...\n");
-    if (!g_tor.extendCircuit(middleIp, static_cast<uint16_t>(torMiddleOrPort), middleId, middleKey, 12000)) {
-        putString("        middle EXTEND2 FAILED at "); putString(g_tor.stageName()); putString("\n"); g_tor.close(); return;
-    }
-    Serial::writeString("[tor] EXTEND2 middle hop established\n");
-    if (!g_tor.extendCircuit(exitIp, static_cast<uint16_t>(torExitOrPort), exitId, exitKey, 12000)) {
-        putString("        exit EXTEND2 FAILED at "); putString(g_tor.stageName()); putString("\n"); g_tor.close(); return;
-    }
-    Serial::writeString("[tor] EXTEND2 exit hop established\n");
-    putString("        hop count: "); u32ToDec(static_cast<uint32_t>(g_tor.hopCount()), num, sizeof(num)); putString(num); putString("\n");
-    Serial::writeString("[tor] 3-hop circuit established\n");
-    torCircuitsReady = true;
-
-    putString("  [7/7] RELAY_BEGIN exit stream to "); putString(host); putString(":80"); putString(path); putString("...\n");
+    putString("  [stream] RELAY_BEGIN exit stream to "); putString(host); putString(":80"); putString(path); putString("...\n");
     static uint8_t body[4096];
     uint32_t n = g_tor.beginTcpFetch(host, 80, path, body, sizeof(body) - 1, 15000);
     if (n == 0) {
@@ -2936,10 +3436,55 @@ void Terminal::cmdTorAnon(const char* args) {
             putChar((c >= 32 && c < 127) ? c : '.');
         }
         putString("\n");
+        if (strcmp(host, "api.ipify.org") == 0) {
+            const char* text = reinterpret_cast<const char*>(body);
+            const char* payload = text;
+            for (uint32_t j = 0; j + 3 < n; j++) {
+                if (body[j] == '\r' && body[j + 1] == '\n' && body[j + 2] == '\r' && body[j + 3] == '\n') {
+                    payload = reinterpret_cast<const char*>(body + j + 4);
+                    break;
+                }
+            }
+            static char ipText[40];
+            int ipn = 0;
+            for (int j = 0; payload[j] && ipn < 39; j++) {
+                char c = payload[j];
+                if ((c >= '0' && c <= '9') || c == '.') ipText[ipn++] = c;
+                else if (ipn > 0) break;
+            }
+            ipText[ipn] = '\0';
+            if (ipText[0]) {
+                putString("        Tor exit/public IP: "); putString(ipText); putString("\n");
+                Serial::writeString("[tor] public IP over Tor exit: ");
+                Serial::writeString(ipText);
+                Serial::writeString("\n");
+            } else {
+                Serial::writeString("[tor] api.ipify.org response did not contain a parseable IP\n");
+            }
+        }
     }
     bytesToHexLowerT(g_tor.circuitKeyProof(), 20, hex);
     putString("        guard Df proof: "); putString(hex); putString("\n");
-    g_tor.close();
+    if (!torPersistent) {
+        g_tor.close();
+        torCircuitsReady = false;
+    } else {
+        torEnabled = true;
+        putString("  Circuit left open for persistent Tor mode.\n");
+    }
+}
+
+void Terminal::cmdShutdown(const char* args) {
+    (void)args;
+    putString("\nShutting down MrHakOS...\n");
+    // Try common emulator/ACPI shutdown ports first.
+    asm volatile("outw %0, %1" : : "a"((uint16_t)0x2000), "d"((uint16_t)0x604) : "memory");
+    asm volatile("outw %0, %1" : : "a"((uint16_t)0x2000), "d"((uint16_t)0xB004) : "memory");
+    // If the host does not implement ACPI shutdown, halt the CPU.
+    asm volatile("cli" : : : "memory");
+    for (;;) {
+        asm volatile("hlt" : : : "memory");
+    }
 }
 
 void Terminal::cmdSecureChat(const char* args) {
@@ -2974,19 +3519,25 @@ void Terminal::cmdSecureChat(const char* args) {
             putString("  Status: blocked until SecureChat app E2E protocol is implemented\n");
             putString("  Native Tor stream test is available with: tor anon <host> <path>\n");
         } else {
-            putString("  Status: blocked until native Tor circuits/streams are available\n");
-            putString("  Next: run dhcp, then tor anon example.com /\n");
+            putString("  Status: Tor bootstrap not run yet\n");
+            putString("  Next: securechat start  (auto-DHCP + native Tor bootstrap)\n");
         }
         return;
     }
 
     if (strcmp(args, "start") == 0) {
-        putString("  Checking Tor bootstrap first...\n");
-        if (!torDirectoryReachable) {
-            cmdTor("bootstrap");
+        if (!ensureEthernetIpv4Ready(true)) {
+            putString("  Start request denied safely\n");
+            putString("  Reason: Ethernet/DHCP is not ready\n");
+            return;
         }
-        putString("  Start request denied safely\n");
-        putString("  Reason: Tor circuits/streams are not implemented yet\n");
+        putString("  Checking Tor bootstrap first...\n");
+        if (!torCircuitsReady) {
+            cmdTor("anon example.com /");
+        }
+        putString("  Tor transport: "); putString(torCircuitsReady ? "ready\n" : "not ready\n");
+        putString("  Start request denied safely at application layer\n");
+        putString("  Reason: SecureChat's message protocol is not implemented yet\n");
         putString("  No direct TCP/DNS chat fallback was attempted\n");
         return;
     }
@@ -2994,4 +3545,93 @@ void Terminal::cmdSecureChat(const char* args) {
     putString("  Usage:\n");
     putString("    securechat status\n");
     putString("    securechat start\n");
+}
+
+void Terminal::cmdWifi(const char* args) {
+    (void)args;
+    putString("\n");
+    g_wireless.init();
+
+    static char statusBuf[1024];
+    statusBuf[0] = '\0';
+    g_wireless.status(statusBuf, sizeof(statusBuf));
+    putString(statusBuf);
+
+    g_wireless.profileStatus(statusBuf, sizeof(statusBuf));
+    putString(statusBuf);
+}
+
+void Terminal::cmdWifiScan(const char* args) {
+    (void)args;
+    putString("\n");
+    g_wireless.init();
+
+    if (!g_wireless.detected()) {
+        putString("No wireless PCI controller detected.\n");
+        return;
+    }
+
+    putString("Scanning...\n");
+    if (g_wireless.scan()) {
+        putString("Scan completed (driver reported results).\n");
+    } else {
+        putString("Scan not possible: no in-tree driver for the detected chip.\n");
+        putString("A per-chip 802.11 MAC/PHY driver is required to send probe requests.\n");
+    }
+}
+
+void Terminal::cmdWifiConnect(const char* args) {
+    putString("\n");
+    g_wireless.init();
+
+    if (!g_wireless.detected()) {
+        putString("No wireless PCI controller detected.\n");
+        return;
+    }
+
+    // Skip leading whitespace.
+    const char* p = args;
+    while (p[0] == ' ' || p[0] == '\t') p++;
+    if (p[0] == '\0') {
+        putString("Usage: wificonnect <ssid> [passphrase]\n");
+        return;
+    }
+
+    // First token: SSID.
+    char ssid[33];
+    int s = 0;
+    while (p[0] != '\0' && p[0] != ' ' && p[0] != '\t' && s < 32) {
+        ssid[s++] = p[0];
+        p++;
+    }
+    ssid[s] = '\0';
+
+    // Remaining token: passphrase (optional).
+    while (p[0] == ' ' || p[0] == '\t') p++;
+    const char* passphrase = (p[0] != '\0') ? p : nullptr;
+
+    if (!g_wireless.configure(ssid, passphrase)) {
+        putString("Failed to store Wi-Fi profile (SSID too long?).\n");
+        return;
+    }
+
+    putString("Profile stored for SSID: ");
+    putString(ssid);
+    putString("\n");
+
+    if (g_wireless.connect()) {
+        putString("Connected (driver reported success).\n");
+    } else {
+        putString("Connection not completed: no in-tree driver for the detected chip.\n");
+        putString("The profile is saved and will be used once a driver is added.\n");
+    }
+}
+
+void Terminal::cmdWifiList(const char* args) {
+    (void)args;
+    putString("\n");
+    static char listBuf[2048];
+    listBuf[0] = '\0';
+    g_wireless.listKnown(listBuf, sizeof(listBuf));
+    putString(listBuf);
 }

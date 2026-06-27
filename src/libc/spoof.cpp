@@ -1,0 +1,331 @@
+#include <spoof.hpp>
+#include <crypto.hpp>
+#include <serial.hpp>
+
+static SystemSpoofProfile gProfile = {};
+
+// --- small local helpers (freestanding, no libc) ---------------------------
+static const char HEXL[] = "0123456789abcdef";
+
+static void copyStr(char* dst, int cap, const char* src) {
+    int i = 0;
+    for (; src[i] && i < cap - 1; i++) dst[i] = src[i];
+    dst[i] = '\0';
+}
+
+// Draw one unbiased-enough byte from the kernel RNG.
+static uint8_t randByte() {
+    uint8_t b;
+    rng_bytes(&b, 1);
+    return b;
+}
+
+// Pick a random entry from a string table.
+static const char* pick(const char* const* table, int count) {
+    return table[randByte() % count];
+}
+
+// Fill dst with n random characters drawn from charset (plus terminator).
+static void randChars(char* dst, int n, const char* charset, int setLen) {
+    uint8_t buf[32];
+    if (n > 32) n = 32;
+    rng_bytes(buf, static_cast<uint32_t>(n));
+    for (int i = 0; i < n; i++) dst[i] = charset[buf[i] % setLen];
+    dst[n] = '\0';
+}
+
+void spoofFormatMac(const uint8_t mac[6], char* out, int outLen) {
+    if (outLen < 18) { if (outLen > 0) out[0] = '\0'; return; }
+    int p = 0;
+    for (int i = 0; i < 6; i++) {
+        out[p++] = HEXL[(mac[i] >> 4) & 0xF];
+        out[p++] = HEXL[mac[i] & 0xF];
+        if (i != 5) out[p++] = ':';
+    }
+    out[p] = '\0';
+}
+
+static void makeUuidV4(char* out) {
+    uint8_t b[16];
+    rng_bytes(b, 16);
+    b[6] = static_cast<uint8_t>(0x40 | (b[6] & 0x0F));  // version 4
+    b[8] = static_cast<uint8_t>(0x80 | (b[8] & 0x3F));  // RFC 4122 variant
+    static const int dashAfter[] = {3, 5, 7, 9}; // byte indices followed by '-'
+    int p = 0;
+    for (int i = 0; i < 16; i++) {
+        out[p++] = HEXL[(b[i] >> 4) & 0xF];
+        out[p++] = HEXL[b[i] & 0xF];
+        for (int d = 0; d < 4; d++) if (dashAfter[d] == i) out[p++] = '-';
+    }
+    out[p] = '\0';
+}
+
+void initSystemSpoofer() {
+    static const char* const kManufacturers[] = {
+        "Dell Inc.", "LENOVO", "ASUSTeK", "Hewlett-Packard",
+        "Gigabyte Technology", "Micro-Star Intl", "Acer", "Apple Inc."
+    };
+    static const char* const kProducts[] = {
+        "Latitude 7490", "ThinkPad X1 Carbon", "ROG STRIX B550",
+        "OptiPlex 7070", "Aspire A515-54", "MacBookPro16,1",
+        "Surface Pro 7", "Predator PH315"
+    };
+    static const char* const kCpuVendors[] = { "GenuineIntel", "AuthenticAMD" };
+    static const char* const kCpuBrands[] = {
+        "Intel(R) Core(TM) i7-9750H CPU",
+        "AMD Ryzen 7 3700X 8-Core",
+        "Intel(R) Core(TM) i5-8265U CPU",
+        "AMD Ryzen 5 5600X 6-Core",
+        "Intel(R) Xeon(R) E-2286M CPU"
+    };
+    static const char* const kCpuVendorForBrand[] = {
+        "GenuineIntel", "AuthenticAMD", "GenuineIntel", "AuthenticAMD", "GenuineIntel"
+    };
+    static const char kHostSet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    static const char kSerialSet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+    // Locally-administered, unicast MAC: set bit 1 (LAA), clear bit 0 (unicast).
+    rng_bytes(gProfile.mac, 6);
+    gProfile.mac[0] = static_cast<uint8_t>((gProfile.mac[0] & 0xFC) | 0x02);
+
+    // Hostname: MHK-XXXXXX
+    char suffix[8];
+    randChars(suffix, 6, kHostSet, static_cast<int>(sizeof(kHostSet) - 1));
+    copyStr(gProfile.hostname, sizeof(gProfile.hostname), "MHK-");
+    {
+        int i = 0; while (gProfile.hostname[i]) i++;
+        for (int j = 0; suffix[j] && i < static_cast<int>(sizeof(gProfile.hostname)) - 1; j++)
+            gProfile.hostname[i++] = suffix[j];
+        gProfile.hostname[i] = '\0';
+    }
+
+    copyStr(gProfile.manufacturer, sizeof(gProfile.manufacturer),
+            pick(kManufacturers, 8));
+    copyStr(gProfile.product, sizeof(gProfile.product), pick(kProducts, 8));
+
+    // Pair a plausible CPU vendor with the chosen brand string.
+    int brandIdx = randByte() % 5;
+    copyStr(gProfile.cpuBrand, sizeof(gProfile.cpuBrand), kCpuBrands[brandIdx]);
+    copyStr(gProfile.cpuVendor, sizeof(gProfile.cpuVendor), kCpuVendorForBrand[brandIdx]);
+    (void)kCpuVendors;
+
+    randChars(gProfile.serial, 10, kSerialSet, static_cast<int>(sizeof(kSerialSet) - 1));
+    makeUuidV4(gProfile.uuid);
+    randChars(gProfile.sku, 8, kSerialSet, static_cast<int>(sizeof(kSerialSet) - 1));
+
+    // Firmware / SMBIOS type 0
+    static const char* const kBiosVendors[] = {
+        "American Megatrends", "Phoenix Technologies", "Insyde Corp.",
+        "Dell Inc.", "HP", "LENOVO"
+    };
+    static const char* const kBiosVersions[] = {
+        "1.2.0", "2.4.1", "F.40", "P11AAB", "A15", "3.7", "R1.22.0", "N2HET28W"
+    };
+    static const char* const kBiosDates[] = {
+        "03/14/2021", "07/22/2019", "11/05/2022",
+        "01/30/2020", "09/12/2023", "05/18/2018"
+    };
+    copyStr(gProfile.biosVendor, sizeof(gProfile.biosVendor), pick(kBiosVendors, 6));
+    copyStr(gProfile.biosVersion, sizeof(gProfile.biosVersion), pick(kBiosVersions, 8));
+    copyStr(gProfile.biosDate, sizeof(gProfile.biosDate), pick(kBiosDates, 6));
+
+    // Baseboard / chassis serials
+    randChars(gProfile.boardSerial, 12, kSerialSet, static_cast<int>(sizeof(kSerialSet) - 1));
+    randChars(gProfile.chassisSerial, 12, kSerialSet, static_cast<int>(sizeof(kSerialSet) - 1));
+    randChars(gProfile.assetTag, 8, kSerialSet, static_cast<int>(sizeof(kSerialSet) - 1));
+
+    // Processor identity numbers (the brand/vendor strings are picked above).
+    gProfile.cpuFamily = 6;
+    gProfile.cpuModel = 0x40u + (randByte() % 0x60u);   // 64..223
+    gProfile.cpuStepping = randByte() % 16u;
+    gProfile.cpuSignature =
+        (gProfile.cpuStepping & 0x0Fu) |
+        ((gProfile.cpuModel & 0x0Fu) << 4) |
+        ((gProfile.cpuFamily & 0x0Fu) << 8) |
+        ((gProfile.cpuModel & 0xF0u) << 12) |
+        ((gProfile.cpuFamily & 0xFFu) << 20);
+    gProfile.cpuFreqMHz = 1800u + (randByte() * 15u);   // ~1.8..5.6 GHz
+
+    static const uint32_t kCoreCounts[] = { 2, 4, 6, 8 };
+    gProfile.cpuCores = kCoreCounts[randByte() % 4];
+    gProfile.cpuThreads = gProfile.cpuCores * 2;
+
+    // Memory module identity
+    static const char* const kMemoryMfg[] = {
+        "Samsung", "Micron", "SK Hynix", "Crucial", "Kingston", "ADATA"
+    };
+    copyStr(gProfile.memoryManufacturer, sizeof(gProfile.memoryManufacturer),
+            pick(kMemoryMfg, 6));
+    randChars(gProfile.memorySerial, 12, kSerialSet, static_cast<int>(sizeof(kSerialSet) - 1));
+    randChars(gProfile.memoryPartNumber, 16, kSerialSet, static_cast<int>(sizeof(kSerialSet) - 1));
+
+    // Extra SMBIOS / EC fields
+    static const char* const kEcVersions[] = {
+        "1.00", "1.07", "2.11", "3.05"
+    };
+    static const char* const kSystemVersions[] = {
+        "1.0", "A08", "F.12", "10.2.1"
+    };
+    copyStr(gProfile.ecFirmwareVersion, sizeof(gProfile.ecFirmwareVersion),
+            pick(kEcVersions, 4));
+    copyStr(gProfile.systemVersion, sizeof(gProfile.systemVersion),
+            pick(kSystemVersions, 4));
+    gProfile.wakeUpType = 6;        // power switch
+    gProfile.chassisType = 10;      // notebook
+
+    // Virtual NIC identity reported by the OS (the wire MAC is set separately).
+    static const char* const kNicModels[] = {
+        "Intel I219-V", "Realtek PCIe GbE", "Qualcomm Atheros AR8151"
+    };
+    copyStr(gProfile.nicModel, sizeof(gProfile.nicModel), pick(kNicModels, 3));
+
+    // Storage identity
+    static const char* const kDiskModels[] = {
+        "Samsung SSD 970 EVO", "WDC WD10EZEX-08W", "Crucial CT500MX500",
+        "Seagate ST1000DM010", "Kingston SA2000M8", "Intel SSDPEKNW010T8"
+    };
+    copyStr(gProfile.diskModel, sizeof(gProfile.diskModel), pick(kDiskModels, 6));
+    randChars(gProfile.diskSerial, 14, kSerialSet, static_cast<int>(sizeof(kSerialSet) - 1));
+
+    static const uint32_t kRamSizes[] = { 4096, 8192, 16384, 32768 };
+    gProfile.ramMib = kRamSizes[randByte() % 4];
+
+    rng_bytes(reinterpret_cast<uint8_t*>(&gProfile.machineId), 8);
+    rng_bytes(reinterpret_cast<uint8_t*>(&gProfile.bootSeed), 4);
+    gProfile.ready = true;
+
+    char macText[18];
+    spoofFormatMac(gProfile.mac, macText, sizeof(macText));
+    Serial::writeString("[spoof] new boot identity generated\n");
+    Serial::writeString("[spoof]   mac=");      Serial::writeString(macText);
+    Serial::writeString("\n[spoof]   host=");   Serial::writeString(gProfile.hostname);
+    Serial::writeString("\n[spoof]   vendor="); Serial::writeString(gProfile.manufacturer);
+    Serial::writeString(" product=");           Serial::writeString(gProfile.product);
+    Serial::writeString("\n[spoof]   serial="); Serial::writeString(gProfile.serial);
+    Serial::writeString("\n[spoof]   uuid=");   Serial::writeString(gProfile.uuid);
+    Serial::writeString("\n[spoof]   cpu=");    Serial::writeString(gProfile.cpuVendor);
+    Serial::writeString(" ");                   Serial::writeString(gProfile.cpuBrand);
+    Serial::writeString("\n[spoof]   bios=");   Serial::writeString(gProfile.biosVendor);
+    Serial::writeString(" ");                   Serial::writeString(gProfile.biosVersion);
+    Serial::writeString("\n[spoof]   board=");  Serial::writeString(gProfile.boardSerial);
+    Serial::writeString(" disk=");              Serial::writeString(gProfile.diskModel);
+    Serial::writeString(" sn=");                Serial::writeString(gProfile.diskSerial);
+    Serial::writeString("\n");
+}
+
+const SystemSpoofProfile& getSpoofProfile() {
+    return gProfile;
+}
+
+// --- sanitized CPUID abstraction --------------------------------------------
+//
+// This is *not* a hardware trap. It is an OS-internal wrapper: any code that
+// asks MrHakOS for CPU identity gets the spoofed profile. Attacker code that
+// executes CPUID directly still sees real silicon, because x86 provides no
+// non-virtualized way to intercept the instruction.
+// ----------------------------------------------------------------------------
+static void rawCpuid(uint32_t leaf, uint32_t subleaf,
+                     uint32_t* eax, uint32_t* ebx, uint32_t* ecx, uint32_t* edx) {
+    uint32_t a = leaf, c = subleaf;
+    asm volatile("cpuid"
+                 : "=a"(a), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
+                 : "a"(a), "c"(c));
+    *eax = a;
+}
+
+static void packVendor(const char* src, uint32_t* ebx, uint32_t* ecx, uint32_t* edx) {
+    // CPUID leaf 0 ordering is EBX, EDX, ECX.
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(src);
+    *ebx = (static_cast<uint32_t>(s[0]))       | (static_cast<uint32_t>(s[1]) << 8) |
+           (static_cast<uint32_t>(s[2]) << 16) | (static_cast<uint32_t>(s[3]) << 24);
+    *edx = (static_cast<uint32_t>(s[4]))       | (static_cast<uint32_t>(s[5]) << 8) |
+           (static_cast<uint32_t>(s[6]) << 16) | (static_cast<uint32_t>(s[7]) << 24);
+    *ecx = (static_cast<uint32_t>(s[8]))       | (static_cast<uint32_t>(s[9]) << 8) |
+           (static_cast<uint32_t>(s[10]) << 16) | (static_cast<uint32_t>(s[11]) << 24);
+}
+
+void spoofCpuid(uint32_t leaf, uint32_t subleaf,
+                uint32_t* eax, uint32_t* ebx, uint32_t* ecx, uint32_t* edx) {
+    if (!eax || !ebx || !ecx || !edx) return;
+
+    const SystemSpoofProfile& sp = gProfile;
+
+    if (leaf == 0u) {
+        // Max standard leaf and spoofed vendor string.
+        *eax = 1u;
+        packVendor(sp.cpuVendor, ebx, ecx, edx);
+        return;
+    }
+
+    if (leaf == 1u) {
+        // Spoofed CPU signature, but keep real feature bits.
+        rawCpuid(leaf, subleaf, eax, ebx, ecx, edx);
+        *eax = sp.cpuSignature;
+        return;
+    }
+
+    if (leaf >= 0x80000002u && leaf <= 0x80000004u) {
+        // Spoofed brand string across the three extended leaves.
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(sp.cpuBrand);
+        int offset = static_cast<int>(leaf - 0x80000002u) * 16;
+        *eax = (static_cast<uint32_t>(b[offset]))       | (static_cast<uint32_t>(b[offset+1]) << 8) |
+               (static_cast<uint32_t>(b[offset+2]) << 16) | (static_cast<uint32_t>(b[offset+3]) << 24);
+        *ebx = (static_cast<uint32_t>(b[offset+4]))     | (static_cast<uint32_t>(b[offset+5]) << 8) |
+               (static_cast<uint32_t>(b[offset+6]) << 16) | (static_cast<uint32_t>(b[offset+7]) << 24);
+        *ecx = (static_cast<uint32_t>(b[offset+8]))     | (static_cast<uint32_t>(b[offset+9]) << 8) |
+               (static_cast<uint32_t>(b[offset+10]) << 16) | (static_cast<uint32_t>(b[offset+11]) << 24);
+        *edx = (static_cast<uint32_t>(b[offset+12]))    | (static_cast<uint32_t>(b[offset+13]) << 8) |
+               (static_cast<uint32_t>(b[offset+14]) << 16) | (static_cast<uint32_t>(b[offset+15]) << 24);
+        return;
+    }
+
+    // All other leaves return real hardware capabilities.
+    rawCpuid(leaf, subleaf, eax, ebx, ecx, edx);
+}
+
+// --- best-effort real-hardware identifier blocking -------------------------
+//
+// Some identifiers live in read-only firmware and cannot be erased. What we
+// can do is erase any SMBIOS entry-point copy that the BIOS left in writable
+// RAM/ROM-shadow, so real-mode or early-boot probes cannot find the tables.
+// MrHakOS never builds its own SMBIOS/DMI interface; callers only see the
+// spoof profile from getSpoofProfile().
+// ----------------------------------------------------------------------------
+static bool signatureMatch(volatile const uint8_t* p, const char* sig, int len) {
+    for (int i = 0; i < len; i++) {
+        if (p[i] != static_cast<uint8_t>(sig[i])) return false;
+    }
+    return true;
+}
+
+static void eraseSignatureRegion(uintptr_t start, uintptr_t end,
+                                 const char* sig, int len) {
+    volatile uint8_t* base = reinterpret_cast<volatile uint8_t*>(start);
+    for (uintptr_t i = 0; i + len < (end - start); i++) {
+        if (signatureMatch(base + i, sig, len)) {
+            for (int j = 0; j < len; j++) base[i + j] = 0;
+            Serial::writeString("[spoof] erased real-hardware signature at ");
+            char hex[17];
+            // minimal hex of address
+            static const char H[] = "0123456789abcdef";
+            uintptr_t a = start + i;
+            for (int k = 7; k >= 0; k--) {
+                hex[k*2+1] = H[(a >> (k*4)) & 0xF];
+                hex[k*2]   = H[(a >> (k*4 + 4)) & 0xF];
+            }
+            hex[16] = '\0';
+            Serial::writeString(hex);
+            Serial::writeString("\n");
+        }
+    }
+}
+
+void blockRealHardwareReads() {
+    // SMBIOS entry points: _SM_ (32-bit) and _SM3_ (64-bit).
+    // They are normally in 0xF0000-0xFFFFF, sometimes in the EBDA.
+    // Skip the legacy VGA framebuffer (0xA0000-0xBFFFF).
+    eraseSignatureRegion(0x00080000, 0x0009FFFF, "_SM_", 4);
+    eraseSignatureRegion(0x000F0000, 0x000FFFFF, "_SM_", 4);
+    eraseSignatureRegion(0x000F0000, 0x000FFFFF, "_SM3_", 5);
+    Serial::writeString("[spoof] real-hardware identifier probes sanitized\n");
+}

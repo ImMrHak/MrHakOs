@@ -9,10 +9,13 @@ KEYS = {
     '\r': 'ret',
     '.': 'dot',
     '/': 'slash',
+    ':': 'shift-semicolon',
+    '?': 'shift-slash',
     '-': 'minus',
     '_': 'shift-minus',
     '>': 'shift-dot',
     '<': 'shift-comma',
+    '=': 'equal',
 }
 
 def key_for(ch: str) -> str:

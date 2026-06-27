@@ -70,6 +70,7 @@ void TlsClient::reset(Network* n) {
     net = n;
     est = false;
     stage = "idle";
+    serverName[0] = '\0';
     sendSeq = recvSeq = 0;
     haveSendKeys = haveRecvKeys = false;
     appPos = appLen = 0;
@@ -78,6 +79,17 @@ void TlsClient::reset(Network* n) {
     gotCertificate = gotServerFinished = false;
     certBytes = 0;
     alertLvl = alertDesc = 0;
+}
+
+void TlsClient::setServerName(const char* host) {
+    int i = 0;
+    if (host) {
+        while (host[i] && host[i] != ':' && i < 63) {
+            serverName[i] = host[i];
+            i++;
+        }
+    }
+    serverName[i] = '\0';
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +207,19 @@ bool TlsClient::sendClientHello() {
     // set (a scanner/DoS mitigation), so we present a normal client's profile.
     uint32_t extLenPos = p; p += 2;
     uint32_t extStart = p;
+    // server_name (SNI) for general HTTPS. Tor ORPort handshakes leave this
+    // empty; public HTTPS virtual hosts frequently require it.
+    if (serverName[0]) {
+        uint16_t nameLen = 0;
+        while (serverName[nameLen] && nameLen < 63) nameLen++;
+        uint16_t listLen = static_cast<uint16_t>(nameLen + 3);
+        put16(body + p, 0x0000); p += 2;
+        put16(body + p, static_cast<uint16_t>(listLen + 2)); p += 2;
+        put16(body + p, listLen); p += 2;
+        body[p++] = 0x00;
+        put16(body + p, nameLen); p += 2;
+        for (uint16_t i = 0; i < nameLen; i++) body[p++] = static_cast<uint8_t>(serverName[i]);
+    }
     // ec_point_formats: uncompressed
     put16(body + p, 0x000b); p += 2; put16(body + p, 2); p += 2; body[p++] = 1; body[p++] = 0;
     // supported_groups: x25519

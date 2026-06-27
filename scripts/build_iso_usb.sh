@@ -9,6 +9,7 @@ DRY_RUN=0
 NO_BUILD=0
 VERIFY_WRITE=1
 EJECT=1
+AUTO_UNMOUNT=1
 FORCE_NON_USB=0
 BLOCK_SIZE="4M"
 DEVICE=""
@@ -39,6 +40,7 @@ Options:
       --no-build        Do not run make; use the existing ISO file
       --no-verify       Skip post-write byte comparison
       --no-eject        Do not eject the target after sync
+      --no-unmount      Do not auto-unmount the target; fail if it is mounted
       --force-non-usb   Allow writing a non-USB/non-removable disk
       --block-size BS   dd block size, default: 4M
   -h, --help            Show this help
@@ -71,6 +73,35 @@ show_disks() {
   log "Available disks"
   lsblk -d -o NAME,SIZE,MODEL,TRAN,RM,TYPE,MOUNTPOINTS
   printf '\nTip: choose the whole USB disk path, not a partition.\n'
+}
+
+# Print one "node<TAB>mountpoint" line for every mounted node of $1 (the whole
+# disk and each of its partitions). Empty output means nothing is mounted.
+# Uses process substitution + "|| true" so findmnt returning non-zero on an
+# unmounted node does not abort the function under set -euo pipefail.
+device_mounts() {
+  local dev="$1" node src tgt
+  while read -r node; do
+    [[ -n "$node" ]] || continue
+    while read -r src tgt; do
+      [[ -n "$tgt" ]] && printf '%s\t%s\n' "$src" "$tgt"
+    done < <(findmnt -nro SOURCE,TARGET --source "$node" 2>/dev/null || true)
+  done < <(lsblk -nro PATH "$dev" 2>/dev/null || true)
+}
+
+# Unmount every mounted partition of $1. Tries a normal unmount, then a lazy one.
+unmount_device() {
+  local dev="$1" src tgt
+  while IFS=$'\t' read -r src tgt; do
+    [[ -n "$src" ]] || continue
+    log "Unmounting $src ($tgt)"
+    sudo_cmd umount "$src" 2>/dev/null \
+      || sudo_cmd umount -l "$src" 2>/dev/null \
+      || fail "could not unmount $src; unmount it manually (sudo umount $src) and retry"
+  done < <(device_mounts "$dev")
+  if device_mounts "$dev" | grep -q .; then
+    fail "$dev still has mounted partitions after unmount; unmount them manually and retry"
+  fi
 }
 
 canonical_device() {
@@ -132,6 +163,10 @@ while [[ $# -gt 0 ]]; do
       EJECT=0
       shift
       ;;
+    --no-unmount)
+      AUTO_UNMOUNT=0
+      shift
+      ;;
     --force-non-usb)
       FORCE_NON_USB=1
       shift
@@ -151,7 +186,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for tool in lsblk findmnt readlink awk stat sha256sum dd sync cmp blockdev; do
+for tool in lsblk findmnt readlink awk stat sha256sum dd sync cmp blockdev umount; do
   have "$tool" || fail "$tool is not installed"
 done
 [[ "$NO_BUILD" -eq 1 ]] || have make || fail "make is not installed"
@@ -206,11 +241,18 @@ if [[ -n "$device_size" && "$device_size" -lt "$iso_size" ]]; then
   fail "$DEVICE is too small: device=$device_size bytes, iso=$iso_size bytes"
 fi
 
-if lsblk -nr -o MOUNTPOINTS "$DEVICE" | grep -q .; then
-  fail "$DEVICE or one of its partitions is mounted. Unmount it first, e.g. sudo umount ${DEVICE}?*"
+mounts="$(device_mounts "$DEVICE" || true)"
+if [[ -n "$mounts" ]]; then
+  printf 'Mounted partitions on %s:\n' "$DEVICE"
+  printf '%s\n' "$mounts" | awk -F'\t' '{printf "   %s -> %s\n", $1, $2}'
+  if [[ "$AUTO_UNMOUNT" -ne 1 ]]; then
+    fail "$DEVICE has mounted partitions. Unmount them (e.g. sudo umount ${DEVICE}?*) or drop --no-unmount to auto-unmount"
+  fi
+  log "These will be unmounted automatically after you confirm (use --no-unmount to disable)."
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
+  [[ -n "$mounts" ]] && log "Dry run: would unmount the partitions listed above"
   log "Dry run: would write ISO with: dd if=$ISO_PATH of=$DEVICE bs=$BLOCK_SIZE status=progress conv=fsync"
   [[ "$VERIFY_WRITE" -eq 1 ]] && log "Dry run: would verify with: cmp -n $iso_size $ISO_PATH $DEVICE"
   exit 0
@@ -228,6 +270,11 @@ if [[ "$YES" -ne 1 ]]; then
   printf 'Type exactly WRITE to continue: '
   read -r answer
   [[ "$answer" == "WRITE" ]] || fail "aborted"
+fi
+
+if [[ -n "$mounts" && "$AUTO_UNMOUNT" -eq 1 ]]; then
+  log "Unmounting target partitions before writing"
+  unmount_device "$DEVICE"
 fi
 
 log "Writing ISO to $DEVICE"

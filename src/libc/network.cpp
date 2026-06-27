@@ -552,6 +552,46 @@ void Network::formatMac(char* out, int outLen) const {
     out[p] = 0;
 }
 
+void Network::overrideMac(const uint8_t mac[6]) {
+    if (!mac) return;
+    for (int i = 0; i < 6; i++) info.mac[i] = mac[i];
+
+    // Pack the address the way each NIC's MAC registers expect.
+    uint32_t low  = static_cast<uint32_t>(mac[0]) | (static_cast<uint32_t>(mac[1]) << 8) |
+                    (static_cast<uint32_t>(mac[2]) << 16) | (static_cast<uint32_t>(mac[3]) << 24);
+    uint32_t high = static_cast<uint32_t>(mac[4]) | (static_cast<uint32_t>(mac[5]) << 8);
+
+    // Reprogram the hardware so the card's own receive filter and TX source use
+    // the spoofed address -- not just the frames we build in software. The
+    // burned-in factory MAC is never put on the wire.
+    bool hw = false;
+    if (nicKind == NIC_RTL8139 && info.ioBase != 0) {
+        uint16_t io = static_cast<uint16_t>(info.ioBase);
+        outb(static_cast<uint16_t>(io + 0x50), 0xC0);   // 9346CR: config write enable
+        outl(static_cast<uint16_t>(io + 0x00), low);    // IDR0-3
+        outl(static_cast<uint16_t>(io + 0x04), high);   // IDR4-5
+        outb(static_cast<uint16_t>(io + 0x50), 0x00);   // 9346CR: lock
+        hw = true;
+    } else if (nicKind == NIC_RTL8169 && rtl8169RegBase != 0) {
+        rtl8169Write8(0x50, 0xC0);                       // unlock config registers
+        rtl8169Write32(0x00, low);                       // IDR0-3
+        rtl8169Write32(0x04, high);                      // IDR4-5
+        rtl8169Write8(0x50, 0x00);                       // lock
+        hw = true;
+    } else if (nicKind == NIC_E1000 && e1000RegBase != 0) {
+        e1000Write32(0x5400, low);                       // RAL0
+        e1000Write32(0x5404, high | (1u << 31));         // RAH0 | Address Valid
+        hw = true;
+    }
+
+    char macText[18];
+    formatMac(macText, sizeof(macText));
+    Serial::writeString(hw ? "[net] hardware MAC reprogrammed by spoofer -> "
+                           : "[net] source MAC overridden (no NIC to reprogram) -> ");
+    Serial::writeString(macText);
+    Serial::writeString("\n");
+}
+
 void Network::formatIp(uint32_t ip, char* out, int outLen) const {
     if (!out || outLen <= 0) return;
     uint8_t b[4] = { static_cast<uint8_t>(ip >> 24), static_cast<uint8_t>(ip >> 16), static_cast<uint8_t>(ip >> 8), static_cast<uint8_t>(ip) };
@@ -864,6 +904,8 @@ void Network::handleIpv4(const uint8_t* p, uint16_t length) {
     uint32_t srcIp = rd32(p + 12);
     uint32_t dstIp = rd32(p + 16);
     if (ihl < 20 || totalLen > length) return;
+    if (checksum(p, ihl) != 0) { Serial::writeString("[net] IPv4 checksum invalid\n"); return; }
+    if ((rd16(p + 6) & 0x3FFFu) != 0) { Serial::writeString("[net] IPv4 fragment dropped\n"); return; }
     bool dhcpClientPacket = false;
     if (p[9] == 17 && totalLen >= ihl + 8) {
         const uint8_t* udp = p + ihl;
@@ -1610,6 +1652,9 @@ uint16_t Network::tcpSessionDrain(uint8_t* out, uint16_t cap, uint32_t quietMs, 
         if (tcpRstSeen || tcpFinSeen) break;
         if (static_cast<uint16_t>(tcpRxLen - tcpConsumed) > 0 && (now - lastChange) >= quietMs) break;
         if (now - start >= totalMs) break;
+        // Halt between NIC polls (when the timer IRQ is live) so a multi-second
+        // receive wait does not peg a core; the 1 ms timer tick paces polling.
+        cpuRelax();
     }
     uint16_t avail = static_cast<uint16_t>(tcpRxLen - tcpConsumed);
     uint16_t copyLen = avail < cap ? avail : cap;

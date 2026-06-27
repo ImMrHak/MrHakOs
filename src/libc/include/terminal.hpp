@@ -72,6 +72,8 @@ class Terminal{
     char torExitIdentity[48];
     char torExitIp[16];
     uint32_t torExitOrPort;
+    bool torEnabled;            // when true, curl routes HTTP over the persistent Tor circuit
+    bool torPersistent;         // true after `tor on`; keeps circuit open between commands
     
     void showWelcomeBanner();
 
@@ -86,6 +88,7 @@ class Terminal{
     void cmdEcho(const char* args);
     void cmdNetinfo(const char* args);
     void cmdMeminfo(const char* args);
+    void cmdSpoof(const char* args);
     void cmdNetpoll(const char* args);
     void cmdArping(const char* args);
     void cmdPing(const char* args);
@@ -100,13 +103,25 @@ class Terminal{
     void cmdCurl(const char* args);
     void cmdSocks5(const char* args);
     void cmdTor(const char* args);
+    bool ensureEthernetIpv4Ready(bool autoDhcp);
     // Full native path: guard descriptor -> TLS -> link handshake -> ntor
     // circuit, optionally followed by a RELAY directory stream. Self-contained
     // (opens and closes its own connection) so it never depends on the socket
     // staying live between commands.
     void cmdTorNative(bool withStream, bool guardReady = false);
     void cmdTorAnon(const char* args);
+    // Persistent Tor helpers: `tor on` builds a 3-hop circuit and keeps it open;
+    // `tor off` tears it down.  HTTP curl requests are routed through it while
+    // torEnabled is true.
+    void cmdTorOn();
+    void cmdTorOff();
+    bool buildTorThreeHop();
     void cmdSecureChat(const char* args);
+    void cmdShutdown(const char* args);
+    void cmdWifi(const char* args);
+    void cmdWifiScan(const char* args);
+    void cmdWifiConnect(const char* args);
+    void cmdWifiList(const char* args);
     
     public:
     // Constructor

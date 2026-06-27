@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <io.hpp>
 #include <serial.hpp>
+#include <memory.hpp>
 
 #if defined(__x86_64__)
 // 64-bit IDT entry format
@@ -83,6 +84,10 @@ extern "C" void isr_keyboard();
 typedef void (*handler_t)(void);
 handler_t irq_handlers[16] = { 0 };
 static volatile uint32_t g_timer_ticks = 0;
+// Set true once we have observed the PIT IRQ0 advance g_timer_ticks. Until then
+// idle paths must busy-wait instead of HLT, because a machine that never raises
+// IRQ0 would otherwise HLT forever and appear frozen.
+static volatile bool g_timer_live = false;
 static const uint32_t PIT_HZ = 1000;
 static uint16_t g_code_selector = 0x08;
 
@@ -247,6 +252,11 @@ void Interrupts::init() {
 // C++ handlers invoked by the ISR stubs
 extern "C" void isr_timer_handler() {
     g_timer_ticks++;
+    // Re-arm kernel write-protection once per second (1000 Hz PIT) so a
+    // transient ring-0 exploit that clears CR0.WP gets undone automatically.
+    if ((g_timer_ticks & 0x3FFu) == 0u) {
+        rearmKernelMemoryProtection();
+    }
     if (irq_handlers[0]) irq_handlers[0]();
     outb(0x20, 0x20);
 }
@@ -305,13 +315,48 @@ uint32_t keyboardPolledScancodes() { return g_keyboard_polled_scancodes; }
 uint32_t keyboardIrqScancodes() { return g_keyboard_irq_scancodes; }
 uint32_t timerTicks() { return g_timer_ticks; }
 uint32_t timerMillis() { return g_timer_ticks; }
+
+bool timerInterruptsLive() { return g_timer_live; }
+
+void calibrateTimerLiveness() {
+    // Must run with interrupts enabled. Busy-wait a bounded number of PAUSE
+    // spins and watch for the PIT IRQ0 to advance the tick counter. At 1000 Hz
+    // a working timer ticks within ~1 ms, far inside this budget. If nothing
+    // advances we leave g_timer_live false and keep busy-waiting everywhere.
+    uint32_t start = g_timer_ticks;
+    for (volatile uint32_t i = 0; i < 20000000u; ++i) {
+        asm volatile("pause");
+        if (g_timer_ticks != start) { g_timer_live = true; return; }
+    }
+    g_timer_live = (g_timer_ticks != start);
+}
+
+void cpuRelax() {
+    if (g_timer_live) {
+        // Sleep the core until the next interrupt (PIT fires every 1 ms, plus
+        // any keyboard/NIC IRQ). "sti; hlt" guarantees we never halt with
+        // interrupts masked, which would otherwise hang forever.
+        asm volatile("sti; hlt");
+    } else {
+        // No confirmed timer IRQ: keep polling responsive without a tight spin.
+        for (volatile int spin = 0; spin < 2000; ++spin) {
+            asm volatile("pause");
+        }
+    }
+}
+
 void pitSleepMs(uint32_t ms) {
-    // Do not use HLT here. Some real UEFI/modern desktop boots do not deliver
-    // legacy PIT/PIC IRQ0 reliably after GRUB, so HLT can freeze forever right
-    // after the screen is cleared. Busy-wait with a guard instead: if IRQ0 is
-    // working the timer controls the delay; if not, the guard still lets boot
-    // continue to the terminal instead of leaving a black screen.
     uint32_t start = timerMillis();
+    if (g_timer_live) {
+        // Timer IRQ confirmed: halt between ticks so a multi-second boot
+        // animation costs ≈0% CPU instead of spinning a core flat out.
+        while (timerMillis() - start < ms) {
+            asm volatile("sti; hlt");
+        }
+        return;
+    }
+    // Fallback for boots that never deliver IRQ0 (some real UEFI/GRUB paths):
+    // busy-wait with a guard so boot still progresses instead of freezing.
     uint32_t guard = 0;
     uint32_t max_guard = ms * 20u + 200u;
     while (timerMillis() - start < ms && guard < max_guard) {

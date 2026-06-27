@@ -55,6 +55,16 @@ _start:
     cld
     mov esp, 0x90000
 
+    ; The flat binary only contains .text, .rodata and .data; .bss is NOBITS.
+    ; Zero it before any C/C++ code runs so static variables are initialized.
+    extern __bss_start
+    extern __bss_end
+    mov edi, __bss_start
+    mov ecx, __bss_end
+    sub ecx, __bss_start
+    xor eax, eax
+    rep stosb
+
     ; Pass (magic, info_ptr) to kernel_main via cdecl stack args (right-to-left).
     push esi                ; arg2: mb2 info pointer
     push edi                ; arg1: mb2 magic

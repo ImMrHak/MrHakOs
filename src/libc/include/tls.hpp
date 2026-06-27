@@ -16,6 +16,7 @@
 class TlsClient {
 public:
     void reset(Network* net);
+    void setServerName(const char* host);
     bool handshake(uint32_t timeoutMs);
 
     // Application-data I/O once established(). write() emits one TLS record;
@@ -49,6 +50,7 @@ private:
     uint8_t clientPriv[32];
     uint8_t clientPub[32];
     uint8_t serverPub[32];      // server key_share
+    char serverName[64];        // optional SNI host for public HTTPS servers
 
     // TLS 1.3 key schedule secrets
     uint8_t handshakeSecret[32];

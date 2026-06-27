@@ -47,13 +47,14 @@ SECTIONS {
     } :data
     __data_end = .;
 
-    . = ALIGN(16);
+    . = ALIGN(4096);
     __bss_start = .;
     .bss : {
         *(COMMON)
         *(.bss*)
     } :data
     __bss_end = .;
+    . = ALIGN(4096);
 
     /DISCARD/ : {
         *(.note*)

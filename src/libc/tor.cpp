@@ -128,6 +128,7 @@ void TorClient::reset(Network* n) {
     guardIp = 0; orPort = 0; haveKey = false;
     linkVer = 0; circIdLen = 2; circId = 0;
     numHops = 0;
+    nextStreamId_ = 5;
     stage = "idle";
     gotVersions = gotCerts = gotAuthChallenge = false;
     gotNetinfo = gotCreated2 = ntorVerified = false;
@@ -561,6 +562,56 @@ uint32_t TorClient::beginTcpFetch(const char* host, uint16_t port, const char* p
         }
     }
     stage = "tcp_stream_ok";
+    return total;
+}
+
+uint32_t TorClient::relayHttpFetch(const char* host, uint16_t port, const char* request,
+                                   uint8_t* out, uint32_t outCap, uint32_t timeoutMs) {
+    if (numHops == 0 || !host || !host[0] || !request) return 0;
+    stage = "relay_http_begin";
+    uint16_t streamId = nextStreamId_;
+    if (streamId < 5) streamId = 5;
+    nextStreamId_ = static_cast<uint16_t>(streamId + 2);
+
+    uint8_t begin[256];
+    uint32_t b = 0;
+    for (int i = 0; host[i] && b < sizeof(begin) - 12; i++) begin[b++] = static_cast<uint8_t>(host[i]);
+    begin[b++] = ':';
+    char portBuf[6]; int pn = 0;
+    uint16_t tmp = port;
+    char rev[6]; int rn = 0;
+    if (tmp == 0) rev[rn++] = '0';
+    while (tmp && rn < 5) { rev[rn++] = static_cast<char>('0' + (tmp % 10)); tmp = static_cast<uint16_t>(tmp / 10); }
+    while (rn && pn < 5) portBuf[pn++] = rev[--rn];
+    portBuf[pn] = '\0';
+    for (int i = 0; portBuf[i] && b < sizeof(begin) - 2; i++) begin[b++] = static_cast<uint8_t>(portBuf[i]);
+    begin[b++] = 0;
+
+    if (!sendRelayCell(1 /*RELAY_BEGIN*/, streamId, begin, static_cast<uint16_t>(b), false)) { stage = "relay_begin_send_fail"; return 0; }
+    uint8_t rcmd; uint16_t sid; uint8_t rdata[498]; uint16_t rlen;
+    for (;;) {
+        if (!recvRelayCell(&rcmd, &sid, rdata, &rlen, timeoutMs)) { stage = "relay_connected_timeout"; return 0; }
+        if (sid != streamId) continue;
+        if (rcmd == 4 /*CONNECTED*/) break;
+        if (rcmd == 3 /*END*/) { stage = "relay_begin_refused"; return 0; }
+        stage = "relay_begin_unexpected"; return 0;
+    }
+
+    uint16_t reqLen = 0;
+    while (request[reqLen] && reqLen < 1200) reqLen++;
+    if (!sendRelayCell(2 /*RELAY_DATA*/, streamId, reinterpret_cast<const uint8_t*>(request), reqLen, false)) { stage = "relay_data_send_fail"; return 0; }
+
+    uint32_t total = 0;
+    for (int i = 0; i < 96; i++) {
+        if (!recvRelayCell(&rcmd, &sid, rdata, &rlen, timeoutMs)) break;
+        if (sid != streamId) continue;
+        if (rcmd == 2 /*DATA*/) {
+            for (uint16_t j = 0; j < rlen && total < outCap; j++) out[total++] = rdata[j];
+        } else if (rcmd == 3 /*END*/) {
+            break;
+        }
+    }
+    stage = "relay_http_ok";
     return total;
 }
 

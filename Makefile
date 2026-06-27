@@ -26,28 +26,12 @@ SMOKE_COMMANDS := help\nmkdir docs\ntouch hello.hak\necho hello > hello.hak\ncat
 # Wait long enough for the 10-second secure boot animation to hand off to the terminal.
 BOOT_READY_WAIT := 11
 
+# Object sources live in src/kernel and src/libc. The consolidated pattern
+# rules near the bottom resolve a bare basename (the pattern stem) to its source
+# through vpath, so only the few "special" sources still need a path variable.
 BOOT_SRC     := $(SRC_DIR)/boot/bootloader.asm
 BOOT64_SRC   := $(SRC_DIR)/boot/bootloader64.asm
-KERNEL_ASM   := $(SRC_DIR)/kernel/entry.asm
-KERNEL64_ASM := $(SRC_DIR)/kernel/entry64.asm
 LONGBOOT_ASM := $(SRC_DIR)/kernel/longmode_boot.asm
-KERNEL_CPP   := $(SRC_DIR)/kernel/kernel.cpp
-
-LIBC_CPP_VGA  := $(SRC_DIR)/libc/vga.cpp
-LIBC_CPP_STR  := $(SRC_DIR)/libc/string.cpp
-LIBC_CPP_TERM := $(SRC_DIR)/libc/terminal.cpp
-LIBC_CPP_INT  := $(SRC_DIR)/libc/interrupts.cpp
-LIBC_CPP_IDT  := $(SRC_DIR)/libc/idt.cpp
-LIBC_CPP_FS   := $(SRC_DIR)/libc/filesystem.cpp
-LIBC_CPP_SERIAL := $(SRC_DIR)/libc/serial.cpp
-LIBC_CPP_PCI    := $(SRC_DIR)/libc/pci.cpp
-LIBC_CPP_NET    := $(SRC_DIR)/libc/network.cpp
-LIBC_CPP_MEM    := $(SRC_DIR)/libc/memory.cpp
-LIBC_CPP_CRYPTO := $(SRC_DIR)/libc/crypto.cpp
-LIBC_CPP_TLS    := $(SRC_DIR)/libc/tls.cpp
-LIBC_CPP_TOR    := $(SRC_DIR)/libc/tor.cpp
-LIBC_ASM_ISR  := $(SRC_DIR)/libc/isr.asm
-LIBC_ASM_ISR64:= $(SRC_DIR)/libc/isr64.asm
 
 BOOT_BIN      := $(BUILD_DIR)/boot.bin
 KERNEL_ELF    := $(BUILD_DIR)/kernel.elf
@@ -64,7 +48,12 @@ GRUB_SECUREBOOT_EFI := $(BUILD_DIR)/secureboot/efi-signed.img
 LONGBOOT_ELF  := $(BUILD_DIR)/mrhakos-longmode.elf
 LONGBOOT_OBJ  := $(BUILD_DIR)/longmode_boot.o
 LONGBOOT_LD   := $(SRC_DIR)/kernel/longmode_boot.ld
-GRUB_ISODIR   := $(BUILD_DIR)/grub-isodir
+# Staging directory for assembling the GRUB ISO tree. A previous "sudo make iso"
+# can leave this owned by root, so a normal user can no longer delete or write it
+# and the build fails with "rm: Permission denied". If that is the case, fall
+# back transparently to a user-writable directory so "make iso" still works
+# without sudo. Tidy the stale one up any time with: sudo rm -rf bin/grub-isodir
+GRUB_ISODIR   := $(shell d='$(BUILD_DIR)/grub-isodir'; if [ -e "$$d" ] && [ ! -w "$$d" ]; then echo "$$d-user"; else echo "$$d"; fi)
 GRUB_MENU_CFG := $(BUILD_DIR)/41_mrhakos
 SECUREBOOT_SIGN_SCRIPT := scripts/sign_secureboot_iso.sh
 OVMF_PATHS    := /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd /usr/share/qemu/OVMF.fd
@@ -95,8 +84,10 @@ OBJS := \
 	$(BUILD_DIR)/crypto.o \
 	$(BUILD_DIR)/tls.o \
 	$(BUILD_DIR)/tor.o \
+	$(BUILD_DIR)/spoof.o \
 	$(BUILD_DIR)/pci.o \
 	$(BUILD_DIR)/network.o \
+	$(BUILD_DIR)/wireless.o \
 	$(BUILD_DIR)/isr.o
 
 X64_OBJS := \
@@ -105,15 +96,17 @@ X64_OBJS := \
 	$(BUILD_DIR)/string64.o \
 	$(BUILD_DIR)/vga64.o \
 	$(BUILD_DIR)/terminal64.o \
-	$(BUILD_DIR)/interrupts64_cpp.o \
+	$(BUILD_DIR)/interrupts64.o \
 	$(BUILD_DIR)/filesystem64.o \
 	$(BUILD_DIR)/serial64.o \
 	$(BUILD_DIR)/memory64.o \
 	$(BUILD_DIR)/crypto64.o \
 	$(BUILD_DIR)/tls64.o \
 	$(BUILD_DIR)/tor64.o \
+	$(BUILD_DIR)/spoof64.o \
 	$(BUILD_DIR)/pci64.o \
 	$(BUILD_DIR)/network64.o \
+	$(BUILD_DIR)/wireless64.o \
 	$(BUILD_DIR)/isr64.o
 
 INCLUDES := -I$(SRC_DIR)/libc/include
@@ -134,7 +127,7 @@ X64_LDFLAGS := -T $(SRC_DIR)/kernel/linker64.ld -nostdlib
 # prerequisites so any header edit forces a recompile. Prevents stale objects.
 $(OBJS) $(X64_OBJS): $(HEADERS)
 
-.PHONY: all all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
+.PHONY: all all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
 
 all: all32
 
@@ -276,7 +269,7 @@ smoke32-net-e1000: all32
 smoke32-tor: all32
 	@echo "=> Native Tor smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor.ppm $(BUILD_DIR)/serial32-tor.log
-	@(sleep $(BOOT_READY_WAIT); printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'tor stream\n' | $(QEMU_SENDKEYS); sleep 95; echo 'screendump $(BUILD_DIR)/smoke32-tor.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@(sleep $(BOOT_READY_WAIT); printf 'tor stream\n' | $(QEMU_SENDKEYS); sleep 110; echo 'screendump $(BUILD_DIR)/smoke32-tor.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor.ppm
 	@test -s $(BUILD_DIR)/serial32-tor.log
 	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor.log
@@ -288,7 +281,7 @@ smoke32-tor: all32
 smoke32-tor-anon: all32
 	@echo "=> Native Tor 3-hop smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor-anon.ppm $(BUILD_DIR)/serial32-tor-anon.log
-	@(sleep $(BOOT_READY_WAIT); printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'tor anon example.com /\n' | $(QEMU_SENDKEYS); sleep 180; echo 'screendump $(BUILD_DIR)/smoke32-tor-anon.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-anon.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@(sleep $(BOOT_READY_WAIT); printf 'tor anon example.com /\n' | $(QEMU_SENDKEYS); sleep 195; echo 'screendump $(BUILD_DIR)/smoke32-tor-anon.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-anon.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor-anon.ppm
 	@test -s $(BUILD_DIR)/serial32-tor-anon.log
 	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor-anon.log
@@ -299,6 +292,69 @@ smoke32-tor-anon: all32
 	@grep -q '3-hop circuit established' $(BUILD_DIR)/serial32-tor-anon.log
 	@grep -q 'exit stream data received' $(BUILD_DIR)/serial32-tor-anon.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke32-tor-anon.ppm and $(BUILD_DIR)/serial32-tor-anon.log"
+
+smoke32-tor-ip: all32
+	@echo "=> Native Tor 3-hop public-IP smoke test: 32-bit RTL8139 + COM1"
+	@rm -f $(BUILD_DIR)/smoke32-tor-ip.ppm $(BUILD_DIR)/serial32-tor-ip.log
+	@(sleep $(BOOT_READY_WAIT); printf 'tor ip\n' | $(QEMU_SENDKEYS); sleep 210; echo 'screendump $(BUILD_DIR)/smoke32-tor-ip.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-ip.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@test -s $(BUILD_DIR)/smoke32-tor-ip.ppm
+	@test -s $(BUILD_DIR)/serial32-tor-ip.log
+	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor-ip.log
+	@grep -q 'TLS 1.3 handshake established' $(BUILD_DIR)/serial32-tor-ip.log
+	@grep -q '3-hop circuit established' $(BUILD_DIR)/serial32-tor-ip.log
+	@grep -q 'public IP over Tor exit:' $(BUILD_DIR)/serial32-tor-ip.log
+	@echo "=> Wrote $(BUILD_DIR)/smoke32-tor-ip.ppm and $(BUILD_DIR)/serial32-tor-ip.log"
+
+smoke32-https: all32
+	@echo "=> HTTPS smoke test: 32-bit RTL8139 + TLS 1.3 curl"
+	@rm -f $(BUILD_DIR)/smoke32-https.ppm $(BUILD_DIR)/serial32-https.log
+	@(sleep $(BOOT_READY_WAIT); printf 'curl https://example.com/\n' | $(QEMU_SENDKEYS); sleep 45; echo 'screendump $(BUILD_DIR)/smoke32-https.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-https.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@test -s $(BUILD_DIR)/smoke32-https.ppm
+	@test -s $(BUILD_DIR)/serial32-https.log
+	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-https.log
+	@grep -q 'TLS 1.3 handshake established' $(BUILD_DIR)/serial32-https.log
+	@echo "=> Wrote $(BUILD_DIR)/smoke32-https.ppm and $(BUILD_DIR)/serial32-https.log"
+
+smoke32-socks5: all32
+	@echo "=> SOCKS5 smoke test: 32-bit RTL8139 + external SOCKS5 proxy"
+	@rm -f $(BUILD_DIR)/smoke32-socks5.ppm $(BUILD_DIR)/serial32-socks5.log $(BUILD_DIR)/socks5-received.log
+	@python3 scripts/socks5_smoke_server.py $(BUILD_DIR)/socks5-received.log 1080 & server=$$!; \
+	(sleep $(BOOT_READY_WAIT); printf 'socks5 10.0.2.2 1080 example.com 80 http\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-socks5.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-socks5.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	wait $$server
+	@test -s $(BUILD_DIR)/smoke32-socks5.ppm
+	@test -s $(BUILD_DIR)/serial32-socks5.log
+	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-socks5.log
+	@grep -q 'SOCKS5 tunnel established' $(BUILD_DIR)/serial32-socks5.log
+	@grep -q 'GET / HTTP/1.0' $(BUILD_DIR)/socks5-received.log
+	@grep -q 'dest=example.com:80' $(BUILD_DIR)/socks5-received.log
+	@echo "=> Wrote $(BUILD_DIR)/smoke32-socks5.ppm and $(BUILD_DIR)/serial32-socks5.log"
+
+smoke32-curl-socks5: all32
+	@echo "=> curl over SOCKS5 smoke test: 32-bit RTL8139 + external SOCKS5 proxy"
+	@rm -f $(BUILD_DIR)/smoke32-curl-socks5.ppm $(BUILD_DIR)/serial32-curl-socks5.log $(BUILD_DIR)/curl-socks5-received.log
+	@python3 scripts/socks5_smoke_server.py $(BUILD_DIR)/curl-socks5-received.log 1080 & server=$$!; \
+	(sleep $(BOOT_READY_WAIT); printf 'curl -x socks5://10.0.2.2:1080 http://example.com/\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-curl-socks5.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-curl-socks5.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	wait $$server
+	@test -s $(BUILD_DIR)/smoke32-curl-socks5.ppm
+	@test -s $(BUILD_DIR)/serial32-curl-socks5.log
+	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-curl-socks5.log
+	@grep -q 'hello-through-socks5' $(BUILD_DIR)/serial32-curl-socks5.log
+	@grep -q 'GET / HTTP/1.0' $(BUILD_DIR)/curl-socks5-received.log
+	@grep -q 'dest=example.com:80' $(BUILD_DIR)/curl-socks5-received.log
+	@echo "=> Wrote $(BUILD_DIR)/smoke32-curl-socks5.ppm and $(BUILD_DIR)/serial32-curl-socks5.log"
+
+smoke32-tor-curl: all32
+	@echo "=> Persistent Tor + curl smoke test: 32-bit RTL8139 + COM1"
+	@rm -f $(BUILD_DIR)/smoke32-tor-curl.ppm $(BUILD_DIR)/serial32-tor-curl.log
+	@(sleep $(BOOT_READY_WAIT); printf 'tor on\n' | $(QEMU_SENDKEYS); sleep 245; printf 'curl http://api.ipify.org/\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-tor-curl.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-curl.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@test -s $(BUILD_DIR)/smoke32-tor-curl.ppm
+	@test -s $(BUILD_DIR)/serial32-tor-curl.log
+	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor-curl.log
+	@grep -q 'persistent Tor mode ON' $(BUILD_DIR)/serial32-tor-curl.log
+	@grep -q '3-hop circuit established' $(BUILD_DIR)/serial32-tor-curl.log
+	@grep -q '\[curl\] public IP over Tor exit:' $(BUILD_DIR)/serial32-tor-curl.log
+	@echo "=> Persistent Tor + curl smoke PASSED"
+	@echo "=> Wrote $(BUILD_DIR)/smoke32-tor-curl.ppm and $(BUILD_DIR)/serial32-tor-curl.log"
 
 smoke64-net: all64
 	@echo "=> Network boot smoke test: 64-bit RTL8139 + COM1"
@@ -502,15 +558,43 @@ $(KERNEL64_BIN): $(KERNEL64_ELF)
 	@echo "=> Converting 64-bit to flat binary: $@"
 	@$(X64_OBJCOPY) -O binary $< $@
 
-$(BUILD_DIR)/entry.o: $(KERNEL_ASM)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Assembling kernel entry: $<"
-	@$(AS) -f elf32 $< -o $@
+# ---------------------------------------------------------------------------
+# Object build rules.
+#
+# Every per-file compile/assemble rule was collapsed into the pattern rules
+# below. vpath resolves a bare basename (the pattern stem) to its source in
+# either src/kernel or src/libc, so the rules never need explicit paths. The
+# 32-bit and 64-bit builds stay strictly separate: 64-bit objects carry the
+# `<name>64.o` suffix and go through the clang/lld x86_64 toolchain; every other
+# object goes through the i686 toolchain. For any given object only one
+# pattern's prerequisite actually exists, so make never has to guess -- e.g.
+# string64.o -> string.cpp via the x64 C++ rule, while string.o -> string.cpp
+# via the i686 C++ rule; entry64.o -> entry64.asm via the x64 asm rule.
+# ---------------------------------------------------------------------------
+vpath %.cpp $(SRC_DIR)/kernel $(SRC_DIR)/libc
+vpath %.asm $(SRC_DIR)/kernel $(SRC_DIR)/libc
 
-$(BUILD_DIR)/entry64.o: $(KERNEL64_ASM)
+# --- 64-bit objects (clang/lld x86_64) -------------------------------------
+$(BUILD_DIR)/%64.o: %.cpp
 	@mkdir -p $(BUILD_DIR)
-	@echo "=> Assembling 64-bit kernel entry: $<"
+	@echo "=> Compiling C++ (64-bit): $<"
+	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%64.o: %64.asm
+	@mkdir -p $(BUILD_DIR)
+	@echo "=> Assembling (64-bit): $<"
 	@$(AS) -f elf64 $< -o $@
+
+# --- 32-bit objects (i686) -------------------------------------------------
+$(BUILD_DIR)/%.o: %.cpp
+	@mkdir -p $(BUILD_DIR)
+	@echo "=> Compiling C++ (32-bit): $<"
+	@$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: %.asm
+	@mkdir -p $(BUILD_DIR)
+	@echo "=> Assembling (32-bit): $<"
+	@$(AS) -f elf32 $< -o $@
 
 # The bootstrap embeds the 64-bit kernel via `incbin "bin/kernel64.bin"`, so it
 # must be (re)assembled whenever that flat binary changes and only after it is
@@ -519,151 +603,6 @@ $(LONGBOOT_OBJ): $(LONGBOOT_ASM) $(KERNEL64_BIN)
 	@mkdir -p $(BUILD_DIR)
 	@echo "=> Assembling Multiboot2 long-mode bootstrap (embeds $(KERNEL64_BIN)): $<"
 	@$(AS) -f elf32 $< -o $@
-
-$(BUILD_DIR)/kernel.o: $(KERNEL_CPP)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling C++ kernel: $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/kernel64.o: $(KERNEL_CPP)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling 64-bit C++ kernel: $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/string.o: $(LIBC_CPP_STR)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (string): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/string64.o: $(LIBC_CPP_STR)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (string, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/vga.o: $(LIBC_CPP_VGA)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (vga): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/vga64.o: $(LIBC_CPP_VGA)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (vga, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/terminal.o: $(LIBC_CPP_TERM)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (terminal): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/terminal64.o: $(LIBC_CPP_TERM)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (terminal, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/interrupts.o: $(LIBC_CPP_INT)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (interrupts): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/interrupts64_cpp.o: $(LIBC_CPP_INT)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (interrupts, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/idt.o: $(LIBC_CPP_IDT)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (idt): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/filesystem.o: $(LIBC_CPP_FS)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (filesystem): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/filesystem64.o: $(LIBC_CPP_FS)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (filesystem, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/serial.o: $(LIBC_CPP_SERIAL)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (serial): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/serial64.o: $(LIBC_CPP_SERIAL)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (serial, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/memory.o: $(LIBC_CPP_MEM)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (memory): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/memory64.o: $(LIBC_CPP_MEM)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (memory, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/crypto.o: $(LIBC_CPP_CRYPTO)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (crypto): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/crypto64.o: $(LIBC_CPP_CRYPTO)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (crypto, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/tls.o: $(LIBC_CPP_TLS)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (tls): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/tls64.o: $(LIBC_CPP_TLS)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (tls, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/tor.o: $(LIBC_CPP_TOR)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (tor): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/tor64.o: $(LIBC_CPP_TOR)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (tor, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/pci.o: $(LIBC_CPP_PCI)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (pci): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/pci64.o: $(LIBC_CPP_PCI)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (pci, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/network.o: $(LIBC_CPP_NET)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (network): $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/network64.o: $(LIBC_CPP_NET)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Compiling LibC C++ (network, x64): $<"
-	@$(X64_CXX) $(X64_CXXFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/isr.o: $(LIBC_ASM_ISR)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Assembling 32-bit ISR stubs: $<"
-	@$(AS) -f elf32 $< -o $@
-
-$(BUILD_DIR)/isr64.o: $(LIBC_ASM_ISR64)
-	@mkdir -p $(BUILD_DIR)
-	@echo "=> Assembling 64-bit ISR stubs: $<"
-	@$(AS) -f elf64 $< -o $@
 
 $(BOOT_BIN): $(BOOT_SRC)
 	@mkdir -p $(BUILD_DIR)
@@ -677,4 +616,8 @@ $(BOOT64_BIN): $(BOOT64_SRC)
 
 clean:
 	@echo "=> Cleaning build directory"
-	@rm -rf $(BUILD_DIR)
+	@rm -rf $(BUILD_DIR) 2>/dev/null; \
+	if [ -e $(BUILD_DIR) ]; then \
+		echo "   Note: some files under $(BUILD_DIR) are root-owned (left by a previous 'sudo make')"; \
+		echo "         and could not be removed. Clear them with: sudo rm -rf $(BUILD_DIR)"; \
+	fi

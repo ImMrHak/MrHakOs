@@ -10,8 +10,11 @@
 #include <serial.hpp>
 #include <network.hpp>
 #include <memory.hpp>
+#include <spoof.hpp>
+#include <wireless.hpp>
 
 static Network kernelNetwork;
+Wireless g_wireless;
 
 static void bootPut(Vga& vga, int x, int y, const char* text, int color) {
     vga.set_color(color);
@@ -203,6 +206,13 @@ extern "C" void kernel_main(unsigned int mb_magic, unsigned int mb_info_addr) {
     Serial::writeString("[kernel] MrHakOS booting\n");
     initKernelMemoryProtection();
     Serial::writeString("[kernel] memory protection initialized\n");
+    // Roll a fresh randomized machine identity for this boot (MAC, hostname,
+    // SMBIOS-like vendor/serial/UUID, CPU strings). The MAC is applied to the
+    // NIC after it initializes below.
+    initSystemSpoofer();
+    Serial::writeString("[kernel] system spoofer initialized\n");
+    blockRealHardwareReads();
+    Serial::writeString("[kernel] real hardware identifiers sanitized\n");
 
     Vga vga;
     bool have_mb2 = (mb_magic == 0x36D76289 && mb_info_addr != 0);
@@ -226,10 +236,39 @@ extern "C" void kernel_main(unsigned int mb_magic, unsigned int mb_info_addr) {
     Serial::writeString("[kernel] interrupts initialized\n");
     interrupts.enable();
     Serial::writeString("[kernel] interrupts enabled for boot animation timer\n");
+    // Probe whether IRQ0 actually fires so idle paths can HLT (low CPU) instead
+    // of busy-spinning. Without this the terminal pegged a core at 100% on real
+    // hardware ("spinning"). Falls back to busy-wait if no timer IRQ is seen.
+    calibrateTimerLiveness();
+    Serial::writeString(timerInterruptsLive()
+        ? "[kernel] PIT IRQ0 live -> HLT idle enabled\n"
+        : "[kernel] PIT IRQ0 not detected -> busy-wait idle fallback\n");
     filesystem.init();
     Serial::writeString("[kernel] filesystem initialized\n");
     kernelNetwork.init();
     Serial::writeString("[kernel] network initialized\n");
+    g_wireless.init();
+    if (g_wireless.detected()) {
+        Serial::writeString("[kernel] wireless controller detected:\n");
+        for (uint8_t i = 0; i < g_wireless.count(); i++) {
+            const WirelessDevice* d = g_wireless.device(i);
+            if (!d) continue;
+            Serial::writeString("  ");
+            Serial::writeString(d->name);
+            Serial::writeString(" at PCI ");
+            Serial::writeHex8(d->bus);
+            Serial::writeChar(':');
+            Serial::writeHex8(d->device);
+            Serial::writeChar('.');
+            Serial::writeHex8(d->function);
+            Serial::writeString("\n");
+        }
+    } else {
+        Serial::writeString("[kernel] no wireless controller detected\n");
+    }
+    // Put the spoofed, locally-administered MAC on the wire so DHCP/ARP/IP
+    // frames never carry the NIC's real burned-in address.
+    kernelNetwork.overrideMac(getSpoofProfile().mac);
 
     if (!no_anim) {
         showBootAnimation(vga);

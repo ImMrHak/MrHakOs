@@ -69,6 +69,10 @@ public:
     void init();
     const NetworkInfo& getInfo() const;
     void formatMac(char* out, int outLen) const;
+    // Replace the software source MAC used in outgoing frames (ARP/DHCP/IP).
+    // Used by the boot spoofer to put a randomized address on the wire without
+    // reprogramming the NIC's hardware receive filter.
+    void overrideMac(const uint8_t mac[6]);
     void formatIp(uint32_t ip, char* out, int outLen) const;
     bool parseIp(const char* text, uint32_t* outIp) const;
     void poll();
