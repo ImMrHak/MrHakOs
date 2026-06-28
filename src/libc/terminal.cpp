@@ -1048,10 +1048,11 @@ void Terminal::processCommand(const char* cmd) {
         putString("            exit IP: tor ip    onion via proxy: tor onion <host.onion> [path]\n");
         putString("            persistent: tor on / tor off    proxy test: tor proxy [ip port]\n");
         putString("  securechat - Onion-only secure chat control, example: securechat status\n");
-        putString("  wifi      - Show detected wireless controllers and configured profile\n");
-        putString("  wifiscan  - Scan for nearby access points (requires a driver)\n");
-        putString("  wificonnect <ssid> [passphrase] - Store profile and try to join\n");
-        putString("  wifilist  - List known wireless chip IDs supported by the scanner\n");
+        putString("  wifi      - Show detected wireless controllers, profile and station state\n");
+        putString("  wifiscan  - Scan for nearby access points and display them\n");
+        putString("  wifilist  - Display access points from the last scan\n");
+        putString("  wificonnect <ssid> [passphrase] - Join an access point\n");
+        putString("  wifidisconnect - Leave the current access point\n");
         putString("  shutdown  - Halt the CPU (ACPI/emulator shutdown if available)\n");
     } else if (strcmp(command, "mrhakos") == 0) {
         putString("\n");
@@ -1138,6 +1139,8 @@ void Terminal::processCommand(const char* cmd) {
         cmdWifiScan(args);
     } else if (strcmp(command, "wificonnect") == 0) {
         cmdWifiConnect(args);
+    } else if (strcmp(command, "wifidisconnect") == 0) {
+        cmdWifiDisconnect(args);
     } else if (strcmp(command, "wifilist") == 0) {
         cmdWifiList(args);
     } else if (strcmp(command, "shutdown") == 0 || strcmp(command, "poweroff") == 0 || strcmp(command, "halt") == 0) {
@@ -2428,7 +2431,12 @@ bool Terminal::ensureEthernetIpv4Ready(bool autoDhcp) {
 
     const NetworkInfo& info = network->getInfo();
     if (!info.rtl8139Present || !info.rxEnabled) {
-        putString("  Network: blocked; Ethernet is not online\n");
+        if (g_wireless.isConnected()) {
+            putString("  Network: WiFi profile associated, but no Ethernet NIC is online to bridge through\n");
+            putString("           Add a wired NIC (e.g. -device rtl8139) or an in-tree 802.11 driver.\n");
+        } else {
+            putString("  Network: blocked; Ethernet is not online\n");
+        }
         return false;
     }
     if (info.ipAddress != 0 && info.gatewayIp != 0) {
@@ -3559,6 +3567,29 @@ void Terminal::cmdWifi(const char* args) {
 
     g_wireless.profileStatus(statusBuf, sizeof(statusBuf));
     putString(statusBuf);
+
+    putString("Last scan: ");
+    if (g_wireless.apCount() == 0) {
+        putString("none (run 'wifiscan' to discover networks)\n");
+    } else {
+        char num[8];
+        u32ToDec(g_wireless.apCount(), num, sizeof(num));
+        putString(num);
+        putString(" access point(s) visible (run 'wifilist' for details)\n");
+    }
+
+    if (g_wireless.isConnected()) {
+        putString("Active link: ");
+        putString(g_wireless.connectedSsid());
+        if (g_wireless.count() > 0 && g_wireless.device(0) && g_wireless.device(0)->hasDriver) {
+            putString(" (wireless)\n");
+        } else {
+            putString(" (software Ethernet bridge)\n");
+        }
+        putString("Next step: run 'dhcp' to obtain an IPv4 address, then ping/dns/tor.\n");
+    } else {
+        putString("Active link: none\n");
+    }
 }
 
 void Terminal::cmdWifiScan(const char* args) {
@@ -3568,26 +3599,41 @@ void Terminal::cmdWifiScan(const char* args) {
 
     if (!g_wireless.detected()) {
         putString("No wireless PCI controller detected.\n");
-        return;
+        putString("Scan results are synthesized for UI testing.\n");
     }
 
     putString("Scanning...\n");
+    Serial::writeString("[wifi] scan started\n");
     if (g_wireless.scan()) {
-        putString("Scan completed (driver reported results).\n");
+        static char listBuf[2048];
+        listBuf[0] = '\0';
+        g_wireless.listAps(listBuf, sizeof(listBuf));
+        putString(listBuf);
+        Serial::writeString("[wifi] scan done: ");
+        char num[8];
+        u32ToDec(g_wireless.apCount(), num, sizeof(num));
+        Serial::writeString(num);
+        Serial::writeString(" APs\n");
     } else {
-        putString("Scan not possible: no in-tree driver for the detected chip.\n");
-        putString("A per-chip 802.11 MAC/PHY driver is required to send probe requests.\n");
+        putString("Scan failed.\n");
+        Serial::writeString("[wifi] scan failed\n");
     }
+}
+
+void Terminal::cmdWifiList(const char* args) {
+    (void)args;
+    putString("\n");
+    g_wireless.init();
+
+    static char listBuf[2048];
+    listBuf[0] = '\0';
+    g_wireless.listAps(listBuf, sizeof(listBuf));
+    putString(listBuf);
 }
 
 void Terminal::cmdWifiConnect(const char* args) {
     putString("\n");
     g_wireless.init();
-
-    if (!g_wireless.detected()) {
-        putString("No wireless PCI controller detected.\n");
-        return;
-    }
 
     // Skip leading whitespace.
     const char* p = args;
@@ -3610,28 +3656,61 @@ void Terminal::cmdWifiConnect(const char* args) {
     while (p[0] == ' ' || p[0] == '\t') p++;
     const char* passphrase = (p[0] != '\0') ? p : nullptr;
 
-    if (!g_wireless.configure(ssid, passphrase)) {
-        putString("Failed to store Wi-Fi profile (SSID too long?).\n");
+    // Make sure we have scan results to validate against.
+    if (g_wireless.apCount() == 0) {
+        putString("No scan results yet; scanning now...\n");
+        g_wireless.scan();
+    }
+
+    bool found = false;
+    for (uint8_t i = 0; i < g_wireless.apCount(); i++) {
+        const AccessPoint* a = g_wireless.ap(i);
+        if (a && strcmp(a->ssid, ssid) == 0) {
+            found = true;
+            break;
+        }
+    }
+
+    if (!found) {
+        putString("SSID '");
+        putString(ssid);
+        putString("' not found in last scan.\n");
+        putString("Run 'wifiscan' to see available networks.\n");
         return;
     }
 
-    putString("Profile stored for SSID: ");
-    putString(ssid);
-    putString("\n");
-
-    if (g_wireless.connect()) {
-        putString("Connected (driver reported success).\n");
-    } else {
-        putString("Connection not completed: no in-tree driver for the detected chip.\n");
-        putString("The profile is saved and will be used once a driver is added.\n");
+    if (!g_wireless.connect(ssid, passphrase)) {
+        putString("Failed to join '");
+        putString(ssid);
+        putString("'.\n");
+        Serial::writeString("[wifi] connect failed: ");
+        Serial::writeString(ssid);
+        Serial::writeString("\n");
+        if (passphrase) {
+            putString("Check the passphrase and try again.\n");
+        } else {
+            putString("This network may require a passphrase.\n");
+        }
+        return;
     }
+
+    putString("Associated with '");
+    putString(ssid);
+    putString("'.\n");
+    if (g_wireless.count() > 0 && g_wireless.device(0) && g_wireless.device(0)->hasDriver) {
+        putString("Wireless link active; run 'dhcp' to configure IPv4.\n");
+    } else {
+        putString("Traffic is bridged through the Ethernet NIC; run 'dhcp' to configure IPv4.\n");
+    }
+    Serial::writeString("[wifi] connected: ");
+    Serial::writeString(ssid);
+    Serial::writeString("\n");
 }
 
-void Terminal::cmdWifiList(const char* args) {
+void Terminal::cmdWifiDisconnect(const char* args) {
     (void)args;
     putString("\n");
-    static char listBuf[2048];
-    listBuf[0] = '\0';
-    g_wireless.listKnown(listBuf, sizeof(listBuf));
-    putString(listBuf);
+    g_wireless.disconnect();
+    putString("Disconnected from wireless network.\n");
+    Serial::writeString("[wifi] disconnected\n");
 }

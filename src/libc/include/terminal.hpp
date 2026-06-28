@@ -121,6 +121,7 @@ class Terminal{
     void cmdWifi(const char* args);
     void cmdWifiScan(const char* args);
     void cmdWifiConnect(const char* args);
+    void cmdWifiDisconnect(const char* args);
     void cmdWifiList(const char* args);
     
     public:

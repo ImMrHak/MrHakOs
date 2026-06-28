@@ -109,6 +109,60 @@ void hmac_sha256(const uint8_t* key, uint32_t keyLen, const uint8_t* data, uint3
     sha256_init(&ctx); sha256_update(&ctx, opad, 64); sha256_update(&ctx, inner, 32); sha256_final(&ctx, out);
 }
 
+// ---------------------------------------------------------------------------
+// HMAC-SHA1
+// ---------------------------------------------------------------------------
+void hmac_sha1(const uint8_t* key, uint32_t keyLen, const uint8_t* data, uint32_t dataLen, uint8_t out[20]) {
+    uint8_t k0[64]; uint8_t kh[20];
+    memset(k0, 0, sizeof(k0));
+    if (keyLen > 64) { sha1(key, keyLen, kh); memcpy(k0, kh, 20); }
+    else if (keyLen && key) { memcpy(k0, key, keyLen); }
+    uint8_t ipad[64]; uint8_t opad[64];
+    for (int i = 0; i < 64; i++) {
+        ipad[i] = static_cast<uint8_t>(k0[i] ^ 0x36);
+        opad[i] = static_cast<uint8_t>(k0[i] ^ 0x5c);
+    }
+    uint8_t inner[20]; Sha1Ctx ctx;
+    sha1_init(&ctx); sha1_update(&ctx, ipad, 64); sha1_update(&ctx, data, dataLen); sha1_final(&ctx, inner);
+    sha1_init(&ctx); sha1_update(&ctx, opad, 64); sha1_update(&ctx, inner, 20); sha1_final(&ctx, out);
+}
+
+// ---------------------------------------------------------------------------
+// PBKDF2-SHA1 (RFC 2898)
+// ---------------------------------------------------------------------------
+void pbkdf2_sha1(const uint8_t* password, uint32_t passwordLen,
+                 const uint8_t* salt, uint32_t saltLen,
+                 uint32_t iterations, uint8_t* out, uint32_t outLen) {
+    uint32_t blockCount = (outLen + 19) / 20; // ceil(outLen / 20)
+    uint8_t saltBuf[256 + 4];
+    uint32_t sbl = saltLen;
+    if (sbl > 256) sbl = 256;
+    for (uint32_t i = 0; i < sbl; i++) saltBuf[i] = salt[i];
+
+    uint32_t outOff = 0;
+    for (uint32_t block = 1; block <= blockCount; block++) {
+        saltBuf[sbl + 0] = static_cast<uint8_t>(block >> 24);
+        saltBuf[sbl + 1] = static_cast<uint8_t>(block >> 16);
+        saltBuf[sbl + 2] = static_cast<uint8_t>(block >> 8);
+        saltBuf[sbl + 3] = static_cast<uint8_t>(block);
+
+        uint8_t u[20];
+        hmac_sha1(password, passwordLen, saltBuf, sbl + 4, u);
+        uint8_t t[20];
+        memcpy(t, u, 20);
+
+        for (uint32_t i = 1; i < iterations; i++) {
+            hmac_sha1(password, passwordLen, u, 20, u);
+            for (int j = 0; j < 20; j++) t[j] ^= u[j];
+        }
+
+        uint32_t n = outLen - outOff;
+        if (n > 20) n = 20;
+        for (uint32_t i = 0; i < n; i++) out[outOff + i] = t[i];
+        outOff += n;
+    }
+}
+
 // ===========================================================================
 // SHA-1
 // ===========================================================================

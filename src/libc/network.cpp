@@ -3,6 +3,7 @@
 #include <string.hpp>
 #include <io.hpp>
 #include <interrupts.hpp>
+#include <wifi_link.hpp>
 
 static const uint16_t RTL8139_VENDOR = 0x10EC;
 static const uint16_t RTL8139_DEVICE = 0x8139;
@@ -618,6 +619,19 @@ bool Network::parseIp(const char* text, uint32_t* outIp) const {
 }
 
 bool Network::sendFrame(const uint8_t* destMac, uint16_t etherType, const uint8_t* payload, uint16_t payloadLen) {
+    // When a Wi-Fi station is associated and registered as the active link, the
+    // whole IP stack rides over 802.11 instead of the wired NIC: the WifiLink
+    // wraps the Ethernet payload in an (optionally CCMP-encrypted) 802.11 data
+    // frame and hands it to the bound wireless driver.
+    WifiLink* link = wifiLinkActive();
+    if (link && link->active()) {
+        // Keep the IP stack's source hardware address equal to the 802.11
+        // station MAC so DHCP/ARP advertise the address the AP actually sees.
+        uint8_t lm[6];
+        link->getStationMac(lm);
+        for (int i = 0; i < 6; i++) info.mac[i] = lm[i];
+        return link->sendEthernet(destMac, etherType, payload, payloadLen);
+    }
     if (nicKind == NIC_E1000) return sendFrameE1000(destMac, etherType, payload, payloadLen);
     if (nicKind == NIC_RTL8169) return sendFrameRtl8169(destMac, etherType, payload, payloadLen);
     return sendFrameRtl8139(destMac, etherType, payload, payloadLen);
@@ -799,6 +813,23 @@ bool Network::sendIcmpEchoWithTtl(uint32_t targetIp, const uint8_t* destMac, uin
 }
 
 void Network::poll() {
+    // If a Wi-Fi station link is active, pull received 802.11 data frames,
+    // decode them back to Ethernet, and feed them into the normal frame path so
+    // ARP/IP/UDP/TCP all see traffic identically to the wired case.
+    WifiLink* link = wifiLinkActive();
+    if (link && link->active()) {
+        uint8_t lm[6];
+        link->getStationMac(lm);
+        for (int i = 0; i < 6; i++) info.mac[i] = lm[i];
+        uint8_t ethFrame[1600];
+        for (int i = 0; i < 16; i++) {
+            uint16_t n = link->pollEthernet(ethFrame, sizeof(ethFrame));
+            if (n == 0) break;
+            info.rxPackets++;
+            handleFrame(ethFrame, n);
+        }
+        return;
+    }
     if (nicKind == NIC_E1000) { pollE1000(); return; }
     if (nicKind == NIC_RTL8169) { pollRtl8169(); return; }
     pollRtl8139();

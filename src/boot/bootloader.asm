@@ -27,7 +27,9 @@ main:
     jc disk_error
     
     ; --- Step 4: Load the kernel from disk (the main operation) ---
-    ; Read one sector at a time so kernels larger than one floppy track work.
+    ; Read one sector at a time through INT 13h extensions.  This lets the
+    ; same image boot from an IDE hard-disk image, which the kernel can later
+    ; access through ATA PIO for firmware loading.
     mov ax, 0x1000
     mov es, ax
     mov word [LBA], 1
@@ -35,21 +37,12 @@ main:
 .load_loop:
     push cx
     mov ax, [LBA]
-    xor dx, dx
-    mov bx, 36          ; 18 sectors/track * 2 heads
-    div bx              ; AX=cylinder, DX=sector inside cylinder
-    mov ch, al
-    mov ax, dx
-    xor dx, dx
-    mov bx, 18
-    div bx              ; AX=head, DX=zero-based sector
-    mov dh, al
-    mov cl, dl
-    inc cl
-    mov ah, 0x02
-    mov al, 1
-    xor bx, bx
+    mov [DAP_LBA], ax
+    mov ax, es
+    mov [DAP_SEG], ax
+    mov si, DAP
     mov dl, [BOOT_DRIVE]
+    mov ah, 0x42
     int 0x13
     jc disk_error
     mov ax, es
@@ -125,6 +118,19 @@ kernel_error:
 
 BOOT_DRIVE db 0
 LBA dw 0
+
+; INT 13h extended-read disk address packet.  The boot loop updates DAP_SEG
+; and DAP_LBA for each sector.  Offset is always zero because ES is advanced
+; by 512 bytes after each read.
+DAP:
+    db 0x10, 0x00       ; packet size, reserved
+    dw 0x0001           ; sectors to read
+    dw 0x0000           ; destination offset
+DAP_SEG:
+    dw 0x1000           ; destination segment
+DAP_LBA:
+    dd 0x00000001       ; starting LBA low dword
+    dd 0x00000000       ; starting LBA high dword
 
 ; GDT - Using simplified but effective definitions
 gdt_start:

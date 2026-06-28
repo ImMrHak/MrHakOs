@@ -30,35 +30,29 @@ main:
     int 0x13
     jc disk_error
 
-    ; Load kernel one sector at a time to avoid BIOS CHS limits.
+    ; Load kernel one sector at a time through INT 13h extensions so the same
+    ; image can boot as an IDE hard-disk image.
     mov ax, 0x1000
     mov es, ax
-    xor bx, bx
-    mov si, KERNEL_SECTORS
+    mov word [LBA], 1
+    mov cx, KERNEL_SECTORS
 .load_loop:
-    mov ah, 0x02
-    mov al, 1
-    mov ch, [LOAD_CYL]
-    mov dh, [LOAD_HEAD]
-    mov cl, [LOAD_SECTOR]
+    push cx
+    mov ax, [LBA]
+    mov [DAP_LBA], ax
+    mov ax, es
+    mov [DAP_SEG], ax
+    mov si, DAP
     mov dl, [BOOT_DRIVE]
+    mov ah, 0x42
     int 0x13
     jc disk_error
     mov ax, es
     add ax, 0x20
     mov es, ax
-    xor bx, bx
-    inc byte [LOAD_SECTOR]
-    cmp byte [LOAD_SECTOR], 19
-    jb .next_sector
-    mov byte [LOAD_SECTOR], 1
-    xor byte [LOAD_HEAD], 1
-    cmp byte [LOAD_HEAD], 1
-    je .next_sector
-    inc byte [LOAD_CYL]
-.next_sector:
-    dec si
-    jnz .load_loop
+    inc word [LBA]
+    pop cx
+    loop .load_loop
 
 .read_success:
 
@@ -190,9 +184,16 @@ kernel_error:
     jmp $
 
 BOOT_DRIVE db 0
-LOAD_SECTOR db 2
-LOAD_HEAD db 0
-LOAD_CYL db 0
+LBA dw 0
+DAP:
+    db 0x10, 0x00
+    dw 0x0001
+    dw 0x0000
+DAP_SEG:
+    dw 0x1000
+DAP_LBA:
+    dd 0x00000001
+    dd 0x00000000
 
 ; 32-bit GDT
 gdt32_start:

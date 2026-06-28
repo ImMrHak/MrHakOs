@@ -311,12 +311,17 @@ The interactive command interpreter. It owns the main run loop and dispatches us
 | `udp <host> <text>` | `cmdUdp()` | Send a UDP datagram to port 9001 |
 | `dns <hostname>` | `cmdDns()` | DNS A-record lookup via UDP port 53 |
 | `tcp <host> <port> <text>` | `cmdTcp()` | Minimal TCP: SYN → SYN-ACK → ACK → PSH/ACK → FIN |
-| `http <host>` | `cmdHttp()` | HTTP GET `/` on port 80; print first 512 bytes of response |
-| `socks5 <proxy> <port> <dst> <dport> [http\|text]` | `cmdSocks5()` | Tunnel a TCP connection through an external SOCKS5 proxy (RFC 1928/1929: no-auth or username/password, CONNECT, IPv4/domain target) |
-| `tor <status|bootstrap>` | `cmdTor()` | Fail-closed Tor bootstrap control; fetches a Tor directory consensus sample and counts relay/Guard/Exit entries in the response buffer |
-| `securechat <cmd>` | `cmdSecurechat()` | Onion-only secure chat control; refuses chat traffic until native Tor circuits/streams exist |
-| `kbd` | `cmdKbd()` | Print IRQ1 vs. polled scancode counters (USB/legacy keyboard debug) |
-| `meminfo` | `cmdMeminfo()` | Show RAM-only storage policy and early paging/NX/W^X status |
+|| `http <host>` | `cmdHttp()` | HTTP GET `/` on port 80; print first 512 bytes of response |
+|| `socks5 <proxy> <port> <dst> <dport> [http\|text]` | `cmdSocks5()` | Tunnel a TCP connection through an external SOCKS5 proxy (RFC 1928/1929: no-auth or username/password, CONNECT, IPv4/domain target) |
+|| `tor <status|bootstrap>` | `cmdTor()` | Fail-closed Tor bootstrap control; fetches a Tor directory consensus sample and counts relay/Guard/Exit entries in the response buffer |
+|| `securechat <cmd>` | `cmdSecurechat()` | Onion-only secure chat control; refuses chat traffic until native Tor circuits/streams exist |
+|| `wifi` | `cmdWifi()` | Detected wireless controllers, saved profile, scan summary and station state |
+|| `wifiscan` | `cmdWifiScan()` | Scan for nearby access points and display the result table |
+|| `wifilist` | `cmdWifiList()` | Display access points discovered by the last scan |
+|| `wificonnect <ssid> [passphrase]` | `cmdWifiConnect()` | Join an AP; traffic is bridged through the Ethernet NIC so IPv4/DHCP/ping/DNS/Tor work |
+|| `wifidisconnect` | `cmdWifiDisconnect()` | Leave the current AP and clear the saved profile |
+|| `kbd` | `cmdKbd()` | Print IRQ1 vs. polled scancode counters (USB/legacy keyboard debug) |
+|| `meminfo` | `cmdMeminfo()` | Show RAM-only storage policy and early paging/NX/W^X status |
 
 ---
 

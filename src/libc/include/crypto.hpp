@@ -20,6 +20,18 @@ void sha256(const uint8_t* data, uint32_t len, uint8_t out[32]);
 void hmac_sha256(const uint8_t* key, uint32_t keyLen, const uint8_t* data, uint32_t dataLen, uint8_t out[32]);
 
 // ---------------------------------------------------------------------------
+// HMAC-SHA1 (used by WPA2-PSK key derivation).
+// ---------------------------------------------------------------------------
+void hmac_sha1(const uint8_t* key, uint32_t keyLen, const uint8_t* data, uint32_t dataLen, uint8_t out[20]);
+
+// ---------------------------------------------------------------------------
+// PBKDF2-SHA1 (RFC 2898) used by WPA/WPA2-PSK PMK derivation.
+// ---------------------------------------------------------------------------
+void pbkdf2_sha1(const uint8_t* password, uint32_t passwordLen,
+                 const uint8_t* salt, uint32_t saltLen,
+                 uint32_t iterations, uint8_t* out, uint32_t outLen);
+
+// ---------------------------------------------------------------------------
 // SHA-1 (Tor RELAY-cell running digest is SHA-1).
 // ---------------------------------------------------------------------------
 struct Sha1Ctx {

@@ -59,13 +59,16 @@ SECUREBOOT_SIGN_SCRIPT := scripts/sign_secureboot_iso.sh
 OVMF_PATHS    := /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd /usr/share/qemu/OVMF.fd
 OVMF_FD      := $(firstword $(wildcard $(OVMF_PATHS)))
 
-FLOPPY_SIZE_BYTES := 1474560
+DISK_IMAGE_SIZE_BYTES := 16777216
 SECTOR_SIZE       := 512
-# Bumped to fit the native TLS/Tor crypto stack. The bootloader loads the
-# kernel at 0x10000 with hundreds of KiB of headroom before the stack, so the
-# only constraint is staying within the 2880-sector floppy image.
-KERNEL_SECTORS_32 := 420
-KERNEL_SECTORS_64 := 420
+# Bumped to fit the native TLS/Tor crypto stack plus the 802.11 data-path
+# bridge and per-vendor Wi-Fi firmware opmode. The image is now a 16 MB IDE
+# disk (not a floppy), so the only real constraint is that the kernel must end
+# before the firmware directory sector (FIRMWARE_DIR_SECTOR = 720, see
+# firmware.hpp / scripts/embed_firmware.py). The bootloader loads the kernel at
+# 0x10000; 700 sectors ends near physical 0x67800, well clear of the stack.
+KERNEL_SECTORS_32 := 700
+KERNEL_SECTORS_64 := 700
 
 KERNEL_MAX_32     := $(shell expr $(KERNEL_SECTORS_32) \* $(SECTOR_SIZE))
 KERNEL_MAX_64     := $(shell expr $(KERNEL_SECTORS_64) \* $(SECTOR_SIZE))
@@ -79,6 +82,8 @@ OBJS := \
 	$(BUILD_DIR)/interrupts.o \
 	$(BUILD_DIR)/idt.o \
 	$(BUILD_DIR)/filesystem.o \
+	$(BUILD_DIR)/disk.o \
+	$(BUILD_DIR)/firmware.o \
 	$(BUILD_DIR)/serial.o \
 	$(BUILD_DIR)/memory.o \
 	$(BUILD_DIR)/crypto.o \
@@ -87,7 +92,13 @@ OBJS := \
 	$(BUILD_DIR)/spoof.o \
 	$(BUILD_DIR)/pci.o \
 	$(BUILD_DIR)/network.o \
+	$(BUILD_DIR)/wifi_link.o \
 	$(BUILD_DIR)/wireless.o \
+	$(BUILD_DIR)/wireless_ath9k.o \
+	$(BUILD_DIR)/wireless_iwlwifi.o \
+	$(BUILD_DIR)/wireless_rtlwifi.o \
+	$(BUILD_DIR)/wireless_brcm.o \
+	$(BUILD_DIR)/wireless_ralink.o \
 	$(BUILD_DIR)/isr.o
 
 X64_OBJS := \
@@ -98,6 +109,8 @@ X64_OBJS := \
 	$(BUILD_DIR)/terminal64.o \
 	$(BUILD_DIR)/interrupts64.o \
 	$(BUILD_DIR)/filesystem64.o \
+	$(BUILD_DIR)/disk64.o \
+	$(BUILD_DIR)/firmware64.o \
 	$(BUILD_DIR)/serial64.o \
 	$(BUILD_DIR)/memory64.o \
 	$(BUILD_DIR)/crypto64.o \
@@ -106,7 +119,13 @@ X64_OBJS := \
 	$(BUILD_DIR)/spoof64.o \
 	$(BUILD_DIR)/pci64.o \
 	$(BUILD_DIR)/network64.o \
+	$(BUILD_DIR)/wifi_link64.o \
 	$(BUILD_DIR)/wireless64.o \
+	$(BUILD_DIR)/wireless_ath9k64.o \
+	$(BUILD_DIR)/wireless_iwlwifi64.o \
+	$(BUILD_DIR)/wireless_rtlwifi64.o \
+	$(BUILD_DIR)/wireless_brcm64.o \
+	$(BUILD_DIR)/wireless_ralink64.o \
 	$(BUILD_DIR)/isr64.o
 
 INCLUDES := -I$(SRC_DIR)/libc/include
@@ -194,16 +213,16 @@ install-deps-help:
 run: run32
 
 run32: all32
-	@$(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -no-reboot -no-shutdown
+	@$(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -no-reboot -no-shutdown
 
 run32-net: all32
-	@$(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial stdio -no-reboot -no-shutdown
+	@$(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial stdio -no-reboot -no-shutdown
 
 run64: all64
-	@$(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=floppy -no-reboot -no-shutdown
+	@$(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=ide -no-reboot -no-shutdown
 
 run64-net: all64
-	@$(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial stdio -no-reboot -no-shutdown
+	@$(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial stdio -no-reboot -no-shutdown
 
 # Boot GRUB ISO with BIOS firmware (no UEFI)
 run-grub: iso
@@ -225,13 +244,13 @@ smoke: smoke32 smoke64
 
 smoke32: all32
 	@echo "=> Interactive boot smoke test: 32-bit"
-	@(sleep $(BOOT_READY_WAIT); printf '$(SMOKE_COMMANDS)' | $(QEMU_SENDKEYS); sleep 2; echo 'screendump $(BUILD_DIR)/smoke32.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@(sleep $(BOOT_READY_WAIT); printf '$(SMOKE_COMMANDS)' | $(QEMU_SENDKEYS); sleep 2; echo 'screendump $(BUILD_DIR)/smoke32.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32.ppm
 	@echo "=> Wrote $(BUILD_DIR)/smoke32.ppm"
 
 smoke64: all64
 	@echo "=> Interactive boot smoke test: 64-bit"
-	@(sleep $(BOOT_READY_WAIT); printf '$(SMOKE_COMMANDS)' | $(QEMU_SENDKEYS); sleep 2; echo 'screendump $(BUILD_DIR)/smoke64.ppm'; echo quit) | $(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=floppy -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@(sleep $(BOOT_READY_WAIT); printf '$(SMOKE_COMMANDS)' | $(QEMU_SENDKEYS); sleep 2; echo 'screendump $(BUILD_DIR)/smoke64.ppm'; echo quit) | $(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=ide -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke64.ppm
 	@echo "=> Wrote $(BUILD_DIR)/smoke64.ppm"
 
@@ -239,7 +258,7 @@ smoke32-net: all32
 	@echo "=> Network boot smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/tcp32-received.log
 	@python3 scripts/tcp_smoke_server.py $(BUILD_DIR)/tcp32-received.log 8080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 1; printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'dns example.com\n' | $(QEMU_SENDKEYS); sleep 3; printf 'arping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 1; printf 'ping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 2; printf 'udp 10.0.2.2 hello-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 1; printf 'tcp 10.0.2.2 8080 hello-tcp-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 4; printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke32-net.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	(sleep $(BOOT_READY_WAIT); printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 1; printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'dns example.com\n' | $(QEMU_SENDKEYS); sleep 3; printf 'arping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 1; printf 'ping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 2; printf 'udp 10.0.2.2 hello-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 1; printf 'tcp 10.0.2.2 8080 hello-tcp-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 4; printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke32-net.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
 	wait $$server
 	@test -s $(BUILD_DIR)/smoke32-net.ppm
 	@test -s $(BUILD_DIR)/serial32-net.log
@@ -254,7 +273,7 @@ smoke32-net-e1000: all32
 	@echo "=> Network boot smoke test: 32-bit Intel E1000 + COM1"
 	@rm -f $(BUILD_DIR)/tcp32-e1000-received.log
 	@python3 scripts/tcp_smoke_server.py $(BUILD_DIR)/tcp32-e1000-received.log 8080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 1; printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'dns example.com\n' | $(QEMU_SENDKEYS); sleep 3; printf 'ping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 2; printf 'tcp 10.0.2.2 8080 hello-e1000-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 4; printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke32-e1000-net.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device e1000,netdev=net0 -serial file:$(BUILD_DIR)/serial32-e1000-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	(sleep $(BOOT_READY_WAIT); printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 1; printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'dns example.com\n' | $(QEMU_SENDKEYS); sleep 3; printf 'ping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 2; printf 'tcp 10.0.2.2 8080 hello-e1000-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 4; printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke32-e1000-net.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device e1000,netdev=net0 -serial file:$(BUILD_DIR)/serial32-e1000-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
 	wait $$server
 	@test -s $(BUILD_DIR)/smoke32-e1000-net.ppm
 	@test -s $(BUILD_DIR)/serial32-e1000-net.log
@@ -269,7 +288,7 @@ smoke32-net-e1000: all32
 smoke32-tor: all32
 	@echo "=> Native Tor smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor.ppm $(BUILD_DIR)/serial32-tor.log
-	@(sleep $(BOOT_READY_WAIT); printf 'tor stream\n' | $(QEMU_SENDKEYS); sleep 110; echo 'screendump $(BUILD_DIR)/smoke32-tor.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@(sleep $(BOOT_READY_WAIT); printf 'tor stream\n' | $(QEMU_SENDKEYS); sleep 110; echo 'screendump $(BUILD_DIR)/smoke32-tor.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor.ppm
 	@test -s $(BUILD_DIR)/serial32-tor.log
 	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor.log
@@ -281,7 +300,7 @@ smoke32-tor: all32
 smoke32-tor-anon: all32
 	@echo "=> Native Tor 3-hop smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor-anon.ppm $(BUILD_DIR)/serial32-tor-anon.log
-	@(sleep $(BOOT_READY_WAIT); printf 'tor anon example.com /\n' | $(QEMU_SENDKEYS); sleep 195; echo 'screendump $(BUILD_DIR)/smoke32-tor-anon.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-anon.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@(sleep $(BOOT_READY_WAIT); printf 'tor anon example.com /\n' | $(QEMU_SENDKEYS); sleep 195; echo 'screendump $(BUILD_DIR)/smoke32-tor-anon.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-anon.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor-anon.ppm
 	@test -s $(BUILD_DIR)/serial32-tor-anon.log
 	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor-anon.log
@@ -296,7 +315,7 @@ smoke32-tor-anon: all32
 smoke32-tor-ip: all32
 	@echo "=> Native Tor 3-hop public-IP smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor-ip.ppm $(BUILD_DIR)/serial32-tor-ip.log
-	@(sleep $(BOOT_READY_WAIT); printf 'tor ip\n' | $(QEMU_SENDKEYS); sleep 210; echo 'screendump $(BUILD_DIR)/smoke32-tor-ip.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-ip.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@(sleep $(BOOT_READY_WAIT); printf 'tor ip\n' | $(QEMU_SENDKEYS); sleep 210; echo 'screendump $(BUILD_DIR)/smoke32-tor-ip.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-ip.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor-ip.ppm
 	@test -s $(BUILD_DIR)/serial32-tor-ip.log
 	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor-ip.log
@@ -308,7 +327,7 @@ smoke32-tor-ip: all32
 smoke32-https: all32
 	@echo "=> HTTPS smoke test: 32-bit RTL8139 + TLS 1.3 curl"
 	@rm -f $(BUILD_DIR)/smoke32-https.ppm $(BUILD_DIR)/serial32-https.log
-	@(sleep $(BOOT_READY_WAIT); printf 'curl https://example.com/\n' | $(QEMU_SENDKEYS); sleep 45; echo 'screendump $(BUILD_DIR)/smoke32-https.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-https.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@(sleep $(BOOT_READY_WAIT); printf 'curl https://example.com/\n' | $(QEMU_SENDKEYS); sleep 45; echo 'screendump $(BUILD_DIR)/smoke32-https.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-https.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-https.ppm
 	@test -s $(BUILD_DIR)/serial32-https.log
 	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-https.log
@@ -319,7 +338,7 @@ smoke32-socks5: all32
 	@echo "=> SOCKS5 smoke test: 32-bit RTL8139 + external SOCKS5 proxy"
 	@rm -f $(BUILD_DIR)/smoke32-socks5.ppm $(BUILD_DIR)/serial32-socks5.log $(BUILD_DIR)/socks5-received.log
 	@python3 scripts/socks5_smoke_server.py $(BUILD_DIR)/socks5-received.log 1080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'socks5 10.0.2.2 1080 example.com 80 http\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-socks5.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-socks5.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	(sleep $(BOOT_READY_WAIT); printf 'socks5 10.0.2.2 1080 example.com 80 http\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-socks5.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-socks5.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
 	wait $$server
 	@test -s $(BUILD_DIR)/smoke32-socks5.ppm
 	@test -s $(BUILD_DIR)/serial32-socks5.log
@@ -333,7 +352,7 @@ smoke32-curl-socks5: all32
 	@echo "=> curl over SOCKS5 smoke test: 32-bit RTL8139 + external SOCKS5 proxy"
 	@rm -f $(BUILD_DIR)/smoke32-curl-socks5.ppm $(BUILD_DIR)/serial32-curl-socks5.log $(BUILD_DIR)/curl-socks5-received.log
 	@python3 scripts/socks5_smoke_server.py $(BUILD_DIR)/curl-socks5-received.log 1080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'curl -x socks5://10.0.2.2:1080 http://example.com/\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-curl-socks5.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-curl-socks5.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	(sleep $(BOOT_READY_WAIT); printf 'curl -x socks5://10.0.2.2:1080 http://example.com/\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-curl-socks5.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-curl-socks5.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
 	wait $$server
 	@test -s $(BUILD_DIR)/smoke32-curl-socks5.ppm
 	@test -s $(BUILD_DIR)/serial32-curl-socks5.log
@@ -346,7 +365,7 @@ smoke32-curl-socks5: all32
 smoke32-tor-curl: all32
 	@echo "=> Persistent Tor + curl smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor-curl.ppm $(BUILD_DIR)/serial32-tor-curl.log
-	@(sleep $(BOOT_READY_WAIT); printf 'tor on\n' | $(QEMU_SENDKEYS); sleep 245; printf 'curl http://api.ipify.org/\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-tor-curl.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-curl.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@(sleep $(BOOT_READY_WAIT); printf 'tor on\n' | $(QEMU_SENDKEYS); sleep 245; printf 'curl http://api.ipify.org/\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-tor-curl.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-curl.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor-curl.ppm
 	@test -s $(BUILD_DIR)/serial32-tor-curl.log
 	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor-curl.log
@@ -360,7 +379,7 @@ smoke64-net: all64
 	@echo "=> Network boot smoke test: 64-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/tcp64-received.log
 	@python3 scripts/tcp_smoke_server.py $(BUILD_DIR)/tcp64-received.log 8080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 1; printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'dns example.com\n' | $(QEMU_SENDKEYS); sleep 3; printf 'arping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 1; printf 'ping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 2; printf 'udp 10.0.2.2 hello-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 1; printf 'tcp 10.0.2.2 8080 hello-tcp-from-mrhakos64\n' | $(QEMU_SENDKEYS); sleep 4; printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke64-net.ppm'; echo quit) | $(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=floppy -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial64-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	(sleep $(BOOT_READY_WAIT); printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 1; printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'dns example.com\n' | $(QEMU_SENDKEYS); sleep 3; printf 'arping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 1; printf 'ping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 2; printf 'udp 10.0.2.2 hello-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 1; printf 'tcp 10.0.2.2 8080 hello-tcp-from-mrhakos64\n' | $(QEMU_SENDKEYS); sleep 4; printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke64-net.ppm'; echo quit) | $(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial64-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
 	wait $$server
 	@test -s $(BUILD_DIR)/smoke64-net.ppm
 	@test -s $(BUILD_DIR)/serial64-net.log
@@ -493,11 +512,14 @@ grub-assets: $(KERNEL_ELF) grub-menu-config
 	@echo "   Kernel: $(KERNEL_ELF)"
 	@echo "   Kali GRUB snippet: $(GRUB_MENU_CFG)"
 
-$(IMAGE_FILE): $(BOOT_BIN) $(KERNEL_BIN) check-sizes32
+$(IMAGE_FILE): $(BOOT_BIN) $(KERNEL_BIN) check-sizes32 $(wildcard firmware/*)
 	@echo "=> Creating final disk image: $@"
-	@truncate -s $(FLOPPY_SIZE_BYTES) $@
+	@truncate -s $(DISK_IMAGE_SIZE_BYTES) $@
 	@dd if=$(BOOT_BIN) of=$@ bs=$(SECTOR_SIZE) count=1 conv=notrunc status=none
 	@dd if=$(KERNEL_BIN) of=$@ bs=$(SECTOR_SIZE) seek=1 conv=notrunc status=none
+	@if [ -d firmware ] && [ "$$(ls -A firmware 2>/dev/null)" ]; then \
+		python3 scripts/embed_firmware.py $@ firmware; \
+	fi
 
 # USB/raw-disk friendly alias with a .bin extension. This is the bootable
 # artifact; bin/kernel.bin is only the flat kernel payload and cannot boot by
@@ -506,11 +528,14 @@ $(BOOTABLE_BIN): $(IMAGE_FILE)
 	@cp $< $@
 	@echo "=> Wrote bootable raw image alias: $@"
 
-$(IMAGE_FILE_64): $(BOOT64_BIN) $(KERNEL64_BIN) check-sizes64
+$(IMAGE_FILE_64): $(BOOT64_BIN) $(KERNEL64_BIN) check-sizes64 $(wildcard firmware/*)
 	@echo "=> Creating 64-bit disk image: $@"
-	@truncate -s $(FLOPPY_SIZE_BYTES) $@
+	@truncate -s $(DISK_IMAGE_SIZE_BYTES) $@
 	@dd if=$(BOOT64_BIN) of=$@ bs=$(SECTOR_SIZE) count=1 conv=notrunc status=none
 	@dd if=$(KERNEL64_BIN) of=$@ bs=$(SECTOR_SIZE) seek=1 conv=notrunc status=none
+	@if [ -d firmware ] && [ "$$(ls -A firmware 2>/dev/null)" ]; then \
+		python3 scripts/embed_firmware.py $@ firmware; \
+	fi
 
 check-sizes32: $(BOOT_BIN) $(KERNEL_BIN)
 	@boot_size=$$(wc -c < $(BOOT_BIN)); \

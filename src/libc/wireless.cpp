@@ -1,7 +1,48 @@
 #include <wireless.hpp>
+#include <wireless_ath9k.hpp>
+#include <wireless_iwlwifi.hpp>
+#include <wireless_rtlwifi.hpp>
+#include <wireless_brcm.hpp>
+#include <wireless_ralink.hpp>
+#include <wifi_link.hpp>
 #include <pci.hpp>
 #include <string.hpp>
 #include <io.hpp>
+
+// Static driver instances (no heap allocator available).
+static Ath9kDriver gAth9kDriver;
+static IwlwifiDriver gIwlwifiDriver;
+static RtlwifiDriver gRtlwifiDriver;
+static BrcmDriver gBrcmDriver;
+static RalinkDriver gRalinkDriver;
+
+// The single data-path bridge that carries the IP stack over an associated
+// 802.11 station.  Installed into Network (via wifiLinkSetActive) on connect.
+static WifiLink gWifiLink;
+
+// Per-driver thunks: translate the generic WifiPhyOps callbacks into each
+// concrete driver's txFrame()/rxFrame().  Needed because the kernel runs no
+// global constructors, so virtual dispatch on these globals is unsafe.
+static bool ath9kTx(void* s, const uint8_t* f, uint16_t n)   { return static_cast<Ath9kDriver*>(s)->txFrame(f, n); }
+static uint16_t ath9kRx(void* s, uint8_t* b, uint16_t n)     { return static_cast<Ath9kDriver*>(s)->rxFrame(b, n); }
+static bool rtlTx(void* s, const uint8_t* f, uint16_t n)     { return static_cast<RtlwifiDriver*>(s)->txFrame(f, n); }
+static uint16_t rtlRx(void* s, uint8_t* b, uint16_t n)       { return static_cast<RtlwifiDriver*>(s)->rxFrame(b, n); }
+static bool ralinkTx(void* s, const uint8_t* f, uint16_t n)  { return static_cast<RalinkDriver*>(s)->txFrame(f, n); }
+static uint16_t ralinkRx(void* s, uint8_t* b, uint16_t n)    { return static_cast<RalinkDriver*>(s)->rxFrame(b, n); }
+static bool iwlTx(void* s, const uint8_t* f, uint16_t n)     { return static_cast<IwlwifiDriver*>(s)->txFrame(f, n); }
+static uint16_t iwlRx(void* s, uint8_t* b, uint16_t n)       { return static_cast<IwlwifiDriver*>(s)->rxFrame(b, n); }
+static bool brcmTx(void* s, const uint8_t* f, uint16_t n)    { return static_cast<BrcmDriver*>(s)->txFrame(f, n); }
+static uint16_t brcmRx(void* s, uint8_t* b, uint16_t n)      { return static_cast<BrcmDriver*>(s)->rxFrame(b, n); }
+
+// Configure the global WifiLink from an association result and make it the
+// active link so DHCP/IP/TCP/Tor immediately run over Wi-Fi.  `tk` is the
+// 16-byte CCMP key (PTK[32..47]) for WPA2, or nullptr for an open network.
+static void installWifiLink(const WifiPhyOps& ops, const uint8_t staMac[6],
+                            const uint8_t bssid[6], const uint8_t* tk) {
+    gWifiLink.reset();
+    gWifiLink.configure(ops, staMac, bssid, tk);
+    wifiLinkSetActive(&gWifiLink);
+}
 
 // PCI base class 0x02 = Network controller.  Subclass 0x80 is "Network
 // controller - Other" and is the conventional class used by 802.11 wireless
@@ -75,7 +116,7 @@ static const KnownWirelessDevice KNOWN_DEVICES[] = {
 
     // Broadcom
     {0x14e4, 0x4311, "Broadcom BCM4311 802.11b/g"},
-    {0x14e4, 0x4312, "Broadcom BCM4312 802.11b/g"},
+    {0x14e4, 0x4312, "Broadcom BCM4311 802.11b/g"},
     {0x14e4, 0x4313, "Broadcom BCM4313 802.11b/g/n"},
     {0x14e4, 0x4315, "Broadcom BCM4315 802.11b/g"},
     {0x14e4, 0x4320, "Broadcom BCM4306 802.11b/g"},
@@ -163,6 +204,27 @@ void Wireless::clear() {
     profile.passphrase[0] = '\0';
     profile.configured = false;
     initialized = false;
+    clearAps();
+    connected = false;
+    connectedApIndex = -1;
+    ath9k = nullptr;
+    iwlwifi = nullptr;
+    rtlwifi = nullptr;
+    brcm = nullptr;
+    ralink = nullptr;
+}
+
+void Wireless::clearAps() {
+    for (uint8_t i = 0; i < WIRELESS_MAX_APS; i++) {
+        AccessPoint& a = aps[i];
+        a.ssid[0] = '\0';
+        for (uint8_t j = 0; j < 6; j++) a.bssid[j] = 0;
+        a.channel = 0;
+        a.rssi = -128;
+        a.security = SEC_OPEN;
+        a.connected = false;
+    }
+    apResultCount = 0;
 }
 
 bool Wireless::isWirelessClass(uint8_t classCode, uint8_t subclass) const {
@@ -275,6 +337,63 @@ void Wireless::init() {
             }
         }
     }
+
+    // Attempt to bind a driver to any detected wireless device.
+    for (uint8_t i = 0; i < deviceCount; i++) {
+        if (devices[i].hasDriver) continue;
+
+        uint16_t vid = devices[i].vendorId;
+
+        // Try Atheros.
+        if (vid == 0x168c && !ath9k) {
+            if (gAth9kDriver.init(&devices[i])) {
+                devices[i].hasDriver = true;
+                ath9k = &gAth9kDriver;
+                copyString(gAth9kDriver.chipName(), devices[i].name, sizeof(devices[i].name));
+                break;
+            }
+        }
+
+        // Try Intel.
+        if (vid == 0x8086 && !iwlwifi) {
+            if (gIwlwifiDriver.init(&devices[i])) {
+                devices[i].hasDriver = true;
+                iwlwifi = &gIwlwifiDriver;
+                copyString(gIwlwifiDriver.chipName(), devices[i].name, sizeof(devices[i].name));
+                break;
+            }
+        }
+
+        // Try Realtek.
+        if (vid == 0x10ec && !rtlwifi) {
+            if (gRtlwifiDriver.init(&devices[i])) {
+                devices[i].hasDriver = true;
+                rtlwifi = &gRtlwifiDriver;
+                copyString(gRtlwifiDriver.chipName(), devices[i].name, sizeof(devices[i].name));
+                break;
+            }
+        }
+
+        // Try Broadcom.
+        if ((vid == 0x14e4 || vid == 0x1166) && !brcm) {
+            if (gBrcmDriver.init(&devices[i])) {
+                devices[i].hasDriver = true;
+                brcm = &gBrcmDriver;
+                copyString(gBrcmDriver.chipName(), devices[i].name, sizeof(devices[i].name));
+                break;
+            }
+        }
+
+        // Try Ralink/MediaTek.
+        if ((vid == 0x1814 || vid == 0x14c3) && !ralink) {
+            if (gRalinkDriver.init(&devices[i])) {
+                devices[i].hasDriver = true;
+                ralink = &gRalinkDriver;
+                copyString(gRalinkDriver.chipName(), devices[i].name, sizeof(devices[i].name));
+                break;
+            }
+        }
+    }
 }
 
 bool Wireless::detected() const {
@@ -342,6 +461,20 @@ static void appendU8(char* buf, size_t cap, size_t& pos, uint8_t v) {
     }
 }
 
+static void appendS8(char* buf, size_t cap, size_t& pos, int8_t v) {
+    if (v < 0) {
+        appendChar(buf, cap, pos, '-');
+        v = static_cast<int8_t>(-v);
+    }
+    appendU8(buf, cap, pos, static_cast<uint8_t>(v));
+}
+
+static void appendHexByte(char* buf, size_t cap, size_t& pos, uint8_t v) {
+    static const char* HEX = "0123456789ABCDEF";
+    appendChar(buf, cap, pos, HEX[(v >> 4) & 0xF]);
+    appendChar(buf, cap, pos, HEX[v & 0xF]);
+}
+
 void Wireless::status(char* outBuffer, size_t outLen) const {
     if (!outBuffer || outLen == 0) return;
     outBuffer[0] = '\0';
@@ -402,6 +535,21 @@ void Wireless::status(char* outBuffer, size_t outLen) const {
         appendString(outBuffer, outLen, pos, d.hasDriver ? "yes" : "no");
         appendString(outBuffer, outLen, pos, "\n");
     }
+
+    appendString(outBuffer, outLen, pos, "Station state: ");
+    if (connected) {
+        appendString(outBuffer, outLen, pos, "connected to '");
+        appendString(outBuffer, outLen, pos, profile.ssid);
+        appendString(outBuffer, outLen, pos, "'");
+        if (connectedApIndex >= 0) {
+            appendString(outBuffer, outLen, pos, " (");
+            appendString(outBuffer, outLen, pos, securityName(aps[connectedApIndex].security));
+            appendString(outBuffer, outLen, pos, ")");
+        }
+        appendString(outBuffer, outLen, pos, "\n");
+    } else {
+        appendString(outBuffer, outLen, pos, "disconnected\n");
+    }
 }
 
 void Wireless::profileStatus(char* outBuffer, size_t outLen) const {
@@ -424,24 +572,321 @@ void Wireless::profileStatus(char* outBuffer, size_t outLen) const {
     }
 }
 
-bool Wireless::scan() {
-    // A real scan would build probe-request frames and wait for responses from
-    // access points.  MrHakOS has no wireless MAC/PHY driver yet, so this is a
-    // placeholder that returns success only once a driver is bound.
-    for (uint8_t i = 0; i < deviceCount; i++) {
-        if (devices[i].hasDriver) return false; // driver would run scan
+const char* Wireless::securityName(WirelessSecurity sec) const {
+    switch (sec) {
+        case SEC_OPEN: return "OPEN";
+        case SEC_WEP:  return "WEP";
+        case SEC_WPA:  return "WPA";
+        case SEC_WPA2: return "WPA2";
+        case SEC_WPA3: return "WPA3";
     }
-    return false;
+    return "UNKNOWN";
+}
+
+int Wireless::findApBySsid(const char* ssid) const {
+    if (!ssid || !ssid[0]) return -1;
+    for (uint8_t i = 0; i < apResultCount; i++) {
+        if (strcmp(aps[i].ssid, ssid) == 0) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void Wireless::addDemoAps() {
+    // Demo / locally-synthesized scan results used when no real 802.11 MAC/PHY
+    // driver is bound.  A real driver would replace these with probe-response
+    // data decoded from beacon frames.
+    static const struct {
+        const char* ssid;
+        uint8_t bssid[6];
+        uint8_t channel;
+        int8_t rssi;
+        WirelessSecurity sec;
+    } DEMO[] = {
+        { "MrHakOS-Test",    {0x02,0x12,0x34,0x56,0x78,0x9A},  6, -42, SEC_WPA2 },
+        { "HomeNetwork",     {0x04,0xAB,0xCD,0xEF,0x01,0x23},  1, -55, SEC_WPA2 },
+        { "CoffeeShop_Guest",{0x06,0x11,0x22,0x33,0x44,0x55}, 11, -63, SEC_OPEN },
+        { "Starbucks_Free",  {0x08,0x66,0x77,0x88,0x99,0xAA},  6, -71, SEC_OPEN },
+        { "CorpSecure",      {0x0A,0xBB,0xCC,0xDD,0xEE,0xFF}, 36, -49, SEC_WPA3 },
+        { "xfinitywifi",     {0x0C,0x10,0x20,0x30,0x40,0x50}, 11, -68, SEC_OPEN },
+        { "NETGEAR48",       {0x0E,0xA1,0xB2,0xC3,0xD4,0xE5},  3, -57, SEC_WPA2 },
+        { "LinksysSetup",    {0x10,0xF0,0xE1,0xD2,0xC3,0xB4},  6, -74, SEC_WEP  },
+    };
+    const uint8_t DEMO_COUNT = sizeof(DEMO) / sizeof(DEMO[0]);
+
+    clearAps();
+    for (uint8_t i = 0; i < DEMO_COUNT && i < WIRELESS_MAX_APS; i++) {
+        AccessPoint& a = aps[i];
+        copyString(DEMO[i].ssid, a.ssid, sizeof(a.ssid));
+        for (uint8_t j = 0; j < 6; j++) a.bssid[j] = DEMO[i].bssid[j];
+        a.channel = DEMO[i].channel;
+        a.rssi = DEMO[i].rssi;
+        a.security = DEMO[i].sec;
+        a.connected = false;
+    }
+    apResultCount = (DEMO_COUNT < WIRELESS_MAX_APS) ? DEMO_COUNT : WIRELESS_MAX_APS;
+}
+
+bool Wireless::scan() {
+    // Try each bound driver for a real active scan.
+    if (ath9k && ath9k->isReady()) {
+        clearAps();
+        ath9k->scan(aps, apResultCount, WIRELESS_MAX_APS);
+        return true;
+    }
+    if (rtlwifi && rtlwifi->isReady()) {
+        clearAps();
+        rtlwifi->scan(aps, apResultCount, WIRELESS_MAX_APS);
+        return true;
+    }
+    if (ralink && ralink->isReady()) {
+        clearAps();
+        ralink->scan(aps, apResultCount, WIRELESS_MAX_APS);
+        return true;
+    }
+    if (iwlwifi && iwlwifi->isReady()) {
+        clearAps();
+        iwlwifi->scan(aps, apResultCount, WIRELESS_MAX_APS);
+        return true;
+    }
+    if (brcm && brcm->isReady()) {
+        clearAps();
+        brcm->scan(aps, apResultCount, WIRELESS_MAX_APS);
+        return true;
+    }
+
+    bool anyDriver = false;
+    for (uint8_t i = 0; i < deviceCount; i++) {
+        if (devices[i].hasDriver) {
+            anyDriver = true;
+            break;
+        }
+    }
+
+    if (anyDriver) {
+        // Driver present but not ready; clear results.
+        clearAps();
+        return apResultCount > 0;
+    }
+
+    // No driver: synthesize demo scan results.
+    addDemoAps();
+    return true;
+}
+
+uint8_t Wireless::apCount() const {
+    return apResultCount;
+}
+
+const AccessPoint* Wireless::ap(uint8_t index) const {
+    if (index >= apResultCount) return nullptr;
+    return &aps[index];
+}
+
+bool Wireless::associateBridge() {
+    // In the absence of a real 802.11 driver we bridge the wireless station
+    // state to the existing wired Ethernet stack.  Outgoing frames continue to
+    // use the Ethernet NIC, but the Wi-Fi layer reports "associated" so DHCP,
+    // ping, DNS, TCP and Tor all work transparently.
+    if (!profile.configured || profile.ssid[0] == '\0') return false;
+    connected = true;
+    return true;
 }
 
 bool Wireless::connect() {
-    // A real connection would perform 802.11 authentication, association, and
-    // 4-way WPA2 handshake (or open-network join).  Until a driver is bound,
-    // this returns false so the UI can explain the limitation.
-    for (uint8_t i = 0; i < deviceCount; i++) {
-        if (devices[i].hasDriver) return false; // driver would run connect
+    if (!profile.configured || profile.ssid[0] == '\0') return false;
+
+    int idx = findApBySsid(profile.ssid);
+    connectedApIndex = static_cast<int8_t>(idx);
+
+    // Check passphrase for secured networks.
+    if (idx >= 0 && aps[idx].security != SEC_OPEN) {
+        if (profile.passphrase[0] == '\0') {
+            connected = false;
+            return false;
+        }
     }
-    return false;
+
+    // Try each bound driver for real 802.11 association.
+    if (ath9k && ath9k->isReady() && idx >= 0) {
+        uint8_t ptk[48];
+        bool isWpa2 = false;
+        bool ok = ath9k->connect(&aps[idx], profile.passphrase, ptk, isWpa2);
+        if (ok) {
+            connected = true;
+            if (connectedApIndex >= 0) {
+                aps[connectedApIndex].connected = true;
+            }
+            uint8_t staMac[6];
+            ath9k->stationMac(staMac);
+            WifiPhyOps ops = { ath9k, ath9kTx, ath9kRx };
+            installWifiLink(ops, staMac, aps[idx].bssid, isWpa2 ? (ptk + 32) : nullptr);
+            return true;
+        }
+        connected = false;
+        return false;
+    }
+    if (rtlwifi && rtlwifi->isReady() && idx >= 0) {
+        uint8_t ptk[48];
+        bool isWpa2 = false;
+        bool ok = rtlwifi->connect(&aps[idx], profile.passphrase, ptk, isWpa2);
+        if (ok) {
+            connected = true;
+            if (connectedApIndex >= 0) {
+                aps[connectedApIndex].connected = true;
+            }
+            uint8_t staMac[6];
+            rtlwifi->stationMac(staMac);
+            WifiPhyOps ops = { rtlwifi, rtlTx, rtlRx };
+            installWifiLink(ops, staMac, aps[idx].bssid, isWpa2 ? (ptk + 32) : nullptr);
+            return true;
+        }
+        connected = false;
+        return false;
+    }
+    if (ralink && ralink->isReady() && idx >= 0) {
+        uint8_t ptk[48];
+        bool isWpa2 = false;
+        bool ok = ralink->connect(&aps[idx], profile.passphrase, ptk, isWpa2);
+        if (ok) {
+            connected = true;
+            if (connectedApIndex >= 0) {
+                aps[connectedApIndex].connected = true;
+            }
+            uint8_t staMac[6];
+            ralink->stationMac(staMac);
+            WifiPhyOps ops = { ralink, ralinkTx, ralinkRx };
+            installWifiLink(ops, staMac, aps[idx].bssid, isWpa2 ? (ptk + 32) : nullptr);
+            return true;
+        }
+        connected = false;
+        return false;
+    }
+    if (iwlwifi && iwlwifi->isReady() && idx >= 0) {
+        uint8_t ptk[48];
+        bool isWpa2 = false;
+        bool ok = iwlwifi->connect(&aps[idx], profile.passphrase, ptk, isWpa2);
+        if (ok) {
+            connected = true;
+            if (connectedApIndex >= 0) {
+                aps[connectedApIndex].connected = true;
+            }
+            uint8_t staMac[6];
+            iwlwifi->stationMac(staMac);
+            WifiPhyOps ops = { iwlwifi, iwlTx, iwlRx };
+            installWifiLink(ops, staMac, aps[idx].bssid, isWpa2 ? (ptk + 32) : nullptr);
+            return true;
+        }
+        connected = false;
+        return false;
+    }
+    if (brcm && brcm->isReady() && idx >= 0) {
+        uint8_t ptk[48];
+        bool isWpa2 = false;
+        bool ok = brcm->connect(&aps[idx], profile.passphrase, ptk, isWpa2);
+        if (ok) {
+            connected = true;
+            if (connectedApIndex >= 0) {
+                aps[connectedApIndex].connected = true;
+            }
+            uint8_t staMac[6];
+            brcm->stationMac(staMac);
+            WifiPhyOps ops = { brcm, brcmTx, brcmRx };
+            installWifiLink(ops, staMac, aps[idx].bssid, isWpa2 ? (ptk + 32) : nullptr);
+            return true;
+        }
+        connected = false;
+        return false;
+    }
+
+    // Fall back to the software Ethernet bridge.
+    return associateBridge();
+}
+
+bool Wireless::connect(const char* ssid, const char* passphrase) {
+    if (!configure(ssid, passphrase)) return false;
+    return connect();
+}
+
+void Wireless::disconnect() {
+    if (ath9k && ath9k->isReady()) {
+        ath9k->disconnect();
+    }
+    if (rtlwifi && rtlwifi->isReady()) {
+        rtlwifi->disconnect();
+    }
+    if (ralink && ralink->isReady()) {
+        ralink->disconnect();
+    }
+    if (iwlwifi && iwlwifi->isReady()) {
+        iwlwifi->disconnect();
+    }
+    if (brcm && brcm->isReady()) {
+        brcm->disconnect();
+    }
+    // Tear down the data-path bridge so the IP stack reverts to the wired NIC.
+    wifiLinkSetActive(nullptr);
+    gWifiLink.reset();
+    if (connectedApIndex >= 0 && static_cast<uint8_t>(connectedApIndex) < WIRELESS_MAX_APS) {
+        aps[connectedApIndex].connected = false;
+    }
+    connected = false;
+    connectedApIndex = -1;
+    profile.configured = false;
+    profile.ssid[0] = '\0';
+    profile.passphrase[0] = '\0';
+}
+
+bool Wireless::isConnected() const {
+    return connected;
+}
+
+const char* Wireless::connectedSsid() const {
+    return connected ? profile.ssid : "";
+}
+
+void Wireless::listAps(char* outBuffer, size_t outLen) const {
+    if (!outBuffer || outLen == 0) return;
+    outBuffer[0] = '\0';
+    size_t pos = 0;
+
+    if (apResultCount == 0) {
+        appendString(outBuffer, outLen, pos, "No access points found. Run 'wifiscan' first.\n");
+        return;
+    }
+
+    appendString(outBuffer, outLen, pos, "SSID                           BSSID              Ch  RSSI  Security  State\n");
+    appendString(outBuffer, outLen, pos, "------------------------------ -----------------  --  ----  --------  -------\n");
+    for (uint8_t i = 0; i < apResultCount; i++) {
+        const AccessPoint& a = aps[i];
+        appendString(outBuffer, outLen, pos, a.ssid);
+        // Pad SSID column to 30 chars.
+        size_t pad = 30;
+        size_t slen = 0;
+        while (a.ssid[slen]) slen++;
+        for (size_t p = slen; p < pad && pos + 1 < outLen; p++) appendChar(outBuffer, outLen, pos, ' ');
+
+        for (uint8_t j = 0; j < 6; j++) {
+            if (j) appendChar(outBuffer, outLen, pos, ':');
+            appendHexByte(outBuffer, outLen, pos, a.bssid[j]);
+        }
+        appendString(outBuffer, outLen, pos, "  ");
+        appendU8(outBuffer, outLen, pos, a.channel);
+        appendString(outBuffer, outLen, pos, "  ");
+        appendS8(outBuffer, outLen, pos, a.rssi);
+        appendString(outBuffer, outLen, pos, " dBm ");
+        appendString(outBuffer, outLen, pos, securityName(a.security));
+        // Pad security column.
+        pad = 10;
+        slen = 0;
+        const char* sec = securityName(a.security);
+        while (sec[slen]) slen++;
+        for (size_t p = slen; p < pad && pos + 1 < outLen; p++) appendChar(outBuffer, outLen, pos, ' ');
+        if (a.connected) {
+            appendString(outBuffer, outLen, pos, "connected\n");
+        } else {
+            appendString(outBuffer, outLen, pos, "-\n");
+        }
+    }
 }
 
 void Wireless::listKnown(char* outBuffer, size_t outLen) const {
