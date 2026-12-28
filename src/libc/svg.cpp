@@ -891,6 +891,11 @@ Picture32* svgFile(const uint8_t* d, size_t n, int w, int h) { // w, h 0: as lar
         svgSize(svg, &ownW, &ownH);
         if (ownW <= 0) ownW = 300;
         if (ownH <= 0) ownH = 150;
+        if (!attr(svg, "viewBox")) { // so that it can be made in any size
+            char box[48];
+            formatText(box, sizeof(box), "0 0 %d %d", ownW, ownH);
+            putAttr(*p, svg, "viewBox", box);
+        }
         if (!w || !h) { w = ownW; h = ownH; while (static_cast<int64_t>(w) * h > 4000000) { w /= 2; h /= 2; } }
         out = drawn(*p, svg, w > 0 ? w : 1, h > 0 ? h : 1, svg->style ? svg->style->color : 0xFF000000, 16, 0);
         if (out) { out->ownW = ownW; out->ownH = ownH; }

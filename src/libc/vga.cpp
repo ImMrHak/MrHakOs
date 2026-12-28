@@ -55,7 +55,8 @@ Vga::Vga(Grid* first) {
     cols = 80; rows = 25;
     fontIndex = 0;
     cellW = 8; cellH = 16; scale = 1; originX = originY = 0;
-    area = hole[0] = hole[1] = clip = {0, 0, 0, 0};
+    area = clip = {0, 0, 0, 0};
+    canvas = nullptr; covered = nullptr;
     for (Grid*& q : grids) q = nullptr;
     grids[0] = g = front = first;
     memset(first, 0, sizeof(Grid));
@@ -71,10 +72,10 @@ Vga::Vga(Grid* first) {
 // Sizes
 // ---------------------------------------------------------------------------
 int Vga::usualFont() const {
-    // The largest letters that leave room for 130 columns, as on a big desktop
+    // The largest letters that leave room for 120 columns, as on a big desktop
     // terminal window; small screens get the small ones.
     int best = 0;
-    for (int i = 1; i < FONT_COUNT; i++) if (area.w / (FONTS[i].w * FONTS[i].scale) >= 130) best = i;
+    for (int i = 1; i < FONT_COUNT; i++) if (area.w / (FONTS[i].w * FONTS[i].scale) >= 120) best = i;
     return best;
 }
 void Vga::init_fb(uintptr_t addr, uint32_t p, uint32_t w, uint32_t h, uint8_t bpp, uint8_t redAt, uint8_t blueAt) {
@@ -110,8 +111,7 @@ void Vga::useFont(int index) {
     cellH = down;
     originX = area.x + (area.w - c * cellW) / 2;
     originY = area.y + (area.h - r * cellH) / 2;
-    lift();
-    fill(area.x, area.y, area.w, area.h, PALETTE[0]);
+    if (!covered) { lift(); fill(area.x, area.y, area.w, area.h, PALETTE[0]); }
     repaint();
 }
 void Vga::setArea(const Rect& r) {
@@ -253,6 +253,7 @@ uint32_t Vga::device(uint32_t rgb) const {
 }
 void Vga::pixel(int px, int py, uint32_t rgb) {
     if (px < clip.x || py < clip.y || px >= clip.x + clip.w || py >= clip.y + clip.h) return;
+    if (canvas) { canvas[static_cast<uint32_t>(py) * width + static_cast<uint32_t>(px)] = rgb; return; }
     volatile uint8_t* p = base + static_cast<uint32_t>(py) * pitch + static_cast<uint32_t>(px) * bytes;
     uint32_t v = device(rgb);
     if (bytes == 4) *reinterpret_cast<volatile uint32_t*>(p) = v;
@@ -260,13 +261,18 @@ void Vga::pixel(int px, int py, uint32_t rgb) {
 }
 void Vga::fill(int px, int py, int w, int h, uint32_t rgb) {
     int x1 = px + w < clip.x + clip.w ? px + w : clip.x + clip.w, y1 = py + h < clip.y + clip.h ? py + h : clip.y + clip.h;
-    for (int j = py > clip.y ? py : clip.y; j < y1; j++) for (int i = px > clip.x ? px : clip.x; i < x1; i++) pixel(i, j, rgb);
+    for (int j = py > clip.y ? py : clip.y; j < y1; j++) {
+        int i = px > clip.x ? px : clip.x;
+        if (canvas) for (uint32_t* d = canvas + static_cast<uint32_t>(j) * width + i; i < x1; i++) *d++ = rgb;
+        else for (; i < x1; i++) pixel(i, j, rgb);
+    }
 }
 void Vga::blit(int px, int py, int w, int h, const uint32_t* from, int stride) {
     int x0 = px > clip.x ? px : clip.x, x1 = px + w < clip.x + clip.w ? px + w : clip.x + clip.w, y1 = py + h < clip.y + clip.h ? py + h : clip.y + clip.h;
     for (int y = py > clip.y ? py : clip.y; y < y1; y++) {
         const uint32_t* s = from + static_cast<size_t>(y - py) * static_cast<size_t>(stride) + (x0 - px);
-        if (bytes == 4 && redShift == 16) {
+        if (canvas) { if (x1 > x0) memcpy(canvas + static_cast<uint32_t>(y) * width + x0, s, static_cast<size_t>(x1 - x0) * 4); }
+        else if (bytes == 4 && redShift == 16) {
             volatile uint32_t* d = reinterpret_cast<volatile uint32_t*>(base + static_cast<uint32_t>(y) * pitch) + x0;
             for (int x = x0; x < x1; x++) *d++ = *s++;
         } else for (int x = x0; x < x1; x++) pixel(x, y, *s++);
@@ -274,6 +280,7 @@ void Vga::blit(int px, int py, int w, int h, const uint32_t* from, int stride) {
 }
 // Slow on real hardware: only for edges and letters.
 uint32_t Vga::read(int px, int py) const {
+    if (canvas) return canvas[static_cast<uint32_t>(py) * width + static_cast<uint32_t>(px)];
     const volatile uint8_t* p = base + static_cast<uint32_t>(py) * pitch + static_cast<uint32_t>(px) * bytes;
     uint32_t v = bytes == 4 ? *reinterpret_cast<const volatile uint32_t*>(p) : static_cast<uint32_t>(p[0] | p[1] << 8 | p[2] << 16);
     return (v >> redShift & 255) << 16 | (v & 0xFF00) | (v >> blueShift & 255);
@@ -332,13 +339,6 @@ uint32_t Vga::markedCell(int64_t mark) const {
     int row = static_cast<int>((mark >> 10) - front->scrolled), col = static_cast<int>(mark & 1023);
     return row >= rows || row < -front->historyCount || col >= cols ? 0 : lineAt(front, row)[col];
 }
-void Vga::touch(const Rect& r) {
-    for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
-        int px = originX + i * cellW, py = originY + j * cellH;
-        if (px < r.x + r.w && px + cellW > r.x && py < r.y + r.h && py + cellH > r.y) shown[j * cols + i] = 0xFFFFFFFF;
-    }
-    dirty = true;
-}
 void Vga::repaint() {
     for (int i = 0; i < cols * rows; i++) shown[i] = 0xFFFFFFFF;
     dirty = true;
@@ -372,14 +372,16 @@ static int shape(uint32_t c, int px, int py, int w, int h) {
     return -1;
 }
 void Vga::draw(int col, int row, uint32_t cell) {
-    static uint32_t ramp[16], rampOf = 0xFFFFFFFF;
-    if (rampOf != cell >> 16) {
+    static uint32_t ramp[16], rampOf = 0xFFFFFFFF; // for both ways of drawing
+    static bool rampPlain = false;
+    if (rampOf != cell >> 16 || rampPlain != (canvas != nullptr)) {
         rampOf = cell >> 16;
+        rampPlain = canvas != nullptr;
         uint32_t f = colour(cell >> 16 & 255), b = colour(static_cast<uint8_t>(cell >> 24));
         for (uint32_t i = 0; i < 16; i++) {
             uint32_t v = 0;
             for (int s = 0; s < 24; s += 8) v |= ((f >> s & 255) * i + (b >> s & 255) * (15 - i)) / 15 << s;
-            ramp[i] = device(v);
+            ramp[i] = canvas ? v : device(v);
         }
     }
     uint32_t c = cell & 0xFFFF;
@@ -391,6 +393,11 @@ void Vga::draw(int col, int row, uint32_t cell) {
         uint32_t line[12];
         for (int px = 0; px < gw; px++) line[px] = ramp[drawn ? shape(c, px, py, gw, gh) : bits[py * gw + px]];
         for (int s = 0; s < scale; s++) {
+            if (canvas) {
+                int y = originY + row * cellH + py * scale + s, x = originX + col * cellW;
+                if (y >= clip.y && y < clip.y + clip.h) for (int k = 0; k < cellW; k++) if (x + k >= clip.x && x + k < clip.x + clip.w) canvas[static_cast<uint32_t>(y) * width + static_cast<uint32_t>(x + k)] = line[k / scale];
+                continue;
+            }
             volatile uint8_t* p = base + static_cast<uint32_t>(originY + row * cellH + py * scale + s) * pitch + static_cast<uint32_t>(originX + col * cellW) * bytes;
             if (bytes == 4) {
                 volatile uint32_t* q = reinterpret_cast<volatile uint32_t*>(p);
@@ -401,33 +408,61 @@ void Vga::draw(int col, int row, uint32_t cell) {
         }
     }
 }
+// What the front grid shows in a cell: with the selection and the cursor.
+uint32_t Vga::cellNow(const uint32_t* line, int r, int c) const {
+    const Grid* q = front;
+    uint32_t v = line[c];
+    if (q->marked) {
+        int64_t from = q->markFrom < q->markTo ? q->markFrom : q->markTo, to = q->markFrom < q->markTo ? q->markTo : q->markFrom, at = (q->scrolled + r - q->viewBack) * 1024 + c;
+        if (at >= from && at <= to) v = (v & 0xFFFF) | 15u << 16 | 24u << 24;
+    }
+    if (base && q->cursor && !q->viewBack && r == q->y && c == (q->x < cols ? q->x : cols - 1)) v = (v & 0xFFFF) | 7u << 24; // a light block, dark letter
+    return v;
+}
+void Vga::text(const Rect& r) {
+    if (!front || !front->live) return;
+    for (int j = 0; j < rows; j++) {
+        int py = originY + j * cellH;
+        if (py >= r.y + r.h || py + cellH <= r.y) continue;
+        const uint32_t* line = lineAt(front, j - front->viewBack);
+        for (int i = 0; i < cols; i++) {
+            int px = originX + i * cellW;
+            if (px >= r.x + r.w || px + cellW <= r.x) continue;
+            uint32_t v = cellNow(line, j, i);
+            draw(i, j, v);
+            // Known to be on the glass only when all of it was drawn.
+            if (px >= r.x && py >= r.y && px + cellW <= r.x + r.w && py + cellH <= r.y + r.h) shown[j * cols + i] = v;
+        }
+    }
+}
 void Vga::flush() {
     if (!dirty) return;
     dirty = false;
     const Grid* q = front;
     if (!q || !q->live) return;
     int cx = q->x < cols ? q->x : cols - 1, k = pointerScale(height);
-    int64_t from = q->markFrom < q->markTo ? q->markFrom : q->markTo, to = q->markFrom < q->markTo ? q->markTo : q->markFrom;
+    if (covered) { // one piece for all lines that changed
+        int x0 = cols, x1 = -1, y0 = rows, y1 = -1;
+        for (int r = 0; r < rows; r++) {
+            const uint32_t* line = lineAt(q, r - q->viewBack);
+            for (int c = 0; c < cols; c++) if (shown[r * cols + c] != cellNow(line, r, c)) { if (c < x0) x0 = c; if (c > x1) x1 = c; if (r < y0) y0 = r; y1 = r; }
+        }
+        if (x1 >= 0) covered({originX + x0 * cellW, originY + y0 * cellH, (x1 - x0 + 1) * cellW, (y1 - y0 + 1) * cellH});
+        return;
+    }
     for (int r = 0; r < rows; r++) {
         const uint32_t* line = lineAt(q, r - q->viewBack);
         uint32_t* old = shown + r * cols;
-        int64_t mark = (q->scrolled + r - q->viewBack) * 1024;
         for (int c = 0; c < cols; c++) {
-            uint32_t v = line[c];
-            if (q->marked && mark + c >= from && mark + c <= to) v = (v & 0xFFFF) | 15u << 16 | 24u << 24;
-            if (base && q->cursor && !q->viewBack && r == q->y && c == cx) v = (v & 0xFFFF) | 7u << 24; // a light block, dark letter
+            uint32_t v = cellNow(line, r, c);
             if (old[c] == v) continue;
+            old[c] = v;
             if (base) {
                 int px = originX + c * cellW, py = originY + r * cellH;
-                bool covered = false;
-                for (const Rect& k : hole) if (k.w && px < k.x + k.w && px + cellW > k.x && py < k.y + k.h && py + cellH > k.y) covered = true;
-                if (covered) continue;
                 if (pointerDrawn && px < pointerX + 12 * k && px + cellW > pointerX && py < pointerY + 19 * k && py + cellH > pointerY) lift();
-                old[c] = v;
                 draw(c, r, v);
                 continue;
             }
-            old[c] = v;
             reinterpret_cast<volatile uint16_t*>(0xB8000)[r * cols + c] =
                 static_cast<uint16_t>(textCharacter(v & 0xFFFF) | (textColour(static_cast<uint8_t>(v >> 24)) & 7) << 12 | textColour(static_cast<uint8_t>(v >> 16)) << 8);
         }

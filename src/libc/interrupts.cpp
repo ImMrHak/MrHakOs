@@ -224,6 +224,9 @@ static char controlKey(char c) {
     }
 }
 
+bool keyCtrl() { return ctrl_pressed; }
+bool keyShift() { return shift_pressed; }
+bool keyCaps() { return caps_lock; }
 void allowSuspend(bool on) { Console* c = console(); if (taskCurrent() == c->foreground) { c->maySuspend = on; c->suspend = false; } }
 // Only where the task holds nothing that others need.
 static void suspendIfAsked() {
@@ -235,7 +238,7 @@ static void suspendIfAsked() {
 }
 
 void pushKey(char key) {
-    if (key == static_cast<char>(KEY_CTRL + 26) && g_front->maySuspend) { g_front->suspend = true; return; }
+    if (key == static_cast<char>(KEY_CTRL + 26) && g_front->maySuspend && !g_front->web) { g_front->suspend = true; return; }
     if (key == static_cast<char>(KEY_CTRL + 3)) g_front->interrupted = true;
     enqueueKey(key);
 }
@@ -341,6 +344,9 @@ static bool processKeyboardScancode(uint8_t scancode) {
     if (ctrl_pressed && scancode == 0x14 && deskKey(DESK_NEW)) return false;          // Ctrl+T
     if (ctrl_pressed && alt_pressed && scancode == 0x26 && deskKey(DESK_LOCK)) return false; // Ctrl+Alt+L
     if (alt_pressed && !ctrl_pressed && scancode >= 0x02 && scancode < 0x02 + CONSOLES && deskKey(DESK_TAB + scancode - 0x02)) return false;
+    if (alt_pressed && scancode == 0x0F && deskKey(DESK_SWITCH)) return false;        // Alt+Tab
+    if (alt_pressed && scancode == 0x3E && deskKey(DESK_CLOSE)) return false;         // Alt+F4
+    if (scancode == 0x3C && g_front == &g_deskKeys) { enqueueKey(static_cast<char>(KEY_NAME)); return true; } // F2
     if (scancode == 0x3A) caps_lock = !caps_lock;
     if (scancode & 0x80) {
         return false;

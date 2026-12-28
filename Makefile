@@ -93,6 +93,8 @@ OBJS := \
 	$(BUILD_DIR)/system.o \
 	$(BUILD_DIR)/splash.o \
 	$(BUILD_DIR)/desktop.o \
+	$(BUILD_DIR)/ui.o \
+	$(BUILD_DIR)/files.o \
 	$(BUILD_DIR)/top.o \
 	$(BUILD_DIR)/cpu.o \
 	$(BUILD_DIR)/fault.o \
@@ -139,6 +141,7 @@ OBJS := \
 	$(BUILD_DIR)/aac.o \
 	$(BUILD_DIR)/player.o \
 	$(BUILD_DIR)/sound.o \
+	$(BUILD_DIR)/chime.o \
 	$(BUILD_DIR)/play.o \
 	$(BUILD_DIR)/webp.o \
 	$(BUILD_DIR)/privacy.o \
@@ -181,6 +184,8 @@ X64_OBJS := \
 	$(BUILD_DIR)/system64.o \
 	$(BUILD_DIR)/splash64.o \
 	$(BUILD_DIR)/desktop64.o \
+	$(BUILD_DIR)/ui64.o \
+	$(BUILD_DIR)/files64.o \
 	$(BUILD_DIR)/top64.o \
 	$(BUILD_DIR)/cpu64.o \
 	$(BUILD_DIR)/fault64.o \
@@ -226,6 +231,7 @@ X64_OBJS := \
 	$(BUILD_DIR)/aac64.o \
 	$(BUILD_DIR)/player64.o \
 	$(BUILD_DIR)/sound64.o \
+	$(BUILD_DIR)/chime64.o \
 	$(BUILD_DIR)/play64.o \
 	$(BUILD_DIR)/webp64.o \
 	$(BUILD_DIR)/privacy64.o \
@@ -289,8 +295,8 @@ $(SCRIPTS:%=$(BUILD_DIR)/%.o): CXX := $(filter-out -mgeneral-regs-only,$(CXX)) -
 $(SCRIPTS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Oz
 $(SCRIPTS:%=$(BUILD_DIR)/%.o) $(SCRIPTS:%=$(BUILD_DIR)/%64.o): $(wildcard $(SRC_DIR)/libc/dom/*.js) $(wildcard $(SRC_DIR)/libc/js_*.hpp)
 
-# What a page keeps busy.
-QUICK := css layout js_vm js_text js_regex
+# What a page keeps busy, and what draws the desktop.
+QUICK := css layout js_vm js_text js_regex ui vga desktop splash chime
 $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 
@@ -307,7 +313,7 @@ $(OBJS) $(X64_OBJS) $(BOOT_BIN) $(BOOT64_BIN): Makefile
 $(BUILD_DIR)/x509.o $(BUILD_DIR)/x50964.o: $(SRC_DIR)/libc/ca_roots.inc
 $(BUILD_DIR)/vga.o $(BUILD_DIR)/vga64.o $(BUILD_DIR)/splash.o $(BUILD_DIR)/splash64.o: $(SRC_DIR)/libc/font.inc
 $(BUILD_DIR)/paint.o $(BUILD_DIR)/paint64.o: $(SRC_DIR)/libc/font_web.inc
-$(BUILD_DIR)/desktop.o $(BUILD_DIR)/desktop64.o: $(SRC_DIR)/libc/font_ui.inc
+$(BUILD_DIR)/ui.o $(BUILD_DIR)/ui64.o: $(SRC_DIR)/libc/font_ui.inc
 
 .PHONY: all wifi-firmware usb-image all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
 

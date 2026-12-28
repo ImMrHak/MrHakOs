@@ -78,10 +78,10 @@ make run64-net
 make run32-net
 ```
 
-When QEMU opens you will see the boot animation. With a graphical start the login screen follows (press Enter); then the prompt:
+When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 10.2  64-bit, 128M memory
+MrHakOS 11.2  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
@@ -326,13 +326,17 @@ Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` secti
 
 ### Screen driver
 
-`vga.cpp` keeps the text in memory and draws only the letters that changed, into the framebuffer from the boot loader or into VGA text memory at `0xB8000`. The letters come from `font.inc`, which `scripts/gen_font.py` makes from DejaVu Sans Mono. `splash.cpp` draws the boot animation: a ring, the name, and one dot for each finished part of the start.
+`vga.cpp` keeps the text in memory and draws only the letters that changed, into the framebuffer from the boot loader or into VGA text memory at `0xB8000`. The letters come from `font.inc`, which `scripts/gen_font.py` makes from DejaVu Sans Mono. `splash.cpp` draws the boot animation: stars that gather into a ring, the name, and a line that grows with each finished part of the start (`splashStage`).
 
 ---
 
 ### Desktop
 
-`desktop.cpp` runs in the boot task: login screen, bar, window, tabs and menu. It paints only what changed. Each tab is a `Console` (`console.hpp`) with its own text grid, key queue and foreground task, and every task belongs to one. The letters of the desktop are in `font_ui.inc` (`scripts/gen_font.py --ui`).
+`desktop.cpp` runs in its own task: welcome page, login screen, Wi-Fi panel (scanning and joining run in a task called `wifi`), wallpaper, bar, dock, windows, menus and dialogs. `files.cpp` holds the folders: icons, selection, renaming, copy and paste, drag and drop, and the trash (`~/.local/share/Trash`). `ui.cpp` draws the shapes, letters and icons that both use. The picture is put together in memory and only the changed part goes to the screen. File actions run as the normal user, never as root.
+
+The first window holds the terminals and the second one the browsers, each with its own tabs (`Console::web` says where a tab belongs). `browser` typed in a terminal opens the browser window.
+
+Painting never waits: do not call `cpuRelax` or anything that yields from a drawing function. Each tab is a `Console` (`console.hpp`) with its own text grid, key queue and foreground task, and every task belongs to one. The letters of the desktop are in `font_ui.inc` (`scripts/gen_font.py --ui`).
 
 ---
 

@@ -154,13 +154,13 @@ bool spoofStore(SpoofMode mode) {
 
 void initSystemSpoofer() {
     static const char* const kManufacturers[] = {
-        "Dell Inc.", "LENOVO", "ASUSTeK", "Hewlett-Packard",
-        "Gigabyte Technology", "Micro-Star Intl", "Acer", "Apple Inc."
+        "LENOVO", "LENOVO", "ASUSTeK", "Hewlett-Packard",
+        "Acer", "Gigabyte Technology", "Micro-Star Intl", "Acer"
     };
     static const char* const kProducts[] = {
-        "Latitude 7490", "ThinkPad X1 Carbon", "ROG STRIX B550",
-        "OptiPlex 7070", "Aspire A515-54", "MacBookPro16,1",
-        "Surface Pro 7", "Predator PH315"
+        "ThinkPad T490", "ThinkStation P330", "ROG STRIX", // one for each maker above
+        "EliteBook 840", "Aspire A515-54", "AORUS 15",
+        "GF63 Thin", "Predator PH315"
     };
     static const char* const kCpuVendors[] = { "GenuineIntel", "AuthenticAMD" };
     static const char* const kCpuBrands[] = {
@@ -191,9 +191,10 @@ void initSystemSpoofer() {
         gProfile.hostname[i] = '\0';
     }
 
+    int machine = randByte() % 8;
     copyStr(gProfile.manufacturer, sizeof(gProfile.manufacturer),
-            pick(kManufacturers, 8));
-    copyStr(gProfile.product, sizeof(gProfile.product), pick(kProducts, 8));
+            kManufacturers[machine]);
+    copyStr(gProfile.product, sizeof(gProfile.product), kProducts[machine]);
 
     // Pair a plausible CPU vendor with the chosen brand string.
     int brandIdx = randByte() % 5;
@@ -207,8 +208,7 @@ void initSystemSpoofer() {
 
     // Firmware / SMBIOS type 0
     static const char* const kBiosVendors[] = {
-        "American Megatrends", "Phoenix Technologies", "Insyde Corp.",
-        "Dell Inc.", "HP", "LENOVO"
+        "American Megatrends", "Phoenix Technologies", "Insyde Corp."
     };
     static const char* const kBiosVersions[] = {
         "1.2.0", "2.4.1", "F.40", "P11AAB", "A15", "3.7", "R1.22.0", "N2HET28W"
@@ -217,7 +217,7 @@ void initSystemSpoofer() {
         "03/14/2021", "07/22/2019", "11/05/2022",
         "01/30/2020", "09/12/2023", "05/18/2018"
     };
-    copyStr(gProfile.biosVendor, sizeof(gProfile.biosVendor), pick(kBiosVendors, 6));
+    copyStr(gProfile.biosVendor, sizeof(gProfile.biosVendor), pick(kBiosVendors, 3));
     copyStr(gProfile.biosVersion, sizeof(gProfile.biosVersion), pick(kBiosVersions, 8));
     copyStr(gProfile.biosDate, sizeof(gProfile.biosDate), pick(kBiosDates, 6));
 
@@ -227,7 +227,7 @@ void initSystemSpoofer() {
     randChars(gProfile.assetTag, 8, kSerialSet, static_cast<int>(sizeof(kSerialSet) - 1));
 
     // Processor identity numbers (the brand/vendor strings are picked above).
-    gProfile.cpuFamily = 6;
+    gProfile.cpuFamily = brandIdx == 1 ? 23 : brandIdx == 3 ? 25 : 6; // AMD's are others
     gProfile.cpuModel = 0x40u + (randByte() % 0x60u);   // 64..223
     gProfile.cpuStepping = randByte() % 16u;
     gProfile.cpuSignature =
@@ -238,8 +238,8 @@ void initSystemSpoofer() {
         ((gProfile.cpuFamily & 0xFFu) << 20);
     gProfile.cpuFreqMHz = 1800u + (randByte() * 15u);   // ~1.8..5.6 GHz
 
-    static const uint32_t kCoreCounts[] = { 2, 4, 6, 8 };
-    gProfile.cpuCores = kCoreCounts[randByte() % 4];
+    static const uint32_t kCoreCounts[] = { 6, 8, 4, 6, 8 }; // of the brands above
+    gProfile.cpuCores = kCoreCounts[brandIdx];
     gProfile.cpuThreads = gProfile.cpuCores * 2;
 
     // Memory module identity

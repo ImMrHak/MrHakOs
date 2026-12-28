@@ -7,7 +7,7 @@
 void splashStart(Vga* screen);
 void splashFrame();
 void splashTimer();             // from the timer interrupt
-void splashStage();             // one more part of the start is done
+void splashStage(const char* next); // one more part of the start is done; what comes now
 void splashEnd(bool keep);      // finishes the movement; keep: leaves the picture for the desktop
 
 #endif

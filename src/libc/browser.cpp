@@ -2446,6 +2446,7 @@ int cmdBrowser(int argc, char** argv) {
     if (i < argc) r.first = copyOf(argv[i]);
     else if (g_browserStart) { r.first = g_browserStart; g_browserStart = nullptr; }
     if (!r.text && !deskActive()) { err("browser: this needs the desktop. On a text screen use: browser text ADDRESS\n"); kfree(r.first); return 1; }
+    if (!r.text && !deskWebTab()) { deskBrowser(r.first, !r.tor); kfree(r.first); return 0; } // typed in a terminal: it has its own window
     if (!r.text && console()->view) { err("browser: one is open in this tab\n"); kfree(r.first); return 1; }
     int bad = 0;
     if (!netReady("browser") && r.text) bad = 1;

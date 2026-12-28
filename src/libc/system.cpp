@@ -12,6 +12,7 @@
 #include <serial.hpp>
 #include <shell.hpp>
 #include <spoof.hpp>
+#include <chime.hpp>
 #include <string.hpp>
 #include <task.hpp>
 #include <text.hpp>
@@ -56,12 +57,10 @@ static void showSpeed() { uint32_t mhz = cpuSpeedMhz(); outLabel("Speed"); out("
 static int sysProcessor(int, char**) {
     uint32_t a, b, c, d;
     asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
-    const SystemSpoofProfile& p = getSpoofProfile();
     outLabel("Processor"); out("%s\n", cpuName());
     showSpeed();
     outLabel("Speed control"); out("%s\n", cpuSpeedControl());
     outLabel("Threads"); out("%u; this system runs on one of them, in %s mode\n", cpuThreads(), sizeof(void*) == 8 ? "64-bit" : "32-bit");
-    outLabel("Identity"); out("%s (made up, for programs that ask)\n", p.cpuBrand);
     outLabel("Can do"); out("%s%s%s%s\n", c & (1u << 25) ? "AES, " : "", c & (1u << 30) ? "hardware random numbers, " : "", c & (1u << 31) ? "virtual machine, " : "", d & (1u << 25) ? "SSE" : "basic instructions");
     outLabel("Timer"); out("%s\n", timerInterruptsLive() ? "interrupts" : "polling");
     return 0;
@@ -116,7 +115,7 @@ static int sysIdentity(int argc, char** argv) {
     spoofFormatMac(p.mac, mac, sizeof(mac));
     out(getSpoofMode() == SPOOF_MODE_PERMANENT
             ? "Stored on disk, so this exact identity comes back on every boot.\n"
-            : "Made up at every start, so that nothing this system says about itself is the same twice.\n");
+            : "Made up by itself at every start. The whole system shows this one, never the real one.\n");
     outLabel("Lifetime"); out("%s\n", getSpoofMode() == SPOOF_MODE_PERMANENT ? "permanent (stored on the disk)" : "temporary (fresh every boot)");
     outLabel("Network card"); out("%s (what the network sees)\n", mac);
     outLabel("Computer"); out("%s %s, serial %s\n", p.manufacturer, p.product, p.serial);
@@ -272,6 +271,25 @@ static int wifiDisconnect(int, char**) {
     g_wireless.disconnect();
     return 0;
 }
+// For the desktop, from a task of its own.
+const char* wifiProblem() {
+    if (!g_wireless.detected()) return "This computer has no Wi-Fi card. A phone with USB tethering also works.";
+    for (uint8_t i = 0; i < g_wireless.count(); i++) if (g_wireless.device(i)->hasDriver) return nullptr;
+    const char* why = g_wireless.device(0)->problem;
+    return why ? why : "There is no driver for this Wi-Fi card";
+}
+const char* wifiDo(int job, const char* name, const char* word) {
+    if (const char* why = wifiProblem()) return why;
+    if (job != WIFI_SCAN && torModeOn()) return "Tor is on. Type `tor off` in a terminal first.";
+    Locked lock(g_wifiBusy);
+    if (!lock.ok) return "Something else is using the Wi-Fi card";
+    if (job == WIFI_SCAN) return g_wireless.scan();
+    if (job == WIFI_LEAVE) { g_wireless.disconnect(); return nullptr; }
+    if (const char* why = g_wireless.connect(name, word)) return why;
+    const NetworkInfo& i = g_net->getInfo();
+    for (uint32_t t = timerMillis(); !i.ipAddress && timerMillis() - t < 12000;) cpuRelax();
+    return i.ipAddress ? nullptr : "Joined, but the network gives no address";
+}
 static int cmdWifi(int argc, char** argv) {
     static const SubCommand LIST[] = {{"scan", wifiScan, false}, {"connect", wifiConnect, true}, {"disconnect", wifiDisconnect, true}, {nullptr, nullptr, false}};
     return argc == 1 ? wifiStatus(argc, argv) : runSubCommand(LIST, argc, argv);
@@ -282,7 +300,7 @@ static int cmdWifi(int argc, char** argv) {
 // ---------------------------------------------------------------------------
 static void showNow() { g_screen->flush(); }
 void systemOff() {
-    deskGoodbye("Switching off");
+    chimeBye("Switching off");
     acpiPowerOff();
     // Virtual machines without ACPI tables.
     outw(0x604, 0x2000);
@@ -296,8 +314,9 @@ void systemOff() {
     asm volatile("cli" : : : "memory");
     for (;;) asm volatile("hlt" : : : "memory");
 }
+void restartNow() { chimeBye("Restarting"); rebootMachine(); }
 static int cmdShutdown(int, char**) { out("Switching off...\n"); showNow(); systemOff(); return 0; }
-static int cmdReboot(int, char**) { out("Restarting...\n"); showNow(); deskGoodbye("Restarting"); rebootMachine(); }
+static int cmdReboot(int, char**) { out("Restarting...\n"); showNow(); restartNow(); }
 
 const Command SYSTEM_COMMANDS[] = {
     {"sys", cmdSys, "sys [memory|processor|devices|identity [temp|perm|clear]|security|certificates [update]|log|name [NEW]]", "show or change facts about this system", G_SYSTEM},

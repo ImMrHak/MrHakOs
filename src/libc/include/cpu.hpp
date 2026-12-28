@@ -3,8 +3,8 @@
 
 #include <stdint.h>
 
-// The real processor. (What the system tells programs about itself is in spoof.hpp.)
-const char* cpuName();          // "AMD Ryzen 5 7600X 6-Core Processor"
+// The processor. Its name and size are the made-up ones of this start (spoof.hpp): the real ones are shown nowhere.
+const char* cpuName();          // "AMD Ryzen 7 3700X 8-Core"
 uint32_t cpuThreads();          // logical processors; this system runs on one
 bool cpuIsVirtual();
 void cpuFullSpeed();            // ask for the highest speed; firmware often leaves a low one

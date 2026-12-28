@@ -130,10 +130,10 @@ extern "C" void kernel_main(unsigned int mb_magic, unsigned int mb_info_addr) {
     terminal.init(&vga, &kernelNetwork);
     interrupts.registerHandler(0, splashTimer);
     splashStart(&vga);
-    splashStage();
+    splashStage("Preparing the files");
     g_fs.init();
     systemFiles();
-    splashStage();
+    splashStage("Waking the network card");
 
     // Only what the first prompt needs: keyboard and network. Everything else,
     // such as looking for wireless cards, waits until it is used.
@@ -141,13 +141,15 @@ extern "C" void kernel_main(unsigned int mb_magic, unsigned int mb_info_addr) {
     kernelNetwork.init();
     kernelNetwork.overrideMac(getSpoofProfile().mac); // never the card's real one
     interrupts.seal(); // every IRQ handler is registered by now
-    splashStage();
+    splashStage("Looking for USB and sound");
     if (!(have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.nousb"))) usbStart();
     if (!(have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.nosound"))) soundStart();
-    splashStage();
+    splashStage("Connecting");
     // Runs on by itself in the background.
     if (!(have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.nonet")) && kernelNetwork.getInfo().rtl8139Present && kernelNetwork.refreshLink()) kernelNetwork.startDhcp();
-    splashStage();
+    splashStage("Painting the desktop");
+    deskPrepare(&vga);
+    splashStage("Ready");
     splashEnd(deskFits(&vga));
     Serial::writeString("[kernel] entering terminal\n");
     terminal.run();

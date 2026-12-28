@@ -5,7 +5,8 @@
 #include <string.hpp>
 #include <text.hpp>
 
-const char* const DEFAULT_USER = "user";
+char DEFAULT_USER[32] = "user";
+static char g_shownName[32] = "";
 
 // Copy field n of a colon-separated line.
 static void field(const char* line, int n, char* out, uint32_t cap) {
@@ -220,10 +221,54 @@ static int userSwitch(int argc, char** argv) {
     }
     return shellAs(u, nullptr);
 }
+static const char* setPassword(const char* name, const char* word) {
+    uint8_t salt[16], key[32];
+    char s[33], k[65], line[256];
+    rng_bytes(salt, 16);
+    derive(word, salt, ROUNDS, key);
+    toHex(salt, 16, s);
+    toHex(key, 32, k);
+    formatText(line, sizeof(line), "%s:$pbkdf2$%u$%s$%s", name, ROUNDS, s, k);
+    return setLine("/etc/shadow", name, line);
+}
+const char* userShown() { return g_shownName[0] ? g_shownName : DEFAULT_USER; }
+const char* userSetup(const char* shown, const char* password) {
+    // The account has small letters, digits and dashes: "Anna Maria" is anna-maria.
+    char name[32], line[256], from[64], to[64];
+    uint32_t n = 0;
+    for (const char* p = shown; *p && n < 30; p++) {
+        char c = lowerChar(*p);
+        if ((c >= 'a' && c <= 'z') || c == '_' || (n && c >= '0' && c <= '9')) name[n++] = c;
+        else if (n && name[n - 1] != '-') name[n++] = '-';
+    }
+    while (n && name[n - 1] == '-') n--;
+    name[n] = '\0';
+    if (!n) return "The name needs a letter";
+    User u;
+    if (strcmp(name, DEFAULT_USER)) {
+        if (userFind(name, &u) || findLine("/etc/group", 0, name, line, sizeof(line))) return "This name belongs to the system";
+        AsRoot root;
+        formatText(from, sizeof(from), "/home/%s", DEFAULT_USER);
+        formatText(to, sizeof(to), "/home/%s", name);
+        if (const char* e = g_fs.move(from, to)) return e;
+        formatText(line, sizeof(line), "%s:x:1000:1000::%s:/bin/sh", name, to);
+        const char* e = setLine("/etc/passwd", DEFAULT_USER, line);
+        formatText(line, sizeof(line), "%s:x:1000:", name);
+        if (!e) e = setLine("/etc/group", DEFAULT_USER, line);
+        formatText(line, sizeof(line), "sudo:x:27:%s", name);
+        if (!e) e = setLine("/etc/group", "sudo", line);
+        formatText(line, sizeof(line), "%s:", name);
+        if (!e) e = setLine("/etc/shadow", DEFAULT_USER, line);
+        if (e) return e;
+        copyText(DEFAULT_USER, sizeof(DEFAULT_USER), name);
+    }
+    copyText(g_shownName, sizeof(g_shownName), shown);
+    return *password ? setPassword(DEFAULT_USER, password) : nullptr;
+}
 static int userPassword(int argc, char** argv) {
     const char* self = userName(g_cred.uid);
     const char* name = argc > 1 ? argv[1] : self;
-    char hash[160], word[128], again[128], line[256];
+    char hash[160], word[128], again[128];
     if (strcmp(name, self) && needRoot("user")) return 1;
     if (!shadowOf(name, hash, sizeof(hash))) { err("user: %s does not exist\n", name); return 1; }
     if (g_cred.uid && hash[0] && !authenticate("user", name)) return 1;
@@ -232,14 +277,7 @@ static int userPassword(int argc, char** argv) {
     if (strcmp(word, again)) err("user: the passwords do not match; nothing changed\n");
     else if (!word[0]) err("user: no password given; nothing changed\n");
     else {
-        uint8_t salt[16], key[32];
-        char s[33], k[65];
-        rng_bytes(salt, 16);
-        derive(word, salt, ROUNDS, key);
-        toHex(salt, 16, s);
-        toHex(key, 32, k);
-        formatText(line, sizeof(line), "%s:$pbkdf2$%u$%s$%s", name, ROUNDS, s, k);
-        const char* e = setLine("/etc/shadow", name, line);
+        const char* e = setPassword(name, word);
         if (e) err("user: %s\n", e); else { out("Password changed\n"); status = 0; }
     }
     memset(word, 0, sizeof(word));

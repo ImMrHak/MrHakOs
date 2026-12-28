@@ -36,8 +36,11 @@ public:
     void select(Grid* q) { g = q; }
     void show(Grid* q) { front = q; repaint(); } // null: none
     void setArea(const Rect& r);        // where the text goes, in pixels
-    void setHole(int which, const Rect& r) { hole[which] = r; } // text does not draw there
-    void touch(const Rect& r);          // draw the text there again
+    const Rect& textArea() const { return area; }
+    void text(const Rect& r);           // draw the text there again, now
+    // While something lies above the text, changes are not drawn on the glass:
+    // this is called with the place, to put the picture together again. Or null.
+    void (*covered)(const Rect& r);
     bool cellAt(int px, int py, int* col, int* row) const;
     int64_t markAt(int col, int row) const { return (front->scrolled + row - front->viewBack) * 1024 + col; }
     uint32_t markedCell(int64_t mark) const; // 0: no longer there
@@ -71,6 +74,9 @@ public:
     void blit(int px, int py, int w, int h, const uint32_t* from, int stride);
     void repaint();                     // forget what is on the glass
     void setClip(const Rect& r) { clip = r; }
+    const Rect& clipped() const { return clip; }
+    // Draw into memory (0x00RRGGBB, as large as the screen) instead; null: on the glass.
+    void setCanvas(uint32_t* to) { canvas = to; }
 
     // The mouse pointer. It lies above everything; lift it before drawing.
     void movePointer(int px, int py);
@@ -84,7 +90,8 @@ private:
     uint8_t bytes, redShift, blueShift;
     int cols, rows;
     int fontIndex, cellW, cellH, scale, originX, originY;
-    Rect area, hole[2], clip;
+    Rect area, clip;
+    uint32_t* canvas;
     Grid *g, *front;
     Grid* grids[8];
     uint32_t* shown;
@@ -98,6 +105,7 @@ private:
     bool resize(int newCols, int newRows);
     void scroll();
     const uint32_t* lineAt(const Grid* q, int row) const; // negative: that many lines back
+    uint32_t cellNow(const uint32_t* line, int row, int col) const;
     void draw(int col, int row, uint32_t cell);
     uint32_t device(uint32_t rgb) const;
     uint32_t read(int px, int py) const;

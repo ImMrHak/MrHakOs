@@ -1,6 +1,7 @@
 #include <cpu.hpp>
 #include <interrupts.hpp>
 #include <serial.hpp>
+#include <spoof.hpp>
 #include <string.hpp>
 #include <task.hpp>
 
@@ -33,23 +34,12 @@ static Id cpuid(uint32_t leaf, uint32_t sub = 0) {
 static bool has(uint32_t leaf) { return cpuid(leaf & 0x80000000u).a >= leaf; }
 
 const char* cpuName() {
-    static char name[49];
-    if (!name[0]) {
-        if (!has(0x80000004)) return "unknown";
-        for (uint32_t i = 0; i < 3; i++) { Id r = cpuid(0x80000002 + i); memcpy(name + i * 16, &r, 16); }
-        char* p = name;
-        while (*p == ' ') p++;
-        size_t n = strlen(p);
-        memmove(name, p, n + 1);
-        while (n && name[n - 1] == ' ') name[--n] = '\0';
-    }
-    return name;
+    const SystemSpoofProfile& p = getSpoofProfile();
+    return p.ready ? p.cpuBrand : "unknown";
 }
 uint32_t cpuThreads() {
-    if (has(0xB)) for (uint32_t i = 2; i-- > 0;) { uint32_t n = cpuid(0xB, i).b & 0xFFFF; if (n) return n; }
-    Id r = cpuid(1);
-    uint32_t n = r.d & (1u << 28) ? r.b >> 16 & 255 : 1;
-    return n ? n : 1;
+    const SystemSpoofProfile& p = getSpoofProfile();
+    return p.ready ? p.cpuThreads : 1;
 }
 bool cpuIsVirtual() { return cpuid(1).c >> 31; }
 
@@ -62,19 +52,19 @@ void cpuFullSpeed() {
     if (vendor.b == 0x756E6547) {                               // Intel
         if (cpuid(1).a >> 8 != 0 && (cpuid(1).a >> 8 & 15) == 6 && msrRead(0x1A0, &low, &high) && high & 1u << 6) msrWrite(0x1A0, low, high & ~(1u << 6)); // turbo was off
         if (power.a & 1u << 7) {                                // it picks its own speed within limits
-            if (msrWrite(0x770, 1, 0) && msrRead(0x771, &low, &high) && msrWrite(0x774, (low >> 24 & 255) | (low & 255) << 8, 0)) g_control = "highest (Intel Speed Shift)";
+            if (msrWrite(0x770, 1, 0) && msrRead(0x771, &low, &high) && msrWrite(0x774, (low >> 24 & 255) | (low & 255) << 8, 0)) g_control = "highest";
         } else if (cpuid(1).c & 1u << 7) {
             uint32_t ratio = 0;
             if (msrRead(0xCE, &low, &high)) ratio = low >> 8 & 255;
             if (power.a & 2 && msrRead(0x1AD, &low, &high) && (low & 255) > ratio) ratio = low & 255;
-            if (ratio && msrWrite(0x199, ratio << 8, 0)) g_control = "highest (Intel SpeedStep)";
+            if (ratio && msrWrite(0x199, ratio << 8, 0)) g_control = "highest";
         }
     } else if (vendor.b == 0x68747541 && has(0x80000008)) {     // AMD
         uint32_t top;
         if (cpuid(0x80000008).b & 1u << 27 && msrWrite(0xC00102B1, 1, 0) && msrRead(0xC00102B0, &low, &high)) {
             top = low >> 24;
-            if (top && msrWrite(0xC00102B3, top | (low & 255) << 8, 0)) g_control = "highest (AMD CPPC)";
-        } else if (cpuid(0x80000007).d & 1u << 7 && msrWrite(0xC0010062, 0, 0)) g_control = "highest (AMD P-state 0)";
+            if (top && msrWrite(0xC00102B3, top | (low & 255) << 8, 0)) g_control = "highest";
+        } else if (cpuid(0x80000007).d & 1u << 7 && msrWrite(0xC0010062, 0, 0)) g_control = "highest";
     }
     Serial::writeString("[cpu] speed: ");
     Serial::writeString(g_control);

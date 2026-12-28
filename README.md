@@ -9,7 +9,7 @@
 
 Starts from a USB stick. Runs in memory and forgets everything when you switch it off.
 
-[![Version 10.2](https://img.shields.io/badge/version-10.2-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
+[![Version 11.2](https://img.shields.io/badge/version-11.2-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
 [![Boot: UEFI and BIOS](https://img.shields.io/badge/boot-UEFI%20%7C%20BIOS-0f766e)](#put-it-on-a-usb-stick)
@@ -17,7 +17,7 @@ Starts from a USB stick. Runs in memory and forgets everything when you switch i
 
 **[Quick start](#quick-start)** · **[User guide](docs/USER-GUIDE.md)** · **[Development guide](docs/DEVELOPMENT.md)** · **[Report a bug](https://github.com/ImMrHak/MrHakOs/issues/new)**
 
-<img src="docs/images/browser.png" alt="The MrHakOS desktop with its own web browser showing Wikipedia" width="900">
+<img src="docs/images/desktop.png" alt="The MrHakOS desktop with folders, a text file and the right-click menu" width="900">
 
 </div>
 
@@ -38,7 +38,7 @@ lives in memory: switch the computer off, and it's gone.
 
 |  |  |
 |---|---|
-| 🖥️ **A real desktop** | Login screen, tabs, mouse and touchpad, task manager, boot animation, and your screen's own resolution up to 4K. |
+| 🖥️ **A real desktop** | Folders and files on the desktop, right-click menus, windows you move and resize, drag and drop, a trash, a login screen, and your screen's own resolution up to 4K. |
 | 🌐 **Its own web browser** | HTML, CSS, JavaScript, pictures, and MP4 video with sound. No code from any other browser. |
 | 🧅 **Tor built in** | Its own Tor client with `.onion` sites and a new IP address whenever you want. If Tor fails, nothing goes out directly. |
 | 🛡️ **Privacy by default** | Trackers are blocked, cookies stay with their site, HTTPS comes first and DNS is encrypted. |
@@ -66,11 +66,13 @@ flowchart LR
 
 ## Screenshots
 
-| Tor in the browser | Terminal |
+| Login screen | Boot animation |
 |---|---|
-| <img src="docs/images/tor.png" alt="The browser on check.torproject.org, which confirms that it uses Tor" width="440"> | <img src="docs/images/terminal.png" alt="The terminal with system information, a DNS lookup, an HTTPS request and a loop" width="440"> |
-| **Task manager** | **Boot animation** |
-| <img src="docs/images/task-manager.png" alt="The task manager with processor, memory and network graphs" width="440"> | <img src="docs/images/boot.png" alt="The boot animation" width="440"> |
+| <img src="docs/images/login.png" alt="The login screen with a clock and a greeting" width="440"> | <img src="docs/images/boot.png" alt="The boot animation" width="440"> |
+| **Web browser** | **Tor in the browser** |
+| <img src="docs/images/browser.png" alt="The browser showing Wikipedia in a window" width="440"> | <img src="docs/images/tor.png" alt="The browser on check.torproject.org, which confirms that it uses Tor" width="440"> |
+| **Task manager** | **Terminal** |
+| <img src="docs/images/task-manager.png" alt="The task manager with processor, memory and network graphs" width="440"> | <img src="docs/images/terminal.png" alt="The terminal with system information, a DNS lookup, an HTTPS request and a loop" width="440"> |
 
 ## Requirements
 
@@ -116,7 +118,8 @@ lsblk -o NAME,SIZE,MODEL,TRAN     # find your stick
 sudo python3 scripts/write_usb.py /dev/sdX bin/mrhakos-usb.img
 ```
 
-Start the PC from the stick, then join your Wi-Fi:
+Start the PC from the stick. Choose a name or press **Skip**, then click the network
+name at the top right, pick your Wi-Fi and type its password. In a terminal:
 
 ```bash
 wifi scan

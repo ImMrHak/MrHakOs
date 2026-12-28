@@ -11,6 +11,9 @@ const char* groupName(uint16_t gid);
 bool needRoot(const char* command);
 // Read a line without showing it. False when interrupted.
 bool askPassword(const char* prompt, char* t, uint32_t cap);
-extern const char* const DEFAULT_USER;
+extern char DEFAULT_USER[32];       // "user", or what was chosen at the start
+// Names the default user, at the start only. shown: as it was typed. Null, or why not.
+const char* userSetup(const char* shown, const char* password);
+const char* userShown();            // the name to greet with
 
 #endif

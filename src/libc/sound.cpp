@@ -9,6 +9,7 @@
 #include <desktop.hpp>
 #include <task.hpp>
 #include <sound.hpp>
+#include <chime.hpp>
 #include <string.hpp>
 #include <text.hpp>
 
@@ -396,8 +397,10 @@ static void soundInit() {
 }
 const char* soundName() { return g_name; }
 void soundVolume(int percent, bool mute) { g_volume = percent < 0 ? 0 : percent > 100 ? 100 : percent; g_mute = mute; }
+static void chimeTask(void*) { chimePlay(); }
 static void soundTask(void*) {
     soundInit();
+    if (g_ring) taskStart(chimeTask, nullptr, "chime", 32u << 10);
     while (g_stream && !taskCurrent()->killed) { soundWatch(); cpuRelax(); }
 }
 void soundStart() { taskStart(soundTask, nullptr, "sound", 32u << 10); }

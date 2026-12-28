@@ -1,59 +1,78 @@
-#include <sound.hpp>
 #include <desktop.hpp>
 #include <clock.hpp>
 #include <console.hpp>
-#include <draw.hpp>
+#include <cpu.hpp>
+#include <filesystem.hpp>
 #include <heap.hpp>
 #include <interrupts.hpp>
 #include <kernel.hpp>
-#include <top.hpp>
 #include <nettools.hpp>
 #include <serial.hpp>
 #include <shell.hpp>
+#include <sound.hpp>
 #include <string.hpp>
 #include <text.hpp>
+#include <top.hpp>
 #include <tormode.hpp>
+#include <ui.hpp>
 #include <users.hpp>
 #include <wireless.hpp>
 
-// The boot task runs the desktop. It paints only what changed; the text of the
-// terminals is drawn by Vga::flush(). Painting never waits, so no other task
-// can come in between.
+// The desktop runs in a task of its own. Every picture is put together in memory
+// (g_canvas), from the wallpaper up to the menus, and then copied to the glass, so
+// nothing flickers and windows may lie above each other. Only text that nothing
+// covers goes straight to the glass; see Vga::flush(). Painting never waits, so no
+// other task can come in between.
 
-struct UiGlyph { uint16_t at; uint8_t w, h; int8_t left, top; uint8_t advance; };
-#include "font_ui.inc"
-struct UiFont { const UiGlyph* glyphs; const uint8_t* bits; char first, last; int size; };
-static const UiFont SMALL = {UI_15_G, UI_15, ' ', '~', 15}, MIDDLE = {UI_19_G, UI_19, ' ', '~', 19}, BIG = {UI_BIG_G, UI_BIG, '0', ':', 84};
+using namespace ui;
 
-static const uint32_t BAR = 0x11151D, TITLE = 0x1B212C, LINE = 0x2C3544, TEXT = 0xD5DCE6, SOFT = 0x8490A2, RED = 0xE5616B, GREEN = 0x7FCB7A;
+struct Picture32 { uint32_t* px; int w, h, ownW, ownH; bool clear; uint8_t* source; size_t sourceLen; }; // as in page.hpp
+Picture32* decodeImage(const uint8_t* d, size_t n, const char** problem); // image.cpp
+Picture32* scaleImage(const Picture32* from, int w, int h);
+void freeImage(Picture32*& p);
 
 extern Wireless g_wireless;             // system.cpp
-void systemOff();                       // system.cpp
 bool userPasswordOk(const char* name, const char* password); // users.cpp
 bool userHasPassword(const char* name);
+bool keyCtrl();                         // interrupts.cpp
+bool keyShift();
+bool keyCaps();
+void termResized();                     // terminal.cpp
 
-static Vga* V = nullptr;
-static bool g_active = false, g_full = false, g_menu = false, g_locked = true;
-static int W, H, U, F;                  // screen, scale, height of the letters
-static const UiFont* g_font;
-static Rect g_bar, g_win, g_area, g_menuBox;
-static int g_titleH, g_pick = -1;
-static Console* g_shown = nullptr;      // the terminal in the window
-static char g_word[65], g_message[48];  // login
-static int g_wordLen = 0;
+static bool g_active = false, g_full = false, g_locked = true;
+static uint32_t *g_canvas = nullptr, *g_wall = nullptr;
+static Rect g_bar, g_area;              // the bar at the top; the text of the terminal
+static int g_titleH;
+static Console* g_shows[2] = {};        // the tab that is seen, in the window of the terminals and in that of the browsers
+static Console*& g_shown = g_shows[0];
+static Console*& g_page = g_shows[1];
+static int g_fullAt = 0;                // which of the two has the whole screen
+
+// ---------------------------------------------------------------------------
+// Windows. The first one holds the terminals as tabs, the second one the browsers.
+// ---------------------------------------------------------------------------
+enum Kind : uint8_t { W_TERM, W_WEB, W_FILES, W_PICTURE };
+enum { TERM, WEB, TABBED };              // these windows
+struct Win { Kind kind; bool open, min, max; Rect r, was; Folder* folder; Picture32 *whole, *fit; char title[64]; };
+static const int WINS = 10;
+static Win g_wins[WINS];
+static int g_order[WINS], g_orders = 0; // from the back to the front, with the small ones
+static int g_front_ = -1;               // has the keys; -1: the desktop
+static Folder* g_desk = nullptr;        // the icons on it
+static Rect& g_win = g_wins[0].r;
 
 struct Event { uint8_t kind, value; int16_t x, y; };
 enum { E_KEY, E_PRESS, E_RELEASE, E_WHEEL };
-static volatile Event g_events[32];
+static volatile Event g_events[64];
 static volatile uint8_t g_eventIn = 0, g_eventOut = 0;
 static volatile int g_mouseX = 0, g_mouseY = 0, g_buttons = 0;
 static volatile bool g_moved = false;
 static char* g_clip = nullptr;
-static bool g_dragging = false;
 
 bool deskActive() { return g_active; }
+bool deskFull() { return g_full; }
 static void event(uint8_t kind, int value) {
-    uint8_t next = static_cast<uint8_t>((g_eventIn + 1) & 31);
+    uint8_t next = static_cast<uint8_t>((g_eventIn + 1) & 63);
     if (next == g_eventOut) return;
     volatile Event& e = g_events[g_eventIn];
     e.kind = kind; e.value = static_cast<uint8_t>(value);
@@ -74,120 +93,86 @@ void deskMouse(int dx, int dy, int buttons, int wheel) {
     if (wheel) event(E_WHEEL, wheel + 128);
 }
 
-// ---------------------------------------------------------------------------
-// Shapes and letters
-// ---------------------------------------------------------------------------
-static bool inside(const Rect& r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
+// What the pointer is over. Zero: nothing that lights up.
+enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_NO = 20, S_YES, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
+enum WinPart { P_MIN = 1, P_MAX, P_SHUT, P_PLUS, P_BACK, P_UP, P_TAB = 16, P_TABSHUT = 32, P_PLACE = 48, P_ITEM = 256 }; // in S_WIN * (window + 1)
+static int g_spot = S_NONE;
+static int partOf(int w) { return g_spot >= S_WIN && g_spot < S_ICON && g_spot / S_WIN == w + 1 ? g_spot % S_WIN : 0; }
 
-// A filled box with round corners. corners: 1 top left, 2 top right, 4 bottom left, 8 bottom right.
-static void box(int x, int y, int w, int h, int r, uint32_t rgb, int corners = 15) {
-    if (w <= 0 || h <= 0) return;
-    V->fill(x + r, y, w - 2 * r, h, rgb);
-    V->fill(x, y + r, r, h - 2 * r, rgb);
-    V->fill(x + w - r, y + r, r, h - 2 * r, rgb);
-    for (int c = 0; c < 4; c++) for (int j = 0; j < r; j++) for (int i = 0; i < r; i++) {
-        int px = c & 1 ? x + w - 1 - i : x + i, py = c & 2 ? y + h - 1 - j : y + j;
-        int dx = 2 * (r - i) - 1, dy = 2 * (r - j) - 1, over = root(static_cast<uint32_t>(dx * dx + dy * dy) * 64) - r * 16; // sixteenths
-        V->blend(px, py, rgb, !(corners >> c & 1) || over <= -8 ? 255 : over >= 8 ? 0 : (8 - over) * 255 / 16);
+// ---------------------------------------------------------------------------
+// Wallpaper: soft light and three waves. Made once and kept.
+// ---------------------------------------------------------------------------
+struct Theme { const char* name; uint8_t top[3], low[3]; struct { int16_t x, y, r; uint8_t strength, c[3]; } glow[3]; uint8_t wave[3][3]; };
+static const Theme THEMES[] = {
+    {"Night", {14, 20, 36}, {40, 16, 58}, {{830, 160, 640, 120, {46, 118, 190}}, {150, 930, 600, 120, {128, 62, 160}}, {520, 560, 420, 40, {60, 90, 150}}}, {{74, 120, 205}, {110, 84, 190}, {150, 70, 170}}},
+    {"Forest", {8, 26, 30}, {12, 46, 40}, {{800, 120, 640, 130, {40, 150, 130}}, {120, 900, 620, 110, {30, 90, 120}}, {560, 520, 400, 50, {110, 170, 90}}}, {{46, 150, 130}, {36, 118, 112}, {30, 88, 96}}},
+    {"Sunset", {34, 18, 48}, {70, 26, 44}, {{780, 200, 700, 140, {232, 120, 82}}, {140, 860, 620, 110, {120, 50, 130}}, {520, 420, 400, 60, {240, 170, 100}}}, {{214, 98, 96}, {150, 62, 118}, {92, 44, 112}}},
+    {"Ocean", {6, 24, 48}, {8, 50, 78}, {{850, 140, 640, 130, {60, 180, 220}}, {160, 900, 600, 110, {30, 80, 170}}, {500, 560, 420, 40, {80, 160, 200}}}, {{52, 156, 204}, {36, 112, 180}, {28, 76, 146}}},
+    {"Stone", {24, 27, 32}, {36, 38, 44}, {{820, 140, 640, 110, {92, 102, 118}}, {150, 900, 600, 90, {70, 74, 88}}, {520, 560, 420, 40, {90, 94, 106}}}, {{84, 94, 110}, {68, 74, 88}, {54, 58, 70}}},
+};
+static const int THEME_COUNT = 5;
+static int g_theme = 0;
+static void makeWallpaper(const Theme& t) {
+    static const uint8_t ORDER[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}; // hides the steps of the colours
+    int* edge = static_cast<int*>(kmallocAny(static_cast<size_t>(W) * 3 * sizeof(int)));
+    auto wave = [](int x, int turns, int shift) { // turns: tenths over the width; smooth between the steps of sine()
+        int a = static_cast<int>(static_cast<int64_t>(x) * 1024 * 16 * turns / 10 / W) + shift * 16;
+        return (sine(a >> 4) * (16 - (a & 15)) + sine((a >> 4) + 1) * (a & 15)) / 16;
+    };
+    for (int x = 0; edge && x < W; x++) { // in sixteenths of a dot
+        static const int WAVES[3][6] = {{58, 6, 80, 9, 13, 300}, {71, 7, 560, 9, 15, 40}, {84, 8, 200, 7, 17, 700}};
+        for (int k = 0; k < 3; k++) { const int* q = WAVES[k]; edge[x * 3 + k] = H * q[0] * 16 / 100 + (wave(x, q[1], q[2]) * q[3] + wave(x, q[4], q[5]) * (k ? 3 : 4)) * H / 6400; }
     }
-}
-static void box(const Rect& r, int radius, uint32_t rgb, int corners = 15) { box(r.x, r.y, r.w, r.h, radius, rgb, corners); }
-
-// A ring, or the part of it between two angles (0-1023, clockwise from the top).
-// Sizes in half pixels.
-static void ring(int cx, int cy, int radius2, int thick2, uint32_t a, uint32_t b, int from = 0, int to = 1024) {
-    int n = (radius2 + thick2) / 2 + 2;
-    for (int y = -n; y <= n; y++) for (int x = -n; x <= n; x++) {
-        int off = root(static_cast<uint32_t>(x * x + y * y) * 256) - radius2 * 8, cover = thick2 * 4 + 8 - (off < 0 ? -off : off);
-        if (cover <= 0) continue;
-        int at = angleOf(x, y);
-        if (from <= to ? at < from || at > to : at < from && at > to) continue;
-        V->blend(cx + x, cy + y, a == b ? a : mix(a, b, at < 512 ? at / 2 : (1023 - at) / 2), cover > 16 ? 255 : cover * 255 / 16);
-    }
-}
-
-static int textWidth(const char* t, const UiFont& f, int k) {
-    int w = 0;
-    for (; *t; t++) { if ((*t & 0xC0) == 0x80) continue; char c = *t < f.first || *t > f.last ? '?' : *t; if (c >= f.first && c <= f.last) w += f.glyphs[c - f.first].advance * k; }
-    return w;
-}
-// base: the line the letters stand on. Stops before `limit`.
-static int letters(int x, int base, const char* t, const UiFont& f, int k, uint32_t rgb, int limit = 1 << 20) {
-    for (; *t; t++) {
-        if ((*t & 0xC0) == 0x80) continue; // rest of a UTF-8 character
-        char c = *t < f.first || *t > f.last ? '?' : *t;
-        if (c < f.first || c > f.last) continue;
-        const UiGlyph& g = f.glyphs[c - f.first];
-        if (x + g.advance * k > limit) break;
-        const uint8_t* bits = f.bits + g.at;
-        uint32_t n = 0;
-        int total = g.w * g.h;
-        for (int at = 0; at < total;) { // see scripts/gen_font.py
-            auto next = [&]() { uint8_t b = bits[n / 2]; return static_cast<uint8_t>(n++ & 1 ? b >> 4 : b & 15); };
-            int v = next(), more = v == 0 || v == 15 ? next() : 0;
-            for (int i = 0; i <= more && at < total; i++, at++) if (v) for (int s = 0; s < k * k; s++)
-                V->blend(x + (g.left + at % g.w) * k + s % k, base + (at / g.w - g.top) * k + s / k, rgb, v * 17);
-        }
-        x += g.advance * k;
-    }
-    return x;
-}
-static int baseIn(int y, int h) { return y + (h + F * 73 / 100) / 2; }
-static int width(const char* t) { return textWidth(t, *g_font, U); }
-static int say(int x, int base, const char* t, uint32_t rgb, int limit = 1 << 20) { return letters(x, base, t, *g_font, U, rgb, limit); }
-
-// ---------------------------------------------------------------------------
-// Wallpaper
-// ---------------------------------------------------------------------------
-bool deskFull() { return g_full; }
-static bool windowed() { return !g_locked && !g_full; }
-static void wallpaper(const Rect& r) {
-    static const uint8_t ORDER[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}; // hides the steps of the gradient
-    static const struct { int x, y, r, strength; uint8_t c[3]; } GLOW[] = {{830, 160, 640, 120, {46, 118, 190}}, {150, 930, 600, 120, {128, 62, 160}}, {520, 560, 420, 40, {60, 90, 150}}};
-    const int shade = 26 * U, radius[2] = {H * 38 / 100, H * 56 / 100}, cx = W * 77 / 100, cy = H * 44 / 100;
-    for (int y = r.y; y < r.y + r.h; y++) {
+    const int fade = H * 46 / 100;
+    for (int y = 0; y < H; y++) {
         int ny = y * 1024 / H;
-        for (int x = r.x; x < r.x + r.w; x++) {
-            if (windowed()) {
-                if (y < g_bar.h) { x = r.x + r.w; continue; }
-                if (y >= g_win.y + 14 * U && y < g_win.y + g_win.h - 14 * U && x >= g_win.x && x < g_win.x + g_win.w) { x = g_win.x + g_win.w - 1; continue; }
-            }
-            int nx = x * 1024 / W, along = (nx + ny) / 2;
-            int c[3] = {(14 << 6) + 26 * along * 64 / 1024, (20 << 6) - 4 * along * 64 / 1024, (36 << 6) + 22 * along * 64 / 1024}; // sixty-fourths
-            for (auto& g : GLOW) {
+        uint32_t* out = g_wall + static_cast<size_t>(y) * static_cast<size_t>(W);
+        for (int x = 0; x < W; x++) {
+            int nx = x * 1024 / W, along = (nx + ny) / 2, c[3]; // sixty-fourths
+            for (int i = 0; i < 3; i++) c[i] = (t.top[i] << 6) + (t.low[i] - t.top[i]) * along / 16;
+            for (auto& g : t.glow) {
                 int dx = nx - g.x, dy = ny - g.y, left = g.r * g.r - dx * dx - dy * dy;
                 if (left <= 0) continue;
                 int f = left / (g.r * g.r / 256);
                 f = f * f / 256 * g.strength / 256;
                 for (int i = 0; i < 3; i++) c[i] += (g.c[i] * 64 - c[i]) * f / 256;
             }
-            // Two faint circles, the sign of the system.
-            int d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-            for (int q : radius) {
-                int off = d - q * q, band = q * H / 30;
-                if (off < 0) off = -off;
-                if (off < band) for (int& v : c) v += (band - off) / (band / 64 + 1) * 5;
-            }
-            if (windowed()) { // the shadow of the window
-                int dx = x < g_win.x ? g_win.x - x : x >= g_win.x + g_win.w ? x - g_win.x - g_win.w + 1 : 0, top = g_win.y + 8 * U, end = g_win.y + g_win.h + 4 * U;
-                int dy = y < top ? top - y : y >= end ? y - end + 1 : 0, far = dx > dy ? dx + dy / 2 : dy + dx / 2;
-                if (far < shade) { int f = 256 - (shade - far) * (shade - far) * 120 / (shade * shade); for (int& v : c) v = v * f / 256; }
+            for (int k = 0; edge && k < 3; k++) {
+                int deep = y * 16 + 16 - edge[x * 3 + k], in = deep / 16;
+                if (deep <= 0) continue;
+                int f = in < fade ? 78 - in * 60 / fade : 18;
+                if (deep < 48 * U) f += (48 * U - deep) * 22 / (48 * U); // a bright rim
+                if (deep < 16) f = f * deep / 16;
+                for (int i = 0; i < 3; i++) c[i] += (t.wave[k][i] * 64 - c[i]) * f / 256;
             }
             int o = ORDER[(y & 3) * 4 + (x & 3)] * 4;
-            V->pixel(x, y, static_cast<uint32_t>((c[0] + o) >> 6) << 16 | static_cast<uint32_t>((c[1] + o) >> 6) << 8 | static_cast<uint32_t>((c[2] + o) >> 6));
+            out[x] = static_cast<uint32_t>((c[0] + o) >> 6) << 16 | static_cast<uint32_t>((c[1] + o) >> 6) << 8 | static_cast<uint32_t>((c[2] + o) >> 6);
         }
     }
+    kfree(edge);
 }
+static bool room(const Vga* s) { return s->graphical() && s->pixelWidth() >= 640 && s->pixelHeight() >= 400; }
+void deskPrepare(Vga* screen) {
+    if (!room(screen)) return;
+    uiStart(screen);
+    size_t bytes = static_cast<size_t>(W) * static_cast<size_t>(H) * 4;
+    HeapStats h = heapStats();
+    if (h.total - h.used < bytes * 3) return; // then there is one plain terminal
+    g_canvas = static_cast<uint32_t*>(kmallocAny(bytes));
+    g_wall = static_cast<uint32_t*>(kmallocAny(bytes));
+    if (g_canvas && g_wall) makeWallpaper(THEMES[0]);
+}
+bool deskFits(const Vga*) { return g_canvas && g_wall; }
 
 // ---------------------------------------------------------------------------
 // The bar at the top
 // ---------------------------------------------------------------------------
 enum Link { L_NONE, L_CABLE, L_WIFI, L_PHONE };
 struct Status { char clock[40], net[40], tor[16]; Link link; int volume; }; // volume: -1 muted, -2 no sound at all
-enum Spot { S_NONE, S_MENU, S_POWER, S_FULL, S_PLUS, S_METERS, S_VOLUME, S_TAB = 16, S_CLOSE = 32 }; // under the pointer
-static int g_spot = S_NONE;
-static Rect g_meters, g_loud;
+static Rect g_meters, g_loud, g_netAt;
 static Status g_status;
+struct Menu { MenuItem item[12]; int count, pick; Rect r; bool on; bool main; };
+static Menu g_menu;
 
 static void readStatus(Status& s) {
     memset(&s, 0, sizeof(s));
@@ -213,12 +198,6 @@ static void speakerIcon(int cx, int cy, int volume, uint32_t rgb) {
     if (volume > 0) V->fill(x - U, cy - s / 3, U * 3 / 2, s * 2 / 3, rgb);
     if (volume > 33) V->fill(x + 2 * U, cy - s * 2 / 3, U * 3 / 2, s * 4 / 3, rgb);
     if (volume > 66) V->fill(x + 5 * U, cy - s, U * 3 / 2, 2 * s, rgb);
-}
-static void logo(int cx, int cy, int size) { ring(cx, cy, size, size / 4 > 3 ? size / 4 : 3, C_BLUE, C_VIOLET); }
-static void powerIcon(int cx, int cy, int size, uint32_t rgb) { // size: radius in half pixels
-    int t = U * 2;
-    ring(cx, cy, size, t + 1, rgb, rgb, 110, 914);
-    V->fill(cx - t / 2, cy - size / 2 - U, t, size / 2 + U, rgb);
 }
 static void linkIcon(int cx, int cy, Link link, uint32_t rgb) {
     int s = F / 2;
@@ -249,18 +228,22 @@ static void drawMeters() {
         box(x, cy - thick / 2, full, thick, thick / 2, value[i] > 850 ? RED : i ? C_VIOLET : value[i] > 500 ? 0xE3B65C : C_BLUE);
     }
 }
+static bool airOpen();
 static void drawBar() {
+    if (!seen(g_bar)) return;
     V->fill(0, 0, W, g_bar.h, BAR);
     V->fill(0, g_bar.h - U, W, U, 0x1F2632);
     int base = baseIn(0, g_bar.h), cy = g_bar.h / 2, pad = F * 3 / 4;
-    if (g_menu || g_spot == S_MENU) box(pad / 3, g_bar.h / 8, pad * 2 + F + width("MrHakOS"), g_bar.h * 3 / 4, 6 * U, TITLE);
+    if ((g_menu.on && g_menu.main) || g_spot == S_MENU) box(pad / 3, g_bar.h / 8, pad * 2 + F + width("MrHakOS"), g_bar.h * 3 / 4, 6 * U, 0x2A3342);
     logo(pad + F / 2, cy, F * 4 / 5);
     say(pad + F * 3 / 2, base, "MrHakOS", C_WHITE);
     say((W - width(g_status.clock)) / 2, base, g_status.clock, TEXT);
     int x = W - pad - F / 2;
-    if (g_spot == S_POWER) box(x - F, g_bar.h / 8, 2 * F, g_bar.h * 3 / 4, 6 * U, TITLE);
+    if (g_spot == S_POWER) box(x - F, g_bar.h / 8, 2 * F, g_bar.h * 3 / 4, 6 * U, 0x2A3342);
     powerIcon(x, cy, F * 4 / 5, TEXT);
     x -= F * 3 / 2 + width(g_status.net);
+    g_netAt = {x - F * 9 / 5, 0, width(g_status.net) + F * 11 / 5, g_bar.h};
+    if (airOpen() || g_spot == S_NET) box(g_netAt.x, g_bar.h / 8, g_netAt.w, g_bar.h * 3 / 4, 6 * U, 0x2A3342);
     say(x, base, g_status.net, TEXT);
     x -= F;
     linkIcon(x, cy, g_status.link, g_status.link == L_NONE ? SOFT : TEXT);
@@ -276,7 +259,7 @@ static void drawBar() {
         if (g_status.volume < 0) copyText(t, sizeof(t), "off"); else formatText(t, sizeof(t), "%d%%", g_status.volume);
         int full = width("100%");
         x -= F * 3 / 2 + full;
-        if (g_spot == S_VOLUME) box(x - F * 2, g_bar.h / 8, full + F * 5 / 2, g_bar.h * 3 / 4, 6 * U, TITLE);
+        if (g_spot == S_VOLUME) box(x - F * 2, g_bar.h / 8, full + F * 5 / 2, g_bar.h * 3 / 4, 6 * U, 0x2A3342);
         say(x, base, t, TEXT);
         speakerIcon(x - F, cy, g_status.volume, TEXT);
         g_loud = {x - F * 2, 0, full + F * 5 / 2, g_bar.h};
@@ -289,262 +272,722 @@ static void drawBar() {
 }
 
 // ---------------------------------------------------------------------------
-// The window
+// The dock at the bottom
 // ---------------------------------------------------------------------------
-static int tabCount() { int n = 0; for (Console& c : g_consoles) if (c.open) n++; return n; }
-static Rect tabRect(int at) { // at == number of tabs: the + button
-    int n = tabCount(), pad = 8 * U, most = F * 13, room = g_win.w - 2 * pad - 5 * F, w = n && room / n < most ? room / n : most;
-    return at < n ? Rect{g_win.x + pad + at * w, g_win.y + 5 * U, w - 3 * U, g_titleH - 5 * U} : Rect{g_win.x + pad + n * w + 4 * U, g_win.y + 7 * U, g_titleH - 12 * U, g_titleH - 12 * U};
+enum App { D_FILES, D_TERM, D_WEB, D_TASKS, D_TRASH, APPS };
+static const struct { const char* name; Icon icon; } DOCK[APPS] = {{"Files", I_FOLDER}, {"Terminal", I_TERM}, {"Browser", I_WEB}, {"Task manager", I_TASKS}, {"Trash", I_TRASH}};
+static int dockSize() { return F * 5 / 2; }
+static Rect dockRect() { int s = dockSize(), w = APPS * (s + F / 2) + F * 5 / 4, h = s + F * 9 / 10; return {(W - w) / 2, H - h - F / 3, w, h}; }
+static Rect dockItem(int i) { Rect d = dockRect(); int s = dockSize(); return {d.x + F / 2 + i * (s + F / 2) + (i == D_TRASH ? F / 2 : 0), d.y + F / 3, s, s}; }
+static Rect workRect() { int y = dockRect().y - F / 4; return {0, g_bar.h, W, y - g_bar.h}; }
+static Console* tabOf(const char* title) { size_t n = strlen(title); for (Console& c : g_consoles) if (c.open && !c.web && !c.prompting && startsWith(c.title, title) && (c.title[n] == ' ' || !c.title[n])) return &c; return nullptr; }
+static bool running(int app) {
+    if (app == D_FILES) { for (const Win& w : g_wins) if (w.open && w.kind == W_FILES) return true; return false; }
+    return app == D_TERM ? g_wins[TERM].open : app == D_WEB ? g_wins[WEB].open : app == D_TASKS ? tabOf("top") != nullptr : false;
 }
-static Rect fullButton() { int s = g_titleH - 12 * U; return {g_win.x + g_win.w - s - 8 * U, g_win.y + 7 * U, s, s}; }
-static void cross(int cx, int cy, int s, uint32_t rgb) {
-    for (int i = -s; i <= s; i++) for (int k = 0; k < U + (U > 1); k++) { V->pixel(cx + i + k, cy + i, rgb); V->pixel(cx + i + k, cy - i, rgb); }
-}
-static void drawTitle() {
-    box(g_win.x + U, g_win.y + U, g_win.w - 2 * U, g_titleH - U, 12 * U, TITLE, 3);
-    int at = 0;
-    for (Console& c : g_consoles) if (c.open) {
-        Rect t = tabRect(at++);
-        bool front = &c == g_shown;
-        if (front || g_spot == S_TAB + at - 1) box(t, 8 * U, front ? C_DARK : 0x232B38, 3);
-        int close = t.x + t.w - F;
-        if (g_spot == S_CLOSE + at - 1) box(close - F / 2, t.y + t.h / 2 - F / 2, F + 1, F + 1, F / 2, 0xB8434D);
-        if (front) V->fill(t.x + 10 * U, t.y, t.w - 20 * U, 2 * U, C_BLUE);
-        say(t.x + F * 3 / 4, baseIn(t.y, t.h), c.title[0] ? c.title : "Terminal", front ? C_WHITE : SOFT, close - F / 2);
-        cross(close, t.y + t.h / 2, F / 5, g_spot == S_CLOSE + at - 1 ? C_WHITE : SOFT);
+static uint8_t g_dockSeen = 0;          // what runs, as drawn
+static uint8_t dockNow() { uint8_t v = trashFull() ? 128 : 0; for (int i = 0; i < APPS; i++) if (running(i)) v = static_cast<uint8_t>(v | 1 << i); return v; }
+static Rect dockLabel(int i) { Rect c = dockItem(i); int w = width(DOCK[i].name) + F * 3 / 2; return {c.x + c.w / 2 - w / 2, dockRect().y - F * 9 / 4, w, F * 9 / 5}; }
+static void drawDock() {
+    Rect d = dockRect();
+    if (!seen({d.x - F * 5, d.y - F * 3, d.w + F * 10, d.h + F * 4})) return;
+    box(d, F * 4 / 5, 0xFFFFFF, 15, 34);
+    box(d.x + U, d.y + U, d.w - 2 * U, d.h - 2 * U, F * 4 / 5 - U, 0x10151E, 15, 205);
+    Rect t = dockItem(D_TRASH);
+    V->fill(t.x - F / 2, d.y + F * 2 / 3, U, d.h - F * 4 / 3, 0x3A4557);
+    for (int i = 0; i < APPS; i++) {
+        Rect c = dockItem(i);
+        bool hot = g_spot == S_DOCK + i;
+        if (hot) box(c.x - F / 5, c.y - F / 5, c.w + F * 2 / 5, c.h + F * 2 / 5, F / 2, 0xFFFFFF, 15, 30);
+        icon(i == D_TRASH && trashFull() ? I_TRASHFULL : DOCK[i].icon, c.x, c.y, c.w);
+        if (running(i)) box(c.x + c.w / 2 - F / 4, d.y + d.h - F / 3, F / 2, 3 * U, 3 * U / 2, C_BLUE);
+        if (hot) { Rect l = dockLabel(i); panel(l, 7 * U, PANEL); center(DOCK[i].name, l.x + l.w / 2, baseIn(l.y, l.h), C_WHITE); }
     }
-    if (at < CONSOLES) {
-        Rect p = tabRect(at);
-        box(p, 6 * U, g_spot == S_PLUS ? 0x2B5F95 : 0x262E3B);
+}
+
+// ---------------------------------------------------------------------------
+// What is in a window
+// ---------------------------------------------------------------------------
+static int homeOf(const Console* c) { return c->web ? WEB : TERM; }
+static bool tabIn(const Console& c, int win) { return c.open && homeOf(&c) == win; }
+static int tabCount(int win) { int n = 0; for (Console& c : g_consoles) if (tabIn(c, win)) n++; return n; }
+static bool tabRoom() { for (Console& c : g_consoles) if (!c.open && !c.ended) return true; return false; }
+static Rect winButton(const Win& w, int k) { int s = g_titleH - 13 * U; return {w.r.x + w.r.w - (3 - k) * (s + 5 * U) - 5 * U, w.r.y + 7 * U, s, s}; } // small, large, close
+static Rect tabRect(int win, int at) { // at == number of tabs: the + button
+    const Rect& r = g_wins[win].r;
+    int n = tabCount(win), pad = 8 * U, most = F * 13, space = winButton(g_wins[win], 0).x - r.x - pad - g_titleH - 8 * U, w = n && space / n < most ? space / n : most;
+    return at < n ? Rect{r.x + pad + at * w, r.y + 5 * U, w - 3 * U, g_titleH - 5 * U} : Rect{r.x + pad + n * w + 4 * U, r.y + 7 * U, g_titleH - 12 * U, g_titleH - 12 * U};
+}
+static Rect within(const Win& w) { return {w.r.x + U, w.r.y + g_titleH, w.r.w - 2 * U, w.r.h - g_titleH - U}; } // below the title
+static void drawButtons(int at) {
+    const Win& w = g_wins[at];
+    for (int k = 0; k < 3; k++) {
+        Rect b = winButton(w, k);
+        bool hot = partOf(at) == P_MIN + k;
+        if (hot) box(b, 6 * U, k == 2 ? 0xC4434E : 0x303A4A);
+        int cx = b.x + b.w / 2, cy = b.y + b.h / 2, s = F / 4 + U;
+        uint32_t ink = hot ? C_WHITE : SOFT;
+        if (k == 0) V->fill(cx - s, cy + s / 2, 2 * s, U, ink);
+        else if (k == 1) {
+            int o = w.max ? s / 2 : 0;
+            for (int q = 0; q <= (o ? 1 : 0); q++) { // one frame, or two
+                int x = cx - s + (q ? 0 : o), y = cy - s + (q ? o : 0), z = 2 * s - o;
+                if (q) V->fill(x, y, z, z, hot ? 0x303A4A : TITLE);
+                V->fill(x, y, z, U, ink); V->fill(x, y + z - U, z, U, ink); V->fill(x, y, U, z, ink); V->fill(x + z - U, y, U, z, ink);
+            }
+        } else cross(cx, cy, s, ink);
+    }
+}
+static void drawTabs(int win) {
+    int at = 0, part = partOf(win);
+    bool front = g_front_ == win;
+    for (Console& c : g_consoles) if (tabIn(c, win)) {
+        Rect t = tabRect(win, at);
+        bool mine = &c == g_shows[win], shut = part == P_TABSHUT + at;
+        if (mine || part == P_TAB + at || shut) box(t, 8 * U, mine ? C_DARK : 0x232B38, 3);
+        int close = t.x + t.w - F;
+        if (shut) box(close - F / 2, t.y + t.h / 2 - F / 2, F + 1, F + 1, F / 2, 0xB8434D);
+        if (mine) V->fill(t.x + 10 * U, t.y, t.w - 20 * U, 2 * U, front ? C_BLUE : 0x46536B);
+        say(t.x + F * 3 / 4, baseIn(t.y, t.h), win == WEB && (!c.view || startsWith(c.title, "browser")) ? "New tab" : c.title[0] ? c.title : "Terminal", mine ? front ? C_WHITE : TEXT : SOFT, close - F / 2);
+        cross(close, t.y + t.h / 2, F / 5, shut ? C_WHITE : SOFT);
+        at++;
+    }
+    if (tabRoom()) {
+        Rect p = tabRect(win, at);
+        box(p, 6 * U, part == P_PLUS ? PICK : 0x262E3B);
         V->fill(p.x + p.w / 2 - F / 3, p.y + p.h / 2 - U / 2, F / 3 * 2 + 1, U, TEXT);
         V->fill(p.x + p.w / 2, p.y + p.h / 2 - F / 3 - U / 2, U, F / 3 * 2 + 1, TEXT);
     }
-    Rect b = fullButton(); // four corners
-    if (g_spot == S_FULL) box(b, 6 * U, 0x303A4A);
-    int s = F / 3, cx = b.x + b.w / 2, cy = b.y + b.h / 2;
-    for (int k = 0; k < 4; k++) {
-        int x = k & 1 ? cx + s : cx - s, y = k & 2 ? cy + s : cy - s, dx = k & 1 ? -s / 2 : 0, dy = k & 2 ? -s / 2 : 0;
-        V->fill(x + dx, y, s / 2 + 1, U, SOFT);
-        V->fill(x, y + dy, U, s / 2 + 1, SOFT);
-    }
 }
-static int g_thumb = -1;                // what the scroll bar shows
+static int g_thumb = -1;                // what the scroll bar of the terminal shows
 static Rect scrollRect() { return {g_area.x + g_area.w + 3 * U, g_area.y, 4 * U, g_area.h}; }
 static int thumbNow() { return V->viewed() ? 1 + V->viewed() * 1000 / (V->kept() ? V->kept() : 1) : 0; }
 static void drawScroll() {
     Rect r = scrollRect();
     g_thumb = thumbNow();
-    V->fill(r.x, r.y, r.w, r.h, C_DARK);
     if (!V->viewed()) return;
     int all = V->kept() + V->lines(), size = r.h * V->lines() / all;
     if (size < 24 * U) size = 24 * U;
     box(r.x, r.y + (r.h - size) - (r.h - size) * V->viewed() / V->kept(), r.w, size, 2 * U, 0x4A566A);
 }
-// A tab with a picture of its own fills the window below the title.
-static Rect viewRect() { return g_full ? Rect{0, 0, W, H} : Rect{g_win.x + U, g_win.y + g_titleH, g_win.w - 2 * U, g_win.h - g_titleH - 10 * U}; }
-static TabView* shownView() { return g_shown && !g_locked ? g_shown->view : nullptr; }
+// The page of the browser fills its window below the title.
+static Rect webRect() { const Win& w = g_wins[WEB]; return {w.r.x + U, w.r.y + g_titleH, w.r.w - 2 * U, w.r.h - g_titleH - (w.max ? U : 8 * U)}; }
+static Rect viewRect() { return g_full && g_fullAt == WEB ? Rect{0, 0, W, H} : webRect(); }
+static bool tabSeen(int win) { return !g_locked && g_wins[win].open && !g_wins[win].min && g_shows[win] && !(g_full && g_fullAt != win); }
+static bool termSeen() { return tabSeen(TERM); }
+static TabView* shownView() { return tabSeen(WEB) ? g_page->view : nullptr; }
 static void drawView() {
     const TabView* v = shownView();
-    if (!v || !v->px) return;
     Rect r = viewRect();
+    if (!v || !v->px) { V->fill(r.x, r.y, r.w, r.h, 0xF4F6FB); return; } // the browser is starting
     V->blit(r.x, r.y, v->w < r.w ? v->w : r.w, v->h < r.h ? v->h : r.h, v->px, v->w);
 }
-static void drawWindow() {
-    box(g_win, 13 * U, LINE);
-    box(g_win.x + U, g_win.y + U, g_win.w - 2 * U, g_win.h - 2 * U, 12 * U, C_DARK);
-    drawTitle();
-    if (!shownView()) drawScroll();
+
+// Folder windows: places on the left, a line with buttons above, one about it below.
+static const struct { const char* name; const char* path; Icon icon; } PLACES[] = {{"Home", "", I_HOME}, {"Desktop", "/Desktop", I_DESK}, {"Documents", "/Documents", I_DOCS}, {"Downloads", "/Downloads", I_DOWN},
+    {"Music", "/Music", I_MUSIC}, {"Pictures", "/Pictures", I_PICS}, {"Computer", nullptr, I_DRIVE}, {"Trash", nullptr, I_TRASH}}; // path: in the home folder
+static const int PLACE_COUNT = 8;
+static const char* placePath(int i) {
+    static char t[96];
+    if (!PLACES[i].path) return PLACES[i].icon == I_TRASH ? TRASH_DIR : "/";
+    formatText(t, sizeof(t), "%s%s", HOME_DIR, PLACES[i].path);
+    return t;
+}
+static int toolH() { return F * 5 / 2; }
+static int footH() { return F * 9 / 5; }
+static int sideW(const Win& w) { return w.r.w >= F * 30 ? F * 9 : 0; }
+static Rect filesArea(const Win& w) { Rect c = within(w); int s = sideW(w); return {c.x + s + F / 2, c.y + toolH() + F / 2, c.w - s - F * 3 / 2, c.h - toolH() - footH() - F / 2}; }
+static Rect placeRect(const Win& w, int i) { Rect c = within(w); return {c.x + F / 3, c.y + toolH() + F / 2 + i * F * 2, sideW(w) - F * 2 / 3, F * 9 / 5}; }
+static Rect toolButton(const Win& w, int k) { Rect c = within(w); int s = F * 9 / 5; return {c.x + F / 2 + k * (s + F / 4), c.y + (toolH() - s) / 2, s, s}; }
+static Rect folderBar(const Win& w) { // the scroll bar; empty when all of it fits
+    Rect a = filesArea(w);
+    int all = folderHeight(*w.folder);
+    if (all <= a.h) return {0, 0, 0, 0};
+    int size = a.h * a.h / all;
+    if (size < 24 * U) size = 24 * U;
+    return {a.x + a.w + F / 3, a.y + (a.h - size) * w.folder->scroll / (all - a.h), 6 * U, size};
+}
+static void arrow(int cx, int cy, int dx, int dy, uint32_t rgb) {
+    int s = F / 3;
+    for (int i = -s; i <= s; i++) { int k = i < 0 ? -i : i; V->fill(cx + (dx ? dx * (s / 2 - k) : i), cy + (dy ? dy * (s / 2 - k) : i), 2 * U, 2 * U, rgb); }
+}
+static void drawFiles(int at) {
+    Win& w = g_wins[at];
+    Folder& f = *w.folder;
+    Rect c = within(w);
+    int part = partOf(at), side = sideW(w);
+    V->fill(c.x, c.y, c.w, toolH(), 0x181E28);
+    V->fill(c.x, c.y + toolH(), c.w, U, LINE);
+    for (int k = 0; k < 2; k++) {
+        Rect b = toolButton(w, k);
+        bool can = k ? strcmp(f.path, "/") != 0 : f.befores > 0;
+        if (part == P_BACK + k && can) box(b, 6 * U, 0x303A4A);
+        arrow(b.x + b.w / 2, b.y + b.h / 2, k ? 0 : -1, k ? -1 : 0, can ? TEXT : 0x465062);
+    }
+    Rect u = toolButton(w, 1);
+    int x = u.x + u.w + F / 2;
+    box(x, u.y, c.x + c.w - x - F / 2, u.h, 6 * U, 0x0F131A);
+    sayIn(x + F * 2 / 3, baseIn(u.y, u.h), folderIsTrash(f) ? "Trash" : f.path, TEXT, c.x + c.w - x - F * 2);
+    if (side) {
+        V->fill(c.x, c.y + toolH() + U, side, c.h - toolH() - U - 10 * U, 0x151A23);
+        for (int i = 0; i < PLACE_COUNT; i++) {
+            Rect p = placeRect(w, i);
+            if (p.y + p.h > c.y + c.h - F / 2) break;
+            bool here = strcmp(placePath(i), f.path) == 0;
+            if (here) box(p, 6 * U, PICK); else if (part == P_PLACE + i) box(p, 6 * U, 0x232B38);
+            icon(PLACES[i].icon == I_TRASH && trashFull() ? I_TRASHFULL : PLACES[i].icon, p.x + F / 3, p.y + (p.h - F * 5 / 4) / 2, F * 5 / 4);
+            say(p.x + F * 2, baseIn(p.y, p.h), PLACES[i].name, here ? C_WHITE : TEXT, p.x + p.w);
+        }
+        V->fill(c.x + side, c.y + toolH() + U, U, c.h - toolH() - 10 * U, LINE);
+    }
+    f.area = filesArea(w);
+    int most = folderHeight(f) - f.area.h;
+    if (f.scroll > most) f.scroll = most;
+    if (f.scroll < 0) f.scroll = 0;
+    folderDraw(f, g_front_ == at, part >= P_ITEM ? part - P_ITEM : -1);
+    Rect s = folderBar(w);
+    if (s.w) box(s, 3 * U, 0x4A566A);
+    char t[96];
+    int n = pickedCount(f);
+    if (n) {
+        uint64_t all = 0;
+        for (int i = 0; i < f.count; i++) if (f.item[i].picked) all += f.item[i].size;
+        char size[16];
+        humanSize(size, sizeof(size), all);
+        formatText(t, sizeof(t), all ? "%d of %d chosen, %s" : "%d of %d chosen", n, f.count, size);
+    } else formatText(t, sizeof(t), f.count == 1 ? "%d item" : "%d items", f.count);
+    say(c.x + side + F, baseIn(c.y + c.h - footH(), footH()), t, SOFT, c.x + c.w - F);
+}
+static void drawPicture(int at) {
+    Win& w = g_wins[at];
+    Rect c = within(w);
+    if (!w.whole) return;
+    int fw = c.w - 2 * F, fh = c.h - 2 * F, pw = w.whole->w, ph = w.whole->h;
+    if (pw > fw) { ph = static_cast<int>(static_cast<int64_t>(ph) * fw / pw); pw = fw; }
+    if (ph > fh) { pw = static_cast<int>(static_cast<int64_t>(pw) * fh / ph); ph = fh; }
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+    if (!w.fit || w.fit->w != pw || w.fit->h != ph) { freeImage(w.fit); w.fit = scaleImage(w.whole, pw, ph); }
+    if (!w.fit) return;
+    int x0 = c.x + (c.w - pw) / 2, y0 = c.y + (c.h - ph) / 2;
+    if (!w.fit->clear) { V->blit(x0, y0, pw, ph, w.fit->px, w.fit->w); return; }
+    for (int y = 0; y < ph; y++) for (int x = 0; x < pw; x++) { uint32_t p = w.fit->px[y * w.fit->w + x]; V->blend(x0 + x, y0 + y, p & 0xFFFFFF, static_cast<int>(p >> 24)); }
+}
+static void drawWindow(int at) {
+    Win& w = g_wins[at];
+    const Rect& r = w.r;
+    if (!seen({r.x - 24 * U, r.y - 24 * U, r.w + 48 * U, r.h + 56 * U})) return;
+    if (!w.max) shadow(r);
+    int round = w.max ? 0 : 12 * U;
+    if (!seen(r)) return;
+    box(r, round ? round + U : 0, g_front_ == at ? 0x3B4759 : LINE);
+    box(r.x + U, r.y + U, r.w - 2 * U, r.h - 2 * U, round, w.kind <= W_WEB ? C_DARK : BODY);
+    box(r.x + U, r.y + U, r.w - 2 * U, g_titleH - U, round, TITLE, 3);
+    drawButtons(at);
+    if (at < TABBED) {
+        drawTabs(at);
+        if (at == WEB) drawView(); else { V->text(V->clipped()); drawScroll(); }
+        return;
+    }
+    const char* title = w.kind == W_FILES ? folderTitle(*w.folder) : w.title;
+    int s = F * 5 / 4, x = r.x + F * 3 / 4;
+    icon(w.kind == W_PICTURE ? I_IMAGE : folderIsTrash(*w.folder) ? I_TRASH : I_FOLDER, x, r.y + (g_titleH - s) / 2, s);
+    sayIn(x + s + F / 2, baseIn(r.y, g_titleH), title, g_front_ == at ? C_WHITE : SOFT, winButton(w, 0).x - x - s - F * 3 / 2);
+    if (w.kind == W_FILES) drawFiles(at); else drawPicture(at);
 }
 
 // ---------------------------------------------------------------------------
-// Menu
+// Menus, questions, notices
 // ---------------------------------------------------------------------------
-enum Action { A_NEW, A_WEB, A_TASKS, A_FULL, A_LOCK, A_RESTART, A_OFF, ACTIONS };
-static const char* const MENU[ACTIONS][2] = {{"New terminal", "Ctrl+T"}, {"Browser", ""}, {"Task manager", "Ctrl+Shift+Esc"}, {"Full screen", "F11"}, {"Lock", "Ctrl+Alt+L"}, {"Restart", ""}, {"Switch off", ""}};
 static int itemH() { return F * 2; }
-static void menuIcon(int a, int cx, int cy, uint32_t rgb) {
-    int s = F * 2 / 5;
-    if (a == A_NEW) {
-        box(cx - s, cy - s * 4 / 5, 2 * s, s * 8 / 5, 2 * U, rgb);
-        box(cx - s + U, cy - s * 4 / 5 + 2 * U, 2 * s - 2 * U, s * 8 / 5 - 3 * U, U, 0x171C26);
-        V->fill(cx - s / 2, cy, s * 2 / 3, U, rgb);
-    } else if (a == A_WEB) { // a globe
-        ring(cx, cy, 2 * s, 3 * U, rgb, rgb);
-        V->fill(cx - s, cy, 2 * s, U, rgb);
-        V->fill(cx, cy - s, U, 2 * s, rgb);
-        ring(cx, cy, s, 2 * U, rgb, rgb);
-    } else if (a == A_TASKS) {
-        static const uint8_t BARS[4] = {4, 9, 6, 10};
-        for (int i = 0; i < 4; i++) { int h = 2 * s * BARS[i] / 10; V->fill(cx - s + i * (s / 2 + U / 2), cy + s - h, s / 2 - U, h, rgb); }
-    } else if (a == A_FULL) for (int k = 0; k < 4; k++) {
-        int x = k & 1 ? cx + s : cx - s, y = k & 2 ? cy + s : cy - s;
-        V->fill(k & 1 ? x - s / 2 : x, y, s / 2 + 1, U, rgb);
-        V->fill(x, k & 2 ? y - s / 2 : y, U, s / 2 + 1, rgb);
-    } else if (a == A_LOCK) {
-        ring(cx, cy - s / 3, s, 3 * U, rgb, rgb);
-        box(cx - s * 4 / 5, cy - U, s * 8 / 5, s + U, 2 * U, rgb);
-    } else if (a == A_RESTART) {
-        ring(cx, cy, s * 2 - U, 3 * U, rgb, rgb, 150, 1024);
-        for (int i = 0; i <= s / 2; i++) V->fill(cx + i, cy - s + U - (s / 2 - i), U, 2 * (s / 2 - i) + 1, rgb);
-    } else powerIcon(cx, cy, s * 2, rgb);
-}
+static int itemY(int i) { int y = g_menu.r.y + F / 2; for (int k = 0; k < i; k++) y += itemH() + (g_menu.item[k + 1].flags & M_LINE ? F / 2 : 0); return y; }
 static void drawMenu() {
-    const Rect& m = g_menuBox;
-    box(m, 10 * U, LINE);
-    box(m.x + U, m.y + U, m.w - 2 * U, m.h - 2 * U, 9 * U, 0x171C26);
-    for (int i = 0; i < ACTIONS; i++) {
-        int y = m.y + F / 2 + i * itemH();
-        if (i == g_pick) box(m.x + F / 2, y, m.w - F, itemH(), 6 * U, 0x2B5F95);
-        uint32_t ink = i == A_OFF && i != g_pick ? RED : C_WHITE;
-        menuIcon(i, m.x + F * 3 / 2, y + itemH() / 2, ink);
-        if (i == A_LOCK) V->fill(m.x + F, y, m.w - 2 * F, U, LINE);
-        say(m.x + F * 5 / 2, baseIn(y, itemH()), MENU[i][0], ink);
-        say(m.x + m.w - F - width(MENU[i][1]), baseIn(y, itemH()), MENU[i][1], i == g_pick ? C_WHITE : SOFT);
+    const Rect& m = g_menu.r;
+    if (!seen({m.x - 24 * U, m.y - 24 * U, m.w + 48 * U, m.h + 56 * U})) return;
+    shadow(m);
+    panel(m, 10 * U, PANEL);
+    for (int i = 0; i < g_menu.count; i++) {
+        const MenuItem& k = g_menu.item[i];
+        int y = itemY(i);
+        bool on = i == g_menu.pick, off = k.flags & M_OFF;
+        if (on) box(m.x + F / 3, y, m.w - F * 2 / 3, itemH(), 6 * U, k.flags & M_RED ? 0x8E3440 : PICK);
+        if (k.flags & M_LINE && i) V->fill(m.x + F * 2 / 3, y - F / 4 - U / 2, m.w - F * 4 / 3, U, LINE);
+        say(m.x + F, baseIn(y, itemH()), k.label, off ? 0x566071 : k.flags & M_RED && !on ? RED : C_WHITE);
+        say(m.x + m.w - F - width(k.hint), baseIn(y, itemH()), k.hint, on ? C_WHITE : off ? 0x465062 : SOFT);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Login screen
-// ---------------------------------------------------------------------------
-static Rect loginBand() { return {W / 2 - F * 14, H * 47 / 100, F * 28, H * 40 / 100}; }
-static void center(const char* t, int base, uint32_t rgb) { say((W - width(t)) / 2, base, t, rgb); }
-static void drawLogin() {
-    int64_t now = clockLocal(clockUnixTime());
-    int k = H >= 1500 ? 2 : 1;
-    if (now) {
-        char t[40];
-        DateTime d = splitTime(now);
-        formatText(t, sizeof(t), "%02d:%02d", d.hour, d.minute);
-        if (H >= 560) letters((W - textWidth(t, BIG, k)) / 2, H * 27 / 100, t, BIG, k, C_WHITE);
-        formatText(t, sizeof(t), "%s %d %s", WEEKDAYS[d.weekday], d.day, MONTHS[d.month - 1]);
-        center(t, H * 27 / 100 + F * 2, TEXT);
-    }
-    // A person in a circle
-    int r = F * 5 / 2, cy = H * 48 / 100 + r;
-    box(W / 2 - r, cy - r, 2 * r, 2 * r, r, 0x31415A);
-    box(W / 2 - r * 3 / 10, cy - r * 6 / 10, r * 6 / 10, r * 6 / 10, r * 3 / 10, TEXT);
-    box(W / 2 - r * 5 / 10, cy + r * 1 / 10, r, r * 8 / 10, r * 4 / 10, TEXT, 3);
-    int y = cy + r + F * 2;
-    center(DEFAULT_USER, y, C_WHITE);
-    y += F;
-    int w = F * 14, h = F * 2;
-    if (userHasPassword(DEFAULT_USER)) {
-        box((W - w) / 2, y, w, h, h / 2, g_message[0] ? RED : 0x4A5A74);
-        box((W - w) / 2 + U, y + U, w - 2 * U, h - 2 * U, h / 2 - U, 0x161C27);
-        if (!g_wordLen) center("Password", baseIn(y, h), SOFT);
-        int n = g_wordLen < 20 ? g_wordLen : 20, gap = F * 6 / 10, dot = F * 4 / 10;
-        for (int i = 0; i < n; i++) box(W / 2 - n * gap / 2 + i * gap, y + (h - dot) / 2, dot, dot, dot / 2, C_WHITE);
-    } else {
-        box((W - w) / 2, y, w, h, h / 2, 0x2B5F95);
-        center("Log in", baseIn(y, h), C_WHITE);
-    }
-    y += h + F * 2;
-    if (g_message[0]) center(g_message, y, RED); else center("Press Enter", y, SOFT);
+static Dialog g_ask;
+static bool g_asking = false;
+static Rect askRect() {
+    int w = F * 22, label = 0;
+    for (int i = 0; i < g_ask.lines; i++) if (g_ask.text[i][1][0]) label = F * 7;
+    for (int i = 0; i < g_ask.lines; i++) { int l = label + F * 7 + width(g_ask.text[i][label ? 1 : 0]); if (l > w) w = l; }
+    if (width(g_ask.title, LARGE) + F * 7 > w) w = width(g_ask.title, LARGE) + F * 7;
+    if (w > W * 8 / 10) w = W * 8 / 10;
+    int h = F * 8 + g_ask.lines * F * 8 / 5;
+    return {(W - w) / 2, (H - h) * 2 / 5, w, h};
 }
-
-// ---------------------------------------------------------------------------
-// Notices: a line in the corner, for a few seconds
-// ---------------------------------------------------------------------------
+static Rect askButton(int k) { Rect r = askRect(); int w = F * 6, h = F * 2; return {r.x + r.w - F - w * (g_ask.yes ? 2 - k : 1) - (g_ask.yes && !k ? F / 2 : 0), r.y + r.h - F - h, w, h}; } // 0 no or close, 1 yes
+static void drawDialog() {
+    box(0, 0, W, H, 0, 0, 15, 90);
+    Rect r = askRect();
+    shadow(r);
+    panel(r, 14 * U, 0x1A202B);
+    icon(g_ask.icon, r.x + F, r.y + F, F * 3);
+    int x = r.x + F * 5, y = r.y + F * 5 / 2, room = r.x + r.w - F - x;
+    if (width(g_ask.title, LARGE) <= room) say(x, y, g_ask.title, C_WHITE, 1 << 20, LARGE); else sayIn(x, y, g_ask.title, C_WHITE, room);
+    y += F * 2;
+    for (int i = 0; i < g_ask.lines; i++, y += F * 8 / 5) {
+        bool pair = g_ask.text[i][1][0];
+        if (pair) say(x, y, g_ask.text[i][0], SOFT);
+        sayIn(pair ? x + F * 7 : x, y, g_ask.text[i][pair ? 1 : 0], TEXT, room - (pair ? F * 7 : 0));
+    }
+    for (int k = 0; k <= (g_ask.yes ? 1 : 0); k++) {
+        Rect b = askButton(k);
+        bool hot = g_spot == S_NO + k;
+        box(b, 7 * U, k ? hot ? 0xD6515D : 0xB8434D : hot ? 0x3A4658 : 0x2A3342);
+        center(k ? g_ask.yes : g_ask.yes ? "Cancel" : "Close", b.x + b.w / 2, baseIn(b.y, b.h), C_WHITE);
+    }
+}
 static char g_note[64];
 static uint32_t g_noteMs = 0;           // since when, 0 = none
 static Rect g_noteBox;
 static void drawNote() {
     const Rect& n = g_noteBox;
-    box(n, 10 * U, LINE);
-    box(n.x + U, n.y + U, n.w - 2 * U, n.h - 2 * U, 9 * U, 0x1A202B);
+    if (!seen(n)) return;
+    panel(n, 10 * U, 0x1A202B);
     ring(n.x + F * 5 / 4, n.y + n.h / 2, F * 4 / 5, 4 * U, C_BLUE, C_VIOLET);
     say(n.x + F * 9 / 4, baseIn(n.y, n.h), g_note, C_WHITE);
 }
 
 // ---------------------------------------------------------------------------
+// Login screen
+// ---------------------------------------------------------------------------
+static char g_word[65], g_message[48];
+static int g_wordLen = 0;
+static bool g_show = false, g_caps = false; // the password in letters; Caps Lock was on when last drawn
+static uint32_t g_loginMs = 0, g_shakeMs = 0; // since when it slides in, and shakes; 0: it rests
+static bool g_setup = true;            // the first time: a name can be chosen
+static char g_name[25];
+static int g_nameLen = 0;
+static bool g_onWord = false;           // the password gets the letters, not the name
+static Rect loginCard() { int w = F * 20, h = F * (g_setup ? 23 : 16), y = H >= 560 ? H * 42 / 100 : (H - h) / 2 + F; if (y + h > H - F * 4) y = H - F * 4 - h; return {(W - w) / 2, y, w, h}; }
+static Rect loginField() { Rect c = loginCard(); int w = F * 15, h = F * 12 / 5; return {(W - w) / 2, c.y + F * 46 / 5, w, h}; }
+static Rect setupName() { Rect c = loginCard(); int w = F * 16; return {(W - w) / 2, c.y + F * 17 / 2, w, F * 12 / 5}; }
+static Rect setupWord() { Rect f = setupName(); f.y += F * 3; return f; }
+static Rect setupGo() { Rect f = setupName(); f.y += F * 13 / 2; return f; }
+static Rect setupSkip() { Rect f = setupName(); int w = width("Skip") + F * 3; return {(W - w) / 2, f.y + F * 47 / 5, w, F * 2}; }
+static Rect loginGo() { Rect f = loginField(); int s = f.h - 6 * U; return {f.x + f.w - s - 3 * U, f.y + 3 * U, s, s}; }
+static Rect loginEye() { Rect g = loginGo(); return {g.x - g.w, g.y, g.w, g.h}; }
+static Rect loginPower(int k) { int s = F * 5 / 2; return {W - (2 - k) * (s + F * 3) - F / 2, H - s - F * 2, s, s}; }
+static Rect loginBand() { Rect c = loginCard(); return {c.x - F * 3, c.y - F * 4, c.w + F * 6, c.h + F * 6}; }
+static void drawSetup(const Rect& c, int shake, int down, int late) {
+    int cx = c.x + c.w / 2;
+    center("Welcome", cx, c.y + F * 51 / 10, C_WHITE, LARGE, late);
+    center("What should I call you?", cx, c.y + F * 7, 0x9FB0C6, NORMAL, late);
+    for (int k = 0; k < 2; k++) {
+        Rect f = k ? setupWord() : setupName();
+        f.x += shake; f.y += down;
+        bool here = g_onWord == (k == 1);
+        box(f, 8 * U, here ? C_BLUE : 0xFFFFFF, 15, here ? late : 60 * late / 255);
+        box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 7 * U, 0x10151E, 15, 225 * late / 255);
+        int x = f.x + F, limit = f.x + f.w - F, n = k ? g_wordLen : g_nameLen;
+        if (!n) say(x, baseIn(f.y, f.h), k ? "Password, if you want one" : "Your name", SOFT, 1 << 20, NORMAL, late);
+        else if (k) { int gap = F * 6 / 10, dot = F * 4 / 10, most = (limit - x) / gap; for (int i = 0; i < n && i < most; i++, x += gap) box(x, f.y + (f.h - dot) / 2, dot, dot, dot / 2, C_WHITE); }
+        else { const char* p = g_name; while (*p && width(p) > limit - x) p++; x = say(x, baseIn(f.y, f.h), p, C_WHITE); }
+        if (here && late == 255) V->fill(x + U, f.y + f.h / 4, U, f.h / 2, C_BLUE);
+    }
+    Rect g = setupGo(), s = setupSkip();
+    g.x += shake; g.y += down; s.x += shake; s.y += down;
+    bool can = g_nameLen > 0;
+    box(g, g.h / 2, !can ? 0x2C3646 : g_spot == S_GO ? 0x4C8FDB : 0x3A7BC8, 15, late);
+    center("Start", cx, baseIn(g.y, g.h), can ? C_WHITE : SOFT, NORMAL, late);
+    if (g_spot == S_SKIP) box(s, s.h / 2, 0xFFFFFF, 15, 30);
+    center("Skip", cx, baseIn(s.y, s.h), g_spot == S_SKIP ? C_WHITE : 0x9FB0C6, NORMAL, late);
+    if (g_message[0]) center(g_message, cx, c.y + F * 22, g_shakeMs ? 0xFF8A92 : TEXT, NORMAL, late);
+    else center("Kept until you switch off", cx, c.y + F * 22, SOFT, NORMAL, late);
+}
+static void drawLogin() {
+    int64_t now = clockLocal(clockUnixTime());
+    int t = g_loginMs ? static_cast<int>(timerMillis() - g_loginMs) : 10000, a = ease(t, 500), late = ease(t - 160, 500);
+    DateTime d = {};
+    if (now) d = splitTime(now);
+    if (now && H >= 560) {
+        char s[40];
+        int up = (255 - a) * F / 255;
+        formatText(s, sizeof(s), "%02d:%02d", d.hour, d.minute);
+        center(s, W / 2 + U, H * 23 / 100 - up + 2 * U, 0, CLOCK, a * 90 / 255);
+        center(s, W / 2, H * 23 / 100 - up, C_WHITE, CLOCK, a);
+        formatText(s, sizeof(s), "%s, %d %s", WEEKDAYS[d.weekday], d.day, MONTHS[d.month - 1]);
+        center(s, W / 2, H * 23 / 100 - up + F * 5 / 2, C_WHITE, LARGE, a * 215 / 255);
+    }
+    if (!late) return;
+    int shake = 0;
+    if (g_shakeMs) { int q = static_cast<int>(timerMillis() - g_shakeMs); if (q < 420) shake = sine(q * 1024 / 105) * F / 1024 * (420 - q) / 420; }
+    int down = (255 - late) * F * 2 / 255;
+    Rect c = loginCard(), f = loginField();
+    c.x += shake; c.y += down; f.x += shake; f.y += down;
+    box(c.x - U, c.y - U, c.w + 2 * U, c.h + 2 * U, 19 * U, 0xFFFFFF, 15, 30 * late / 255);
+    box(c, 18 * U, 0x0A0E16, 15, 150 * late / 255);
+    // The picture stands half above the card.
+    int s = F * 5, cx = c.x + c.w / 2, top = c.y - s * 45 / 100;
+    if (late > 200) ring(cx, top + s / 2, s + 6 * U, 5 * U, C_BLUE, C_VIOLET);
+    icon(I_USER, cx - s / 2, top, s, late);
+    if (g_setup) drawSetup(c, shake, down, late);
+    char hello[48];
+    if (!g_setup) {
+    formatText(hello, sizeof(hello), "%s", !now ? "Welcome" : d.hour < 5 ? "Good night" : d.hour < 12 ? "Good morning" : d.hour < 18 ? "Good afternoon" : "Good evening");
+    center(hello, cx, c.y + F * 51 / 10, C_WHITE, LARGE, late);
+    char who[64];
+    formatText(who, sizeof(who), "%s on %s", userShown(), "mrhakos");
+    center(who, cx, c.y + F * 7, 0x9FB0C6, NORMAL, late);
+    bool locked = userHasPassword(DEFAULT_USER);
+    int base = baseIn(f.y, f.h);
+    if (locked) {
+        box(f, f.h / 2, g_message[0] && g_shakeMs ? RED : 0xFFFFFF, 15, g_message[0] && g_shakeMs ? late : 60 * late / 255);
+        box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, f.h / 2 - U, 0x10151E, 15, 225 * late / 255);
+        int x = f.x + F, limit = loginEye().x + shake - F / 3;
+        if (!g_wordLen) say(x, base, "Password", SOFT, 1 << 20, NORMAL, late);
+        else if (g_show) { // the end of it, when it is long
+            const char* p = g_word;
+            while (*p && width(p) > limit - x) p++;
+            x = say(x, base, p, C_WHITE);
+        } else {
+            int gap = F * 6 / 10, dot = F * 4 / 10, most = (limit - x) / gap, n = g_wordLen < most ? g_wordLen : most;
+            for (int i = 0; i < n; i++, x += gap) box(x, f.y + (f.h - dot) / 2, dot, dot, dot / 2, C_WHITE);
+        }
+        if (late == 255) V->fill(x + U, f.y + f.h / 4, U, f.h / 2, C_BLUE);
+        if (g_wordLen) {
+            Rect e = loginEye();
+            e.x += shake; e.y += down;
+            uint32_t ink = g_spot == S_EYE ? C_WHITE : SOFT;
+            int ex = e.x + e.w / 2, ey = e.y + e.h / 2, r = F * 2 / 5;
+            for (int i = -r; i <= r; i++) { int h = r / 2 - i * i / (2 * r) + 1; V->fill(ex + i, ey - h, 1, U + (U > 1), ink); V->fill(ex + i, ey + h, 1, U + (U > 1), ink); }
+            box(ex - r / 3, ey - r / 3, r * 2 / 3 + 1, r * 2 / 3 + 1, r / 3, ink);
+            if (g_show) for (int i = -r; i <= r; i++) V->fill(ex + i, ey - i, 2 * U, U, ink);
+        }
+        Rect g = loginGo();
+        g.x += shake; g.y += down;
+        box(g, g.h / 2, g_spot == S_GO ? 0x7DB8F6 : C_BLUE, 15, late);
+        int gx = g.x + g.w / 2, gy = g.y + g.h / 2, r = F / 3;
+        V->fill(gx - r, gy - U / 2, 2 * r, 2 * U, C_WHITE);
+        for (int i = 0; i <= r; i++) { V->fill(gx + r - i, gy - i, 2 * U, 2 * U, C_WHITE); V->fill(gx + r - i, gy + i, 2 * U, 2 * U, C_WHITE); }
+    } else {
+        box(f, f.h / 2, g_spot == S_GO ? 0x4C8FDB : 0x3A7BC8, 15, late);
+        center("Log in", cx, base, C_WHITE, NORMAL, late);
+    }
+    int y = f.y + f.h + F * 2;
+    if (g_message[0]) center(g_message, cx, y, g_shakeMs ? 0xFF8A92 : TEXT, NORMAL, late);
+    else if (locked && g_caps) center("Caps Lock is on", cx, y, 0xE3B65C, NORMAL, late);
+    else center(locked ? "Enter to log in" : "Press Enter or click", cx, y, SOFT, NORMAL, late);
+    }
+    // The corners: what works, and the switches.
+    int by = H - F * 2, x = F * 2;
+    linkIcon(x, by - F / 3, g_status.link, g_status.link == L_NONE ? SOFT : TEXT);
+    x = say(x + F, by, g_status.net, TEXT, 1 << 20, NORMAL, late) + F * 3 / 2;
+    if (g_status.volume > -2) speakerIcon(x + F / 3, by - F / 3, g_status.volume, TEXT);
+    static const char* const SWITCH[2] = {"Restart", "Switch off"};
+    for (int k = 0; k < 2; k++) {
+        Rect b = loginPower(k);
+        bool hot = g_spot == S_AGAIN + k;
+        box(b, b.h / 2, 0xFFFFFF, 15, (hot ? 60 : 24) * late / 255);
+        int bx = b.x + b.w / 2, ey = b.y + b.h / 2;
+        if (k) powerIcon(bx, ey, F * 9 / 10, hot ? 0xFF8A92 : C_WHITE);
+        else { ring(bx, ey, F * 9 / 10, 3 * U, C_WHITE, C_WHITE, 150, 1024); for (int i = 0; i <= F / 5; i++) V->fill(bx + i, ey - F * 45 / 100 - (F / 5 - i), U, 2 * (F / 5 - i) + 1, C_WHITE); }
+        center(SWITCH[k], bx, b.y + b.h + F * 5 / 4, hot ? C_WHITE : 0x9FB0C6, NORMAL, late);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Putting it together
 // ---------------------------------------------------------------------------
-static void paint(Rect r) {
+enum Drag { D_NONE, D_WORDS, D_MOVE, D_SIZE, D_ICONS, D_PULL, D_BAND, D_BARMOVE }; // D_ICONS: pressed on one, D_PULL: they move
+static int g_drag = D_NONE, g_dragX = 0, g_dragY = 0, g_dragWin = -1, g_dragSide = 0; // side: 1 left, 2 right, 4 top, 8 bottom
+static Rect g_dragRect;                 // of the window before
+static Folder* g_dragFrom = nullptr;
+static bool g_dragMore = false, g_dragOnly = false;
+static Rect g_frame, g_band, g_snap;    // the new size; chosen icons; where a window would go
+
+static Rect ghostRect(int x, int y) { return {x + F, y + F / 2, F * 5, F * 4}; }
+static int g_ghostX = -1, g_ghostY = 0;
+static void drawGhost() {
+    Rect g = ghostRect(g_ghostX, g_ghostY);
+    if (!seen(g) || !g_dragFrom) return;
+    int n = pickedCount(*g_dragFrom), s = F * 5 / 2;
+    for (int i = 0; i < g_dragFrom->count; i++) if (g_dragFrom->item[i].picked) { icon(g_dragFrom->item[i].icon, g.x, g.y, s, 200); break; }
+    if (n > 1) { char t[8]; formatText(t, sizeof(t), "%d", n); int w = width(t) + F * 4 / 5; box(g.x + s - F / 2, g.y + s - F, w, F * 7 / 5, F * 7 / 10, C_BLUE); center(t, g.x + s - F / 2 + w / 2, baseIn(g.y + s - F, F * 7 / 5), C_WHITE); }
+}
+static void drawAir();
+static Rect airPlace();
+static void scene(const Rect& r) {
+    if (g_full && !g_locked) {
+        V->fill(r.x, r.y, r.w, r.h, C_DARK);
+        if (g_fullAt == WEB) drawView(); else V->text(r);
+    } else {
+        V->blit(0, 0, W, H, g_wall, W);
+        if (g_locked) { drawLogin(); return; }
+        if (g_desk) folderDraw(*g_desk, g_front_ < 0, g_spot >= S_ICON ? g_spot - S_ICON : -1);
+        if (g_drag == D_BAND && g_dragFrom == g_desk && g_band.w) { box(g_band, 3 * U, C_BLUE, 15, 50); }
+        for (int i = 0; i < g_orders; i++) if (!g_wins[g_order[i]].min) drawWindow(g_order[i]);
+        if (g_drag == D_BAND && g_dragFrom != g_desk && g_band.w) { box(g_band, 3 * U, C_BLUE, 15, 50); }
+        drawDock();
+        drawBar();
+        if (g_snap.w) { box(g_snap, 10 * U, C_BLUE, 15, 60); }
+        if (g_frame.w) { const Rect& q = g_frame; int t = 3 * U; V->fill(q.x, q.y, q.w, t, C_BLUE); V->fill(q.x, q.y + q.h - t, q.w, t, C_BLUE); V->fill(q.x, q.y, t, q.h, C_BLUE); V->fill(q.x + q.w - t, q.y, t, q.h, C_BLUE); }
+        if (g_drag == D_PULL) drawGhost();
+    }
+    if (g_noteMs) drawNote();
+    if (g_asking) drawDialog();
+    if (g_menu.on) drawMenu();
+    if (airOpen()) drawAir();
+}
+static Rect onScreen(Rect r) {
     if (r.x < 0) { r.w += r.x; r.x = 0; }
     if (r.y < 0) { r.h += r.y; r.y = 0; }
     if (r.x + r.w > W) r.w = W - r.x;
     if (r.y + r.h > H) r.h = H - r.y;
-    if (r.w <= 0 || r.h <= 0) return;
-    V->lift();
+    if (r.w < 0) r.w = 0;
+    if (r.h < 0) r.h = 0;
+    return r;
+}
+static void compose(const Rect& r) { // in memory only
+    V->setCanvas(g_canvas);
     V->setClip(r);
-    if (g_full && !g_locked) V->fill(r.x, r.y, r.w, r.h, C_DARK); else wallpaper(r);
-    if (g_locked) drawLogin();
-    else {
-        if (!g_full) { drawBar(); drawWindow(); }
-        V->touch(r);
-        drawView();
-        if (g_noteMs) drawNote();
-        if (g_menu) drawMenu();
-    }
+    scene(r);
+    V->setCanvas(nullptr);
     V->setClip({0, 0, W, H});
+}
+static void toGlass(const Rect& r, const uint32_t* from) {
+    V->lift();
+    V->blit(r.x, r.y, r.w, r.h, from + static_cast<size_t>(r.y) * static_cast<size_t>(W) + r.x, W);
     V->drop();
 }
-static void newTab();
+void ui::paint(const Rect& where) {
+    Rect r = onScreen(where);
+    if (!g_active || !r.w || !r.h) return;
+    compose(r);
+    toGlass(r, g_canvas);
+}
 static void paintAll() { paint({0, 0, W, H}); }
+static void repaintText(const Rect& r) { paint(r); }
+
+// From one picture to the next, softly.
+template <class Change> static void crossfade(Change change, int span = 260) {
+    size_t n = static_cast<size_t>(W) * static_cast<size_t>(H);
+    uint32_t* old = static_cast<uint32_t*>(kmallocAny(n * 4));
+    if (old) { compose({0, 0, W, H}); memcpy(old, g_canvas, n * 4); }
+    change();
+    compose({0, 0, W, H});
+    uint32_t start = timerMillis();
+    V->lift();
+    for (int part = 0; old && part < 256;) {
+        int now = static_cast<int>(timerMillis() - start) * 256 / span;
+        if (now >= 256 || !timerInterruptsLive()) break;
+        if (now <= part) { asm volatile("pause"); continue; }
+        // What is left of the old one: the part that was mixed in already counts.
+        int step = (now - part) * 256 / (256 - part);
+        part = now;
+        const uint32_t a = static_cast<uint32_t>(step), b = 256 - a;
+        for (size_t i = 0; i < n; i++) {
+            uint32_t x = old[i], y = g_canvas[i];
+            if (x != y) old[i] = ((((x & 0xFF00FF) * b + (y & 0xFF00FF) * a) >> 8) & 0xFF00FF) | ((((x & 0xFF00) * b + (y & 0xFF00) * a) >> 8) & 0xFF00);
+        }
+        V->blit(0, 0, W, H, old, W);
+    }
+    kfree(old);
+    toGlass({0, 0, W, H}, g_canvas);
+}
+
+// Something lies above the text of the terminal: then it is not drawn directly.
+static bool g_viewHidden = false;       // the same for the page of the browser
+static bool isHidden(int win) {
+    bool hidden = false;
+    if (tabSeen(win)) {
+        Rect a = win == WEB ? viewRect() : g_full ? Rect{0, 0, W, H} : g_area;
+        if ((g_menu.on && meet(g_menu.r, a)) || (airOpen() && meet(airPlace(), a))) hidden = true;
+        if (g_asking || g_drag == D_PULL || g_frame.w || g_snap.w || (g_noteMs && meet(g_noteBox, a))) hidden = true;
+        if (!g_full) {
+            Rect d = dockRect();
+            if (meet({d.x - F * 5, d.y - F * 3, d.w + F * 10, d.h + F * 3}, a)) hidden = true;
+            if (a.x < 0 || a.x + a.w > W || a.y + a.h > H) hidden = true;
+            bool above = false;
+            for (int i = 0; i < g_orders; i++) {
+                const Win& w = g_wins[g_order[i]];
+                if (g_order[i] == win) above = true;
+                else if (above && !w.min && meet({w.r.x - 24 * U, w.r.y - 24 * U, w.r.w + 48 * U, w.r.h + 56 * U}, a)) hidden = true;
+            }
+        }
+    }
+    return hidden;
+}
+static void watchText() { V->covered = isHidden(TERM) ? repaintText : nullptr; g_viewHidden = isHidden(WEB); }
 
 static void noteEnds() {
     if (!g_noteMs) return;
     g_noteMs = 0;
-    V->setHole(1, {0, 0, 0, 0});
     paint(g_noteBox);
 }
 void deskSay(const char* text) {
     if (!g_active || g_locked) return;
     noteEnds();
     copyText(g_note, sizeof(g_note), text);
-    int w = width(g_note) + F * 7 / 2, right = g_full ? W - F : g_win.x + g_win.w - F;
-    g_noteBox = {right - w, g_full ? F : g_area.y + F / 2, w, F * 5 / 2};
-    V->setHole(1, g_noteBox);
+    int w = width(g_note) + F * 7 / 2;
+    g_noteBox = {W - F - w, g_full ? F : g_bar.h + F / 2, w, F * 5 / 2};
     g_noteMs = timerMillis() | 1;
     paint(g_noteBox);
 }
 
-static void layout() {
-    g_bar = {0, 0, W, F * 19 / 10};
-    int mx = W / 64, my = H / 48;
-    g_titleH = F * 21 / 10;
-    g_win = {mx, g_bar.h + my, W - 2 * mx, H - g_bar.h - 2 * my - my / 3};
-    int pad = 10 * U;
-    g_area = g_full ? Rect{0, 0, W, H} : Rect{g_win.x + pad, g_win.y + g_titleH + pad / 2, g_win.w - 2 * pad, g_win.h - g_titleH - pad};
-    V->setArea(g_area);
+// ---------------------------------------------------------------------------
+// Windows: which one is in front, where they are
+// ---------------------------------------------------------------------------
+static void keysTo(Console* c) { g_front = c; }
+static void keysNow() { // who gets what is typed
+    bool tab = g_front_ >= 0 && g_front_ < TABBED && tabSeen(g_front_) && !g_menu.on && !g_asking && !airOpen();
+    keysTo(tab ? g_shows[g_front_] : &g_deskKeys);
 }
-void termResized();                     // terminal.cpp
-static void sizeView(TabView* v);
+static void showText() { V->show(termSeen() ? &g_shown->grid : nullptr); }
+static void sizeView(TabView* v) { Rect r = viewRect(); v->wantW = r.w; v->wantH = r.h; v->scale = U; }
+static void fitTerminal() { // after its window has moved or changed
+    static int lastW = 0, lastH = 0;
+    int c = V->columns(), l = V->lines(), pad = 10 * U;
+    g_area = g_full && g_fullAt == TERM ? Rect{0, 0, W, H} : Rect{g_win.x + pad, g_win.y + g_titleH + pad / 2, g_win.w - 2 * pad, g_win.h - g_titleH - pad};
+    static Rect set = {0, 0, 0, 0};
+    if (memcmp(&set, &g_area, sizeof(set))) { set = g_area; V->setArea(g_area); } // it clears what is there
+    Rect r = viewRect();
+    if (c == V->columns() && l == V->lines() && r.w == lastW && r.h == lastH) return;
+    lastW = r.w; lastH = r.h;
+    for (Console& k : g_consoles) if (k.view) sizeView(k.view);
+    termResized();
+}
+static Rect shape(const Win& w) { return w.max ? workRect() : w.r; }
+static Rect withShadow(const Rect& r) { return {r.x - 24 * U, r.y - 24 * U, r.w + 48 * U, r.h + 56 * U}; }
+static void toFront(int at) {
+    int n = 0;
+    for (int i = 0; i < g_orders; i++) if (g_order[i] != at) g_order[n++] = g_order[i];
+    g_order[n++] = at;
+    g_orders = n;
+}
+static void nameEnds() { // a name is being typed somewhere: done
+    if (g_desk) folderNamed(*g_desk, true);
+    for (Win& w : g_wins) if (w.open && w.folder) folderNamed(*w.folder, true);
+}
+static void focus(int at) {
+    if (at >= 0) toFront(at);
+    if (g_front_ != at) nameEnds();
+    g_front_ = at;
+    if (g_full && at != g_fullAt) { g_full = false; fitTerminal(); }
+    showText();
+    keysNow();
+}
+static void focusNext() { // the one below the closed one
+    int next = -1;
+    for (int i = 0; i < g_orders; i++) if (!g_wins[g_order[i]].min) next = g_order[i];
+    focus(next);
+}
+static void raise(int at) {
+    if (g_wins[at].min) g_wins[at].min = false;
+    else if (g_front_ == at) return;
+    focus(at);
+    paintAll();
+}
+static void place(Win& w, int wide, int high) { // each new one a little further
+    static int turn = 0;
+    Rect a = workRect();
+    if (wide > a.w - F) wide = a.w - F;
+    if (high > a.h - F) high = a.h - F;
+    int s = turn++ % 5 * F * 3 / 2;
+    int x = (W - wide) / 2 + F * 3 + s, y = a.y + (a.h - high) / 3 + s;
+    if (x + wide > W - F / 2) x = W - F / 2 - wide;
+    if (y + high > a.y + a.h) y = a.y + a.h - high;
+    w.r = {x, y, wide, high};
+}
+static int newWindow(Kind kind) {
+    for (int i = TABBED; i < WINS; i++) if (!g_wins[i].open) {
+        Win& w = g_wins[i];
+        memset(&w, 0, sizeof(w));
+        w.kind = kind;
+        w.open = true;
+        return i;
+    }
+    deskSay("Too many windows: close one first");
+    return -1;
+}
+static void closeWindow(int at) {
+    Win& w = g_wins[at];
+    if (at < TABBED) { // all of its tabs; the window goes with the last one
+        for (Console& c : g_consoles) if (tabIn(c, at)) { c.closing = true; if (c.foreground) c.foreground->state = TASK_READY; }
+        return;
+    }
+    if (g_dragFrom && g_dragFrom == w.folder) { g_drag = D_NONE; g_dragFrom = nullptr; }
+    Rect r = withShadow(w.r);
+    w.open = false;
+    if (w.folder) { folderNamed(*w.folder, true); folderClose(w.folder); }
+    freeImage(w.whole);
+    freeImage(w.fit);
+    w.folder = nullptr;
+    int n = 0;
+    for (int i = 0; i < g_orders; i++) if (g_order[i] != at) g_order[n++] = g_order[i];
+    g_orders = n;
+    g_spot = S_NONE;
+    if (g_front_ == at) { focusNext(); paintAll(); } else { paint(r); paint(dockRect()); }
+}
+static void reshape(int at, const Rect& r) {
+    Win& w = g_wins[at];
+    w.r = r;
+    if (at < TABBED) fitTerminal();
+}
+static void minimise(int at) { g_wins[at].min = true; g_spot = S_NONE; if (g_front_ == at) focusNext(); paintAll(); }
+static void maximise(int at) {
+    Win& w = g_wins[at];
+    if (w.max) { w.max = false; reshape(at, w.was); }
+    else { w.was = w.r; w.max = true; reshape(at, shape(w)); }
+    g_spot = S_NONE;
+    paintAll();
+}
 static void toggleFull() {
+    if (g_front_ >= TABBED) { maximise(g_front_); return; }
+    if (g_front_ < 0 || !tabSeen(g_front_)) return;
     noteEnds();
     g_spot = S_NONE;
+    g_fullAt = g_front_;
     g_full = !g_full;
-    layout();
-    termResized();
-    for (Console& c : g_consoles) if (c.view) sizeView(c.view);
+    fitTerminal();
     paintAll();
 }
 
-static void keysTo(Console* c) { g_front = c; }
+// ---------------------------------------------------------------------------
+// The windows of the terminals and of the browsers, and their tabs
+// ---------------------------------------------------------------------------
 static void show(Console* c) {
-    g_shown = c;
-    V->show(c && !c->view ? &c->grid : nullptr);
-    keysTo(g_locked || g_menu || !c ? &g_deskKeys : c);
+    g_shows[homeOf(c)] = c;
+    showText();
+    keysNow();
 }
-static void openMenu(bool on) {
-    if (g_menu == on || g_locked) return;
-    g_menu = on;
-    g_pick = on ? 0 : -1;
-    int w = F * 19;
-    g_menuBox = {F / 2, g_full ? F / 2 : g_bar.h + F / 4, w, itemH() * ACTIONS + F};
-    V->setHole(0, on ? g_menuBox : Rect{0, 0, 0, 0});
-    keysTo(on || !g_shown ? &g_deskKeys : g_shown);
-    paint(g_menuBox);
-    if (!g_full) paint(g_bar);
+static void openTabbed(int win) {
+    Win& w = g_wins[win];
+    if (w.open) { w.min = false; focus(win); return; }
+    w.kind = win == WEB ? W_WEB : W_TERM;
+    w.open = true; w.min = false;
+    Rect a = workRect();
+    place(w, W * (win == WEB ? 86 : 78) / 100, a.h * (win == WEB ? 96 : 88) / 100);
+    w.was = w.r;
+    w.max = W < (win == WEB ? 1300 : 1000); // pages want room
+    w.r = shape(w);
+    fitTerminal();
+    focus(win);
 }
-static void newTab() {
+static bool newTab(int win = TERM) {
     for (Console& c : g_consoles) if (!c.open && !c.ended) {
-        if (!consoleOpen(&c)) return;
+        if (!consoleOpen(&c)) { deskSay("Not enough memory for another tab"); return false; }
+        c.web = win == WEB;
+        openTabbed(win);
         shellStart(&c);
         show(&c);
-        if (windowed()) paint(g_win);
-        return;
+        paintAll();
+        return true;
     }
+    deskSay("Close a tab first: all 8 are open");
+    return false;
 }
 static void typeInto(Console* c, const char* text) {
     size_t n = strlen(text) + 1;
@@ -554,16 +997,29 @@ static void typeInto(Console* c, const char* text) {
     c->pasteAt = 0;
     c->paste = t;
 }
+void ui::runInTerminal(const char* command) { if (newTab() && command && g_shown) typeInto(g_shown, command); }
 char* g_browserStart = nullptr;
+static struct { char* url; bool direct, on; } g_wanted; // a program asks for a browser tab
 void deskBrowser(const char* url, bool direct) {
-    if (tabCount() == CONSOLES) { deskSay("Close a tab first: all 8 are open"); return; }
+    if (console() != &g_deskKeys) {
+        // A new shell takes over the variables of the task that starts it, so
+        // only the desktop, which has none, may do that.
+        for (uint32_t t = timerMillis(); g_wanted.on && timerMillis() - t < 2000;) cpuRelax();
+        if (g_wanted.on) return;
+        g_wanted.url = url ? static_cast<char*>(kmallocAny(strlen(url) + 1)) : nullptr;
+        if (g_wanted.url) memcpy(g_wanted.url, url, strlen(url) + 1);
+        g_wanted.direct = direct;
+        g_wanted.on = true;
+        return;
+    }
+    if (!tabRoom()) { deskSay("Close a tab first: all 8 are open"); return; }
     kfree(g_browserStart);
     g_browserStart = url ? static_cast<char*>(kmallocAny(strlen(url) + 1)) : nullptr;
     if (g_browserStart) memcpy(g_browserStart, url, strlen(url) + 1);
-    newTab();
-    if (g_shown) typeInto(g_shown, direct ? "browser -d\n" : "browser\n");
+    if (newTab(WEB)) typeInto(g_page, direct ? "browser -d; exit\n" : "browser; exit\n"); // the tab goes with it
 }
-static void sizeView(TabView* v) { Rect r = viewRect(); v->wantW = r.w; v->wantH = r.h; v->scale = U; }
+bool deskWebTab() { return console()->web; }
+void ui::openWeb(const char* address) { deskBrowser(address); }
 TabView* deskView() {
     Console* c = console();
     if (!g_active || c == &g_deskKeys) return nullptr;
@@ -574,7 +1030,6 @@ TabView* deskView() {
         v->mouseX = v->mouseY = -1;
         sizeView(v);
         c->view = v;
-        if (c == g_shown && !g_locked) V->show(nullptr);
     }
     return c->view;
 }
@@ -586,84 +1041,621 @@ void deskViewEnd() {
     if (v->px) memset(v->px, 0, static_cast<size_t>(v->w) * static_cast<size_t>(v->h) * 4);
     kfree(v->px);
     kfree(v);
-    if (c == g_shown && !g_locked) { V->show(&c->grid); paint(viewRect()); }
+    if (c == g_page && tabSeen(WEB)) paint(viewRect());
+}
+static void goTo(Console* c) { int win = homeOf(c); bool other = c != g_shows[win]; if (other) show(c); if (g_wins[win].min || g_front_ != win) raise(win); else if (other) paint(g_full ? Rect{0, 0, W, H} : g_wins[win].r); }
+static int tabsNow() { return g_front_ == WEB ? WEB : TERM; } // where the keys for tabs work
+static void wantedTab() {
+    static uint32_t since = 0;
+    if (!g_wanted.on || g_locked) return;
+    if (!since) since = timerMillis() | 1;
+    if (g_browserStart && timerMillis() - since < 2000) return; // the one before has not read its address yet
+    since = 0;
+    deskBrowser(g_wanted.url, g_wanted.direct);
+    kfree(g_wanted.url);
+    g_wanted.url = nullptr;
+    g_wanted.on = false;
 }
 static void taskManager() { // where it already runs, or in a new terminal
-    for (Console& c : g_consoles) if (c.open && !c.prompting && strcmp(c.title, "top") == 0) { if (&c != g_shown) { show(&c); if (windowed()) paint(g_win); } return; }
-    if (tabCount() == CONSOLES) { deskSay("Close a terminal first: all 8 are open"); return; }
-    newTab();
-    if (g_shown) typeInto(g_shown, "top\n");
+    if (Console* c = tabOf("top")) { goTo(c); return; }
+    runInTerminal("top\n");
 }
 static void step(int by) {
-    int at = static_cast<int>(g_shown - g_consoles);
-    for (int i = 0; i < CONSOLES; i++) { at = (at + by + CONSOLES) % CONSOLES; if (g_consoles[at].open) break; }
-    show(&g_consoles[at]);
-    if (windowed()) paint(g_win);
+    int win = tabsNow();
+    if (!g_shows[win]) return;
+    int at = static_cast<int>(g_shows[win] - g_consoles);
+    for (int i = 0; i < CONSOLES; i++) { at = (at + by + CONSOLES) % CONSOLES; if (tabIn(g_consoles[at], win)) break; }
+    goTo(&g_consoles[at]);
 }
-static void tabNumber(int n) {
-    for (Console& c : g_consoles) if (c.open && n-- == 0) { if (&c != g_shown) { show(&c); if (windowed()) paint(g_win); } return; }
-}
-static void lock() {
-    openMenu(false);
-    noteEnds();
-    g_spot = S_NONE;
-    g_locked = true;
-    g_wordLen = 0; g_message[0] = '\0';
-    V->show(nullptr);
-    keysTo(&g_deskKeys);
+static void tabNumber(int win, int n) { for (Console& c : g_consoles) if (tabIn(c, win) && n-- == 0) { goTo(&c); return; } }
+static void shutTab(Console& c) { c.closing = true; if (c.foreground) c.foreground->state = TASK_READY; }
+static void closeTab(int win, int n) { for (Console& c : g_consoles) if (tabIn(c, win) && n-- == 0) { shutTab(c); return; } }
+
+// ---------------------------------------------------------------------------
+// Folder and picture windows, wallpaper
+// ---------------------------------------------------------------------------
+void ui::openFolder(const char* path) {
+    for (int i = 1; i < WINS; i++) if (g_wins[i].open && g_wins[i].folder && strcmp(g_wins[i].folder->path, path) == 0) { raise(i); return; }
+    int at = newWindow(W_FILES);
+    if (at < 0) return;
+    Win& w = g_wins[at];
+    w.folder = folderOpen(path, false);
+    if (!w.folder) { w.open = false; return; }
+    place(w, F * 46, F * 30);
+    w.folder->area = filesArea(w);
+    focus(at);
     paintAll();
+}
+static Picture32* readPicture(const char* path) {
+    Buffer b;
+    b.limit = bigLimit();
+    g_fs.read(path, b);
+    const char* problem = nullptr;
+    Picture32* p = b.len ? decodeImage(reinterpret_cast<const uint8_t*>(b.data), b.len, &problem) : nullptr;
+    b.release();
+    return p;
+}
+static bool mayRead(const char* path) {
+    Cred me = g_cred;
+    User u;
+    if (userFind(DEFAULT_USER, &u)) g_cred = {u.uid, u.gid, false};
+    Node* n = g_fs.find(path);
+    bool ok = n && FileSystem::may(n, FileSystem::R);
+    g_cred = me;
+    return ok;
+}
+void ui::openPicture(const char* path) {
+    Picture32* p = mayRead(path) ? readPicture(path) : nullptr;
+    if (!p) { deskSay("This picture cannot be shown"); return; }
+    int at = newWindow(W_PICTURE);
+    if (at < 0) { freeImage(p); return; }
+    Win& w = g_wins[at];
+    w.whole = p;
+    copyText(w.title, sizeof(w.title), FileSystem::baseName(path));
+    int wide = p->w + 2 * F + 2 * U, high = p->h + 2 * F + g_titleH + U;
+    if (wide < F * 20) wide = F * 20;
+    if (high < F * 12) high = F * 12;
+    place(w, wide, high);
+    focus(at);
+    paintAll();
+}
+void ui::nextWallpaper() {
+    crossfade([] { g_theme = (g_theme + 1) % THEME_COUNT; makeWallpaper(THEMES[g_theme]); }, 400);
+    char t[48];
+    formatText(t, sizeof(t), "Background: %s", THEMES[g_theme].name);
+    deskSay(t);
+}
+bool ui::wallpaperFrom(const char* path) { // fills the screen; what is too much is cut off
+    Picture32* p = mayRead(path) ? readPicture(path) : nullptr;
+    if (!p) return false;
+    int64_t w = W, h = static_cast<int64_t>(p->h) * W / p->w;
+    if (h < H) { h = H; w = static_cast<int64_t>(p->w) * H / p->h; }
+    Picture32* q = w < 20000 && h < 20000 ? scaleImage(p, static_cast<int>(w), static_cast<int>(h)) : nullptr;
+    freeImage(p);
+    if (!q) return false;
+    crossfade([&] {
+        int x0 = (q->w - W) / 2, y0 = (q->h - H) / 2;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            uint32_t c = x + x0 < q->w && y + y0 < q->h ? q->px[(y + y0) * q->w + x + x0] : 0;
+            g_wall[y * W + x] = q->clear ? mix(C_DARK, c & 0xFFFFFF, static_cast<int>(c >> 24)) : c & 0xFFFFFF;
+        }
+    }, 400);
+    freeImage(q);
+    return true;
+}
+void ui::lookAgain() {
+    if (g_locked || !g_desk) return;
+    if (folderLook(*g_desk)) paint(g_desk->area);
+    for (int i = 1; i < WINS; i++) if (g_wins[i].open && g_wins[i].folder && folderLook(*g_wins[i].folder)) paint(g_wins[i].r);
+    if (g_dockSeen != dockNow()) { g_dockSeen = dockNow(); paint(dockRect()); }
+}
+void ui::aboutThis() {
+    Dialog d;
+    memset(&d, 0, sizeof(d));
+    auto row = [&](const char* a, const char* b) { copyText(d.text[d.lines][0], 96, a); copyText(d.text[d.lines++][1], 96, b); };
+    copyText(d.title, sizeof(d.title), "MrHakOS " MRHAKOS_VERSION);
+    d.icon = I_DESK;
+    char t[96], size[16];
+    row("System", sizeof(void*) == 8 ? "64-bit, written from scratch" : "32-bit, written from scratch");
+    row("Processor", cpuName());
+    humanSize(size, sizeof(size), static_cast<uint64_t>(g_ramKiB) << 10);
+    row("Memory", size);
+    formatText(t, sizeof(t), "%d x %d", W, H);
+    row("Screen", t);
+    row("Network", g_status.net);
+    uint32_t m = timerMillis() / 60000;
+    formatText(t, sizeof(t), "%u h %u min", m / 60, m % 60);
+    row("Running for", t);
+    row("Files", "in memory only, gone after switching off");
+    openDialog(d);
+}
+void ui::openDialog(const Dialog& d) { g_ask = d; g_asking = true; g_spot = S_NONE; keysNow(); paintAll(); }
+static void closeDialog(bool yes) {
+    g_asking = false;
+    g_spot = S_NONE;
+    keysNow();
+    paintAll();
+    if (yes && g_ask.yes) fileAct(g_ask.act);
+}
+
+// ---------------------------------------------------------------------------
+// The menu
+// ---------------------------------------------------------------------------
+enum Action { A_FILES, A_TERM, A_WEB, A_TASKS, A_FULL, A_WALL, A_ABOUT, A_LOCK, A_RESTART, A_OFF };
+static Rect spotRect(int s);
+static void closeAir();
+static void closeMenu() {
+    closeAir();
+    if (!g_menu.on) return;
+    g_menu.on = false;
+    keysNow();
+    paint(withShadow(g_menu.r));
+    if (g_menu.main) paint(g_bar);
+}
+// ---------------------------------------------------------------------------
+// Wi-Fi: a panel under the network name in the bar. The card is driven by a
+// task of its own; the panel only shows what that has found.
+// ---------------------------------------------------------------------------
+struct AirRow { char name[33]; int bars; bool locked, joined; const char* refuse; };
+static struct {
+    bool on;
+    AirRow row[WIRELESS_MAX_APS];
+    int rows, pick, top;                // pick: the opened one, -1 none; top: the first that is seen
+    char word[64];
+    int len;
+    bool show;                          // the password in letters
+    char note[128];
+    bool bad;                           // the note is about a failure
+    uint32_t lookedMs;                  // when the list was made
+    int hot;
+    Rect r;
+    // For the task:
+    volatile int job;                   // 0: it rests
+    volatile bool done;
+    char name[33], secret[64];
+    const char* why;
+} g_air;
+enum { AIR_AGAIN = 1, AIR_SHOW, AIR_GO, AIR_ROW = 16 };
+static int airSeen() { int n = (H - g_bar.h - F * 13) * 2 / (F * 5); return n > 7 ? 7 : n < 2 ? 2 : n; } // rows at once
+static int airOpens() { return g_air.pick >= 0 && (g_air.row[g_air.pick].joined || !g_air.row[g_air.pick].refuse) ? F * 3 : 0; } // below the opened row
+static Rect airRect() {
+    int w = F * 23, h = F * 3 + (g_air.rows || !g_air.job ? F / 2 : F * 5 / 2);
+    if (g_status.link == L_CABLE || g_status.link == L_PHONE) h += F * 2;
+    int n = g_air.rows < airSeen() ? g_air.rows : airSeen();
+    h += n * F * 5 / 2;
+    h += airOpens();
+    if (g_air.note[0]) h += F * 7 / 5 * (width(g_air.note) > w - 2 * F ? 2 : 1);
+    if (h > H - g_bar.h - F) h = H - g_bar.h - F;
+    return {W - w - F / 3, g_bar.h + F / 4, w, h};
+}
+static int airList() { return g_air.r.y + F * 3 + (g_status.link == L_CABLE || g_status.link == L_PHONE ? F * 2 : 0); }
+static Rect airRow(int i) { // without what opens below it
+    int k = i - g_air.top;
+    return {g_air.r.x + F / 2, airList() + k * F * 5 / 2 + (g_air.pick >= g_air.top && g_air.pick < i ? airOpens() : 0), g_air.r.w - F, F * 12 / 5};
+}
+static Rect airGo() { Rect r = airRow(g_air.pick); int w = width("Disconnect") + F * 3 / 2; return {r.x + r.w - w - F / 2, r.y + F * 5 / 2, w, F * 11 / 5}; }
+static Rect airField() { Rect r = airRow(g_air.pick), g = airGo(); return {r.x + F / 2, g.y, g.x - r.x - F, g.h}; }
+static Rect airShow() { Rect f = airField(); int w = width("Show") + F; return {f.x + f.w - w, f.y, w, f.h}; }
+static Rect airAgain() { int w = width("Look again") + F * 3 / 2; return {g_air.r.x + g_air.r.w - w - F / 2, g_air.r.y + F / 2, w, F * 2}; }
+static bool airAsks() { return g_air.pick >= 0 && !g_air.row[g_air.pick].joined && g_air.row[g_air.pick].locked; }
+static void paintAir() { // it may have another size now
+    Rect old = g_air.r;
+    g_air.r = airRect();
+    paint(around(withShadow(old), withShadow(g_air.r)));
+}
+static void airSay(const char* text, bool bad) { copyText(g_air.note, sizeof(g_air.note), text); if (g_air.note[0] >= 'a' && g_air.note[0] <= 'z') g_air.note[0] = static_cast<char>(g_air.note[0] - 32); g_air.bad = bad; }
+static void airList(bool keep) { // from the card's last search: each name once, the best ones first
+    char had[33] = "";
+    if (keep && g_air.pick >= 0) copyText(had, sizeof(had), g_air.row[g_air.pick].name);
+    g_air.rows = 0;
+    g_air.pick = -1;
+    for (uint8_t i = 0; i < g_wireless.apCount(); i++) {
+        const AccessPoint* a = g_wireless.ap(i);
+        if (!a->ssid[0] || (g_wireless.find(a->ssid) != a && !a->connected)) continue;
+        bool twice = false, joined = a->connected && g_wireless.isConnected();
+        for (int k = 0; k < g_air.rows; k++) if (strcmp(g_air.row[k].name, a->ssid) == 0) { twice = true; if (joined) g_air.row[k].joined = true; }
+        if (twice) continue;
+        AirRow& r = g_air.row[g_air.rows++];
+        copyText(r.name, sizeof(r.name), a->ssid);
+        r.bars = a->rssi >= -55 ? 4 : a->rssi >= -67 ? 3 : a->rssi >= -78 ? 2 : 1;
+        r.locked = a->security != SEC_OPEN;
+        r.joined = joined;
+        r.refuse = a->refuse;
+    }
+    auto worth = [](const AirRow& r) { return (r.joined ? 100 : 0) + (r.refuse ? 0 : 10) + r.bars; };
+    for (int i = 1; i < g_air.rows; i++) for (int k = i; k > 0 && worth(g_air.row[k]) > worth(g_air.row[k - 1]); k--) { AirRow t = g_air.row[k]; g_air.row[k] = g_air.row[k - 1]; g_air.row[k - 1] = t; }
+    for (int i = 0; had[0] && i < g_air.rows; i++) if (strcmp(had, g_air.row[i].name) == 0) g_air.pick = i;
+    if (g_air.top > g_air.rows - airSeen()) g_air.top = g_air.rows > airSeen() ? g_air.rows - airSeen() : 0;
+}
+static bool airOpen() { return g_air.on; }
+static Rect airPlace() { return withShadow(g_air.r); }
+static void airForget() { memset(g_air.word, 0, sizeof(g_air.word)); g_air.len = 0; g_air.show = false; }
+static void airTask(void*) {
+    g_air.why = wifiDo(g_air.job, g_air.name, g_air.secret);
+    memset(g_air.secret, 0, sizeof(g_air.secret));
+    g_air.done = true;
+}
+static void airStart(int job) {
+    if (g_air.job) return;
+    g_air.name[0] = g_air.secret[0] = '\0';
+    if (g_air.pick >= 0) copyText(g_air.name, sizeof(g_air.name), g_air.row[g_air.pick].name);
+    if (job == WIFI_JOIN) copyText(g_air.secret, sizeof(g_air.secret), g_air.word);
+    char t[96];
+    if (job == WIFI_JOIN) formatText(t, sizeof(t), "Connecting to %s...", g_air.name);
+    else copyText(t, sizeof(t), job == WIFI_SCAN ? "" : "Disconnecting...");
+    airSay(t, false);
+    g_air.done = false;
+    g_air.job = job;
+    if (!taskStart(airTask, nullptr, "wifi", 384u << 10)) { g_air.job = 0; airSay("Not enough memory", true); }
+}
+static void airDone() { // from the main loop
+    if (!g_air.job || !g_air.done) return;
+    int job = g_air.job;
+    g_air.job = 0;
+    g_air.lookedMs = timerMillis() | 1;
+    if (g_air.why) airSay(g_air.why, true);
+    else if (job == WIFI_JOIN) { char t[96]; formatText(t, sizeof(t), "Connected to %s", g_air.name); airSay(t, false); airForget(); }
+    else airSay("", false);
+    airList(true);
+    if (!g_air.why && job != WIFI_SCAN) g_air.pick = -1;
+    if (job == WIFI_SCAN && !g_air.why && !g_air.rows) airSay("No networks in range", false);
+    if (g_air.on) paintAir();
+    else if (job == WIFI_JOIN && g_air.why && !g_locked) deskSay(g_air.why);
+}
+static void closeAir() {
+    if (!g_air.on) return;
+    g_air.on = false;
+    airForget();
+    keysNow();
+    paint(withShadow(g_air.r));
+    paint(g_bar);
+}
+static void openAir() {
+    g_air.on = true;
+    g_air.hot = 0;
+    g_air.pick = -1;
+    g_air.top = 0;
+    if (!g_air.job) {
+        airSay("", false);
+        if (const char* why = wifiProblem()) { g_air.rows = 0; airSay(why, false); }
+        else {
+            airList(false);
+            if (!g_air.rows || timerMillis() - g_air.lookedMs > 30000) airStart(WIFI_SCAN);
+        }
+    }
+    g_spot = S_NONE;
+    keysNow();
+    g_air.r = airRect();
+    paint(withShadow(g_air.r));
+    paint(g_bar);
+}
+static void airPick(int i) {
+    if (i == g_air.pick) i = -1;
+    g_air.pick = i;
+    airForget();
+    if (!g_air.job) airSay(i >= 0 && g_air.row[i].refuse && !g_air.row[i].joined ? g_air.row[i].refuse : "", true);
+    if (i >= 0) { if (i < g_air.top) g_air.top = i; if (i >= g_air.top + airSeen()) g_air.top = i - airSeen() + 1; }
+    paintAir();
+}
+static bool airCan() { // the button does something
+    if (g_air.job || g_air.pick < 0) return false;
+    const AirRow& r = g_air.row[g_air.pick];
+    return r.joined || (!r.refuse && (!r.locked || g_air.len >= 8));
+}
+static void airPress() {
+    if (g_air.pick < 0 || g_air.job) return;
+    const AirRow& r = g_air.row[g_air.pick];
+    if (airCan()) airStart(r.joined ? WIFI_LEAVE : WIFI_JOIN);
+    else if (!r.refuse) airSay("A Wi-Fi password has at least 8 letters", true);
+    paintAir();
+}
+static int airAt(int x, int y) {
+    if (!inside(g_air.r, x, y)) return 0;
+    if (inside(airAgain(), x, y)) return AIR_AGAIN;
+    if (g_air.pick >= g_air.top && airOpens()) {
+        if (airAsks() && inside(airShow(), x, y)) return AIR_SHOW;
+        if (inside(airGo(), x, y)) return AIR_GO;
+    }
+    for (int i = g_air.top; i < g_air.rows && i < g_air.top + airSeen(); i++) if (inside(airRow(i), x, y)) return AIR_ROW + i;
+    return 0;
+}
+static void airClick(int x, int y) {
+    int at = airAt(x, y);
+    if (at == AIR_AGAIN) { if (!g_air.job && !wifiProblem()) { airStart(WIFI_SCAN); paintAir(); } }
+    else if (at == AIR_SHOW) { g_air.show = !g_air.show; paintAir(); }
+    else if (at == AIR_GO) airPress();
+    else if (at >= AIR_ROW) airPick(at - AIR_ROW);
+}
+static void airKey(char k) {
+    uint8_t u = static_cast<uint8_t>(k);
+    if (k == 27) { closeAir(); return; }
+    if ((k == KEY_DOWN || k == '\t') && g_air.rows) { airPick((g_air.pick + 1) % g_air.rows); return; }
+    if (k == KEY_UP && g_air.rows) { airPick(g_air.pick > 0 ? g_air.pick - 1 : g_air.rows - 1); return; }
+    if (k == '\n') { airPress(); return; }
+    if (!airAsks()) return;
+    if (k == '\b') { if (g_air.len) g_air.word[--g_air.len] = '\0'; }
+    else if (u >= ' ' && u < 0x7F && g_air.len + 1 < static_cast<int>(sizeof(g_air.word))) { g_air.word[g_air.len++] = k; g_air.word[g_air.len] = '\0'; }
+    else return;
+    paint(airRow(g_air.pick).y ? Rect{g_air.r.x, airField().y - U, g_air.r.w, airField().h + 2 * U} : g_air.r);
+}
+static void airWheel(int by) {
+    int most = g_air.rows - airSeen(), t = g_air.top - by;
+    if (t > most) t = most;
+    if (t < 0) t = 0;
+    if (t == g_air.top) return;
+    g_air.top = t;
+    if (g_air.pick >= 0 && (g_air.pick < t || g_air.pick >= t + airSeen())) { g_air.pick = -1; airForget(); }
+    paintAir();
+}
+// Letters or dots, and the end of them when it is long. Returns where the next one goes.
+static int drawSecret(int x, const Rect& f, int limit, const char* word, int len, bool show) {
+    if (show) { while (*word && width(word) > limit - x) word++; return say(x, baseIn(f.y, f.h), word, C_WHITE); }
+    int gap = F * 6 / 10, dot = F * 4 / 10, most = (limit - x) / gap, n = len < most ? len : most;
+    for (int i = 0; i < n; i++, x += gap) box(x, f.y + (f.h - dot) / 2, dot, dot, dot / 2, C_WHITE);
+    return x;
+}
+static void padlock(int cx, int cy, uint32_t rgb) {
+    int s = F / 3;
+    ring(cx, cy - s / 2, s * 3 / 2, 3 * U, rgb, rgb, 768, 1024);
+    ring(cx, cy - s / 2, s * 3 / 2, 3 * U, rgb, rgb, 0, 256);
+    box(cx - s, cy - s / 3, 2 * s, s * 3 / 2, 2 * U, rgb);
+}
+static void drawAir() {
+    const Rect& p = g_air.r;
+    if (!seen(withShadow(p))) return;
+    shadow(p);
+    panel(p, 12 * U, PANEL);
+    int x = p.x + F, right = p.x + p.w - F;
+    say(x, baseIn(p.y + F / 2, F * 2), "Wi-Fi", C_WHITE);
+    Rect again = airAgain();
+    bool looking = g_air.job == WIFI_SCAN;
+    if (!wifiProblem()) {
+        if (g_air.hot == AIR_AGAIN && !g_air.job) box(again, 6 * U, 0x2A3342);
+        center(looking ? "Looking..." : "Look again", again.x + again.w / 2, baseIn(again.y, again.h), looking ? SOFT : C_BLUE);
+    }
+    V->fill(p.x + U, p.y + F * 14 / 5, p.w - 2 * U, U, LINE);
+    if (g_status.link == L_CABLE || g_status.link == L_PHONE) {
+        int y = p.y + F * 3;
+        linkIcon(x + F / 2, y + F, g_status.link, GREEN);
+        say(x + F * 2, baseIn(y, F * 2), g_status.link == L_CABLE ? "Connected by cable" : "Connected through a phone", TEXT);
+    }
+    for (int i = g_air.top; i < g_air.rows && i < g_air.top + airSeen(); i++) {
+        const AirRow& r = g_air.row[i];
+        Rect b = airRow(i);
+        bool open = i == g_air.pick;
+        if (open) box(b.x, b.y, b.w, b.h + airOpens(), 8 * U, 0x202836);
+        else if (g_air.hot == AIR_ROW + i) box(b, 8 * U, 0x232B38);
+        for (int k = 0; k < 4; k++) { int h = F * (k + 2) / 5; V->fill(b.x + F / 2 + k * F * 2 / 5, b.y + b.h / 2 + F / 2 - h, F / 4, h, k < r.bars ? r.refuse ? SOFT : C_BLUE : 0x39445A); }
+        int base = baseIn(b.y, b.h), end = b.x + b.w - F / 2;
+        if (r.locked) { padlock(end - F / 2, b.y + b.h / 2, SOFT); end -= F * 3 / 2; }
+        if (r.joined) { end -= width("Connected"); say(end, base, "Connected", GREEN); end -= F / 2; }
+        else if (g_air.job == WIFI_JOIN && !g_air.done && strcmp(g_air.name, r.name) == 0) { end -= width("Connecting"); say(end, base, "Connecting", SOFT); end -= F / 2; }
+        sayIn(b.x + F * 13 / 5, base, r.name, r.refuse ? SOFT : C_WHITE, end - b.x - F * 13 / 5);
+        if (!open) continue;
+        Rect go = airGo(), f = airField();
+        bool can = airCan();
+        if (airAsks() && !r.refuse) {
+            box(f, 6 * U, 0x3B4759);
+            box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 5 * U, 0x0F131A);
+            Rect s = airShow();
+            int tx = f.x + F * 2 / 3;
+            if (g_air.len) tx = drawSecret(tx, f, s.x - F / 3, g_air.word, g_air.len, g_air.show); else say(tx, baseIn(f.y, f.h), "Password", SOFT);
+            V->fill(tx + U, f.y + f.h / 4, U, f.h / 2, C_BLUE);
+            center(g_air.show ? "Hide" : "Show", s.x + s.w / 2, baseIn(s.y, s.h), g_air.hot == AIR_SHOW ? C_WHITE : SOFT);
+        }
+        if (r.joined || !r.refuse) {
+            box(go, 6 * U, !can ? 0x2A3342 : r.joined ? 0x39445A : g_air.hot == AIR_GO ? 0x4C8FDB : 0x3A7BC8);
+            center(r.joined ? "Disconnect" : "Connect", go.x + go.w / 2, baseIn(go.y, go.h), can ? C_WHITE : SOFT);
+        }
+    }
+    if (g_air.top + airSeen() < g_air.rows || g_air.top) { // there is more
+        int all = airSeen() * F * 5 / 2, size = all * airSeen() / g_air.rows;
+        box(p.x + p.w - 6 * U, airList() + all * g_air.top / g_air.rows, 3 * U, size, U, 0x4A566A);
+    }
+    if (looking && !g_air.rows) say(x, baseIn(p.y + p.h - F * 5 / 2, F * 2), "Looking for networks...", SOFT);
+    if (g_air.note[0]) { // on two lines when it is long
+        uint32_t ink = g_air.bad ? 0xFF8A92 : TEXT;
+        char t[128];
+        copyText(t, sizeof(t), g_air.note);
+        int base = p.y + p.h - F * 4 / 5;
+        char* cut = nullptr;
+        if (width(t) > right - x) for (char* q = t; *q; q++) if (*q == ' ') { *q = '\0'; bool fits = width(t) <= right - x; *q = ' '; if (fits) cut = q; else break; }
+        if (cut) { *cut = '\0'; say(x, base - F * 7 / 5, t, ink); sayIn(x, base, cut + 1, ink, right - x); }
+        else sayIn(x, base, t, ink, right - x);
+    }
+}
+
+void ui::popup(const MenuItem* items, int n, int x, int y) {
+    closeMenu();
+    g_menu.count = n > 12 ? 12 : n;
+    int w = 0, h = F;
+    for (int i = 0; i < g_menu.count; i++) {
+        g_menu.item[i] = items[i];
+        int l = width(items[i].label) + width(items[i].hint) + F * 4;
+        if (l > w) w = l;
+        h += itemH() + (i && items[i].flags & M_LINE ? F / 2 : 0);
+    }
+    if (w < F * 13) w = F * 13;
+    if (x + w > W - F / 4) x = x - w > 0 ? x - w : W - F / 4 - w;
+    if (y + h > H - F / 4) y = y - h > g_bar.h ? y - h : H - F / 4 - h;
+    g_menu.r = {x, y, w, h};
+    g_menu.pick = -1;
+    g_menu.main = false;
+    g_menu.on = true;
+    int lit = g_spot;
+    g_spot = S_NONE;
+    keysNow();
+    paint(spotRect(lit));
+    paint(withShadow(g_menu.r));
+}
+static void mainMenu() {
+    static const MenuItem M[] = {{"Files", "", A_FILES, 0}, {"Terminal", "Ctrl+T", A_TERM, 0}, {"Browser", "", A_WEB, 0}, {"Task manager", "Ctrl+Shift+Esc", A_TASKS, 0},
+        {"Full screen", "F11", A_FULL, M_LINE}, {"Change background", "", A_WALL, 0}, {"About MrHakOS", "", A_ABOUT, 0}, {"Lock", "Ctrl+Alt+L", A_LOCK, M_LINE}, {"Restart", "", A_RESTART, 0}, {"Switch off", "", A_OFF, M_RED}};
+    popup(M, 10, F / 3, g_full ? F / 3 : g_bar.h + F / 4);
+    g_menu.main = true;
+    g_menu.pick = 0;
+    paint(g_menu.r);
+    paint(g_bar);
+}
+static void powerMenu() {
+    static const MenuItem M[] = {{"Lock", "Ctrl+Alt+L", A_LOCK, 0}, {"Restart", "", A_RESTART, M_LINE}, {"Switch off", "", A_OFF, M_RED}};
+    popup(M, 3, W - F / 3, g_bar.h + F / 4);
+}
+
+// ---------------------------------------------------------------------------
+// Login, lock, off
+// ---------------------------------------------------------------------------
+static void lock() {
+    if (g_locked) return;
+    closeMenu();
+    nameEnds();
+    g_asking = false;
+    g_drag = D_NONE;
+    g_frame = g_snap = g_band = {0, 0, 0, 0};
+    noteEnds();
+    crossfade([] {
+        g_spot = S_NONE;
+        g_locked = true;
+        g_show = false;
+        g_wordLen = 0; g_word[0] = g_message[0] = '\0';
+        g_loginMs = g_shakeMs = 0;
+        V->show(nullptr);
+        keysTo(&g_deskKeys);
+    });
 }
 static void enter() {
-    g_locked = false;
+    crossfade([] {
+        g_locked = g_setup = false;
+        memset(g_name, 0, sizeof(g_name));
+        g_nameLen = 0;
+        memset(g_word, 0, sizeof(g_word));
+        g_wordLen = 0; g_message[0] = '\0';
+        g_loginMs = g_shakeMs = 0;
+        g_spot = S_NONE;
+        if (g_desk) folderLook(*g_desk);
+        for (Win& w : g_wins) if (w.open && w.folder) folderLook(*w.folder);
+        g_dockSeen = dockNow();
+        showText();
+        keysNow();
+    });
+    if (Serial::consoleActive() && !g_wins[0].open) newTab(); // whoever is on the wire sees no icons
+}
+static void tryPassword() {
+    copyText(g_message, sizeof(g_message), "Checking...");
+    g_shakeMs = 0;
+    paint(loginBand());
+    bool ok = userPasswordOk(DEFAULT_USER, g_word);
     memset(g_word, 0, sizeof(g_word));
-    g_wordLen = 0; g_message[0] = '\0';
-    if (g_shown) show(g_shown); else newTab();
-    paintAll();
+    g_wordLen = 0;
+    if (ok) { enter(); return; }
+    copyText(g_message, sizeof(g_message), "Wrong password, try again");
+    g_shakeMs = timerMillis() | 1;
+}
+static void setupDone() {
+    if (!g_nameLen) {
+        if (!g_wordLen) { enter(); return; }
+        copyText(g_message, sizeof(g_message), "A password needs a name");
+        g_shakeMs = timerMillis() | 1;
+        g_onWord = false;
+        paint(loginBand());
+        return;
+    }
+    if (const char* why = userSetup(g_name, g_word)) { copyText(g_message, sizeof(g_message), why); g_shakeMs = timerMillis() | 1; g_onWord = false; paint(loginBand()); return; }
+    homeMoved();
+    if (g_desk) { copyText(g_desk->path, sizeof(g_desk->path), placePath(1)); folderLook(*g_desk); }
+    char t[64];
+    formatText(t, sizeof(t), "Welcome, %s", userShown());
+    enter();
+    deskSay(t);
+}
+static void setupKey(char k) {
+    uint8_t u = static_cast<uint8_t>(k);
+    char* text = g_onWord ? g_word : g_name;
+    int& len = g_onWord ? g_wordLen : g_nameLen;
+    int most = static_cast<int>(g_onWord ? sizeof(g_word) : sizeof(g_name)) - 1;
+    if (k == '\n') { setupDone(); return; }
+    if (k == 27) { memset(g_word, 0, sizeof(g_word)); enter(); return; }
+    if (k == '\t' || k == KEY_UP || k == KEY_DOWN) g_onWord = !g_onWord;
+    else if (k == '\b') { if (len) text[--len] = '\0'; }
+    else if (u >= ' ' && u < 0x7F && (g_onWord || (k != ':' && k != ',')) && len < most) { text[len++] = k; text[len] = '\0'; }
+    else return;
+    g_message[0] = '\0';
+    paint(loginBand());
 }
 static void loginKey(char k) {
     uint8_t u = static_cast<uint8_t>(k);
+    if (g_loginMs) { g_loginMs = 0; paintAll(); } // whoever types does not want to wait
+    if (g_setup) { setupKey(k); return; }
     if (!userHasPassword(DEFAULT_USER)) {
         if (u >= KEY_CTRL) return;
         enter();
-        if (u > ' ' && u < 0x7F && g_shown) consolePush(g_shown, k); // started typing a command
+        if (u > ' ' && u < 0x7F) { // started typing a command
+            if (!g_shown) newTab(); else if (g_front_ != 0) raise(0);
+            if (g_shown) consolePush(g_shown, k);
+        }
         return;
     }
-    if (k == '\n') {
-        copyText(g_message, sizeof(g_message), "Checking...");
-        paint(loginBand());
-        bool ok = userPasswordOk(DEFAULT_USER, g_word);
-        memset(g_word, 0, sizeof(g_word));
-        g_wordLen = 0;
-        if (ok) { enter(); return; }
-        copyText(g_message, sizeof(g_message), "Wrong password");
-    } else if (k == '\b') { if (g_wordLen) g_word[--g_wordLen] = '\0'; g_message[0] = '\0'; }
-    else if (u >= ' ' && u < 0x7F && g_wordLen + 1 < static_cast<int>(sizeof(g_word))) { g_word[g_wordLen++] = k; g_message[0] = '\0'; }
+    if (k == '\n') { if (g_wordLen) tryPassword(); }
+    else if (k == '\b') { if (g_wordLen) g_word[--g_wordLen] = '\0'; g_message[0] = '\0'; }
+    else if (k == 27) { memset(g_word, 0, sizeof(g_word)); g_wordLen = 0; g_message[0] = '\0'; }
+    else if (u >= ' ' && u < 0x7F && g_wordLen + 1 < static_cast<int>(sizeof(g_word))) { g_word[g_wordLen++] = k; g_word[g_wordLen] = '\0'; g_message[0] = '\0'; }
     else return;
-    paint(loginBand());
+    if (g_locked) paint(loginBand());
 }
-
 void deskGoodbye(const char* text) {
     if (!g_active) return;
     V->pointerOn = false;
     V->lift();
+    V->covered = nullptr;
+    size_t n = static_cast<size_t>(W) * static_cast<size_t>(H);
+    memset(g_word, 0, sizeof(g_word));
+    compose({0, 0, W, H});
+    uint32_t* old = static_cast<uint32_t*>(kmallocAny(n * 4));
+    for (uint32_t start = timerMillis(); old && timerInterruptsLive();) { // the light goes out
+        int t = static_cast<int>(timerMillis() - start) * 256 / 350;
+        if (t >= 256) break;
+        for (size_t i = 0; i < n; i++) old[i] = mix(g_canvas[i], C_DARK, t);
+        V->blit(0, 0, W, H, old, W);
+    }
+    kfree(old);
     V->show(nullptr);
     g_active = false;                   // nothing else draws from now on
     V->setClip({0, 0, W, H});
     V->fill(0, 0, W, H, C_DARK);
     logo(W / 2, H * 42 / 100, F * 3);
-    center(text, H * 42 / 100 + F * 4, TEXT);
+    center(text, W / 2, H * 42 / 100 + F * 4, TEXT);
 }
 static void act(int a) {
-    openMenu(false);
-    if (a == A_NEW) newTab();
+    closeMenu();
+    if (a >= FILE_ACTS) fileAct(a);
+    else if (a == A_FILES) openFolder(HOME_DIR);
+    else if (a == A_TERM) newTab();
     else if (a == A_WEB) deskBrowser(nullptr);
     else if (a == A_TASKS) taskManager();
     else if (a == A_FULL) toggleFull();
+    else if (a == A_WALL) nextWallpaper();
+    else if (a == A_ABOUT) aboutThis();
     else if (a == A_LOCK) lock();
-    else if (a == A_RESTART) { deskGoodbye("Restarting"); rebootMachine(); }
+    else if (a == A_RESTART) restartNow();
     else if (a == A_OFF) systemOff();
 }
-static void pick(int i) { if (i != g_pick) { g_pick = i; paint(g_menuBox); } }
+static void choose(int i) { if (i != g_menu.pick) { g_menu.pick = i; paint(g_menu.r); } }
+static int menuAt(int x, int y) { if (inside(g_menu.r, x, y)) for (int i = 0; i < g_menu.count; i++) if (y >= itemY(i) && y < itemY(i) + itemH()) return g_menu.item[i].flags & M_OFF ? -1 : i; return -1; }
+static void menuStep(int by) { for (int i = 0, k = g_menu.pick < 0 && by < 0 ? 0 : g_menu.pick; i < g_menu.count; i++) { k = (k + by + g_menu.count) % g_menu.count; if (!(g_menu.item[k].flags & M_OFF)) { choose(k); return; } } }
+static void dockPress(int app) {
+    int top = -1;
+    if (app == D_FILES) {
+        for (int i = 0; i < g_orders; i++) if (g_wins[g_order[i]].kind == W_FILES) top = g_order[i];
+        if (top < 0) openFolder(HOME_DIR); else if (top == g_front_) minimise(top); else raise(top);
+    } else if (app == D_TERM || app == D_WEB) {
+        int win = app == D_WEB ? WEB : TERM;
+        if (g_wins[win].open) { if (g_front_ == win) minimise(win); else raise(win); }
+        else if (win == WEB) deskBrowser(nullptr);
+        else newTab();
+    }
+    else if (app == D_TASKS) taskManager();
+    else openFolder(TRASH_DIR);
+}
 
 // ---------------------------------------------------------------------------
 // Mouse in the text: select, copy, paste
@@ -685,90 +1677,320 @@ static void copyMarked() {
     }
     b.release();
 }
-static void pasteInto(Console* c) {
-    if (g_clip && !c->paste) typeInto(c, g_clip);
-}
-static int spotAt(int x, int y) {
-    if (g_locked || g_full || g_menu) return S_NONE;
-    if (inside(g_bar, x, y)) return x < F * 7 ? S_MENU : x > W - F * 5 / 2 ? S_POWER : g_meters.w && inside(g_meters, x, y) ? S_METERS : g_loud.w && inside(g_loud, x, y) ? S_VOLUME : S_NONE;
-    if (inside(fullButton(), x, y)) return S_FULL;
-    int n = tabCount();
-    if (n < CONSOLES && inside(tabRect(n), x, y)) return S_PLUS;
-    for (int i = 0; i < n; i++) { Rect t = tabRect(i); if (inside(t, x, y)) return (x > t.x + t.w - F * 3 / 2 ? S_CLOSE : S_TAB) + i; }
-    return S_NONE;
-}
-static void hover() {
-    int now = V->pointerOn ? spotAt(g_mouseX, g_mouseY) : S_NONE;
-    if (now == g_spot) return;
-    auto inBar = [](int s) { return s == S_MENU || s == S_POWER || s == S_METERS || s == S_VOLUME; };
-    int old = g_spot;
-    g_spot = now;
-    if (!windowed()) return;
-    if (inBar(old) || inBar(now)) paint(g_bar);
-    if ((old && !inBar(old)) || (now && !inBar(now))) { V->lift(); drawTitle(); V->drop(); if (g_menu) paint(g_menuBox); }
-}
+static void pasteInto(Console* c) { if (g_clip && !c->paste) typeInto(c, g_clip); }
 static bool viewEvent(int kind, int value, int x, int y) {
     TabView* v = shownView();
-    if (!v || g_menu) return false;
+    if (!v || g_menu.on || g_asking || g_air.on) return false;
     Rect r = viewRect();
     uint8_t next = static_cast<uint8_t>((v->in + 1) & 31);
     if ((inside(r, x, y) || kind == 1) && next != v->out) { v->events[v->in] = {static_cast<uint8_t>(kind), static_cast<uint8_t>(value), static_cast<int16_t>(x - r.x), static_cast<int16_t>(y - r.y)}; v->in = next; }
     return true;
 }
-static void press(int button, int x, int y) {
+
+// ---------------------------------------------------------------------------
+// What is under the pointer
+// ---------------------------------------------------------------------------
+static int windowAt(int x, int y) { // with a small rim to take hold of
+    for (int i = g_orders; i-- > 0;) {
+        const Win& w = g_wins[g_order[i]];
+        int rim = w.max ? 0 : 5 * U;
+        if (!w.min && inside({w.r.x - rim, w.r.y - rim, w.r.w + 2 * rim, w.r.h + 2 * rim}, x, y)) return g_order[i];
+    }
+    return -1;
+}
+static int sidesAt(const Win& w, int x, int y) {
+    if (w.max) return 0;
+    const Rect& r = w.r;
+    int in = 5 * U, s = (x < r.x + in ? 1 : 0) | (x >= r.x + r.w - in ? 2 : 0) | (y < r.y + 4 * U ? 4 : 0) | (y >= r.y + r.h - in ? 8 : 0), far = 16 * U;
+    if (s & 12) s |= (x < r.x + far ? 1 : 0) | (x >= r.x + r.w - far ? 2 : 0); // the corners are easier to hit
+    if (s & 3) s |= (y < r.y + far ? 4 : 0) | (y >= r.y + r.h - far ? 8 : 0);
+    return s;
+}
+static int partAt(int at, int x, int y) {
+    const Win& w = g_wins[at];
+    if (sidesAt(w, x, y)) return 0;
+    for (int k = 0; k < 3; k++) if (inside(winButton(w, k), x, y)) return P_MIN + k;
+    if (at < TABBED) {
+        int n = tabCount(at);
+        if (tabRoom() && inside(tabRect(at, n), x, y)) return P_PLUS;
+        for (int i = 0; i < n; i++) { Rect t = tabRect(at, i); if (inside(t, x, y)) return (x > t.x + t.w - F * 3 / 2 ? P_TABSHUT : P_TAB) + i; }
+    } else if (w.kind == W_FILES) {
+        for (int k = 0; k < 2; k++) if (inside(toolButton(w, k), x, y)) return P_BACK + k;
+        if (sideW(w)) for (int i = 0; i < PLACE_COUNT; i++) if (inside(placeRect(w, i), x, y)) return P_PLACE + i;
+        int i = folderAt(*w.folder, x, y);
+        if (i >= 0 && i < S_WIN - P_ITEM) return P_ITEM + i;
+    }
+    return 0;
+}
+static int spotAt(int x, int y) {
+    if (g_locked) {
+        if (inside(loginPower(0), x, y)) return S_AGAIN;
+        if (inside(loginPower(1), x, y)) return S_OFF;
+        if (g_setup) return inside(setupName(), x, y) ? S_NAME : inside(setupWord(), x, y) ? S_WORD : inside(setupGo(), x, y) ? S_GO : inside(setupSkip(), x, y) ? S_SKIP : S_NONE;
+        if (!userHasPassword(DEFAULT_USER)) return inside(loginField(), x, y) ? S_GO : S_NONE;
+        return inside(loginGo(), x, y) ? S_GO : g_wordLen && inside(loginEye(), x, y) ? S_EYE : S_NONE;
+    }
+    if (g_menu.on || (g_air.on && inside(g_air.r, x, y))) return S_NONE;
+    if (g_asking) return inside(askButton(0), x, y) ? S_NO : g_ask.yes && inside(askButton(1), x, y) ? S_YES : S_NONE;
+    if (g_full) return S_NONE;
+    if (inside(g_bar, x, y)) return x < F * 7 ? S_MENU : x > W - F * 5 / 2 ? S_POWER : g_meters.w && inside(g_meters, x, y) ? S_METERS : g_loud.w && inside(g_loud, x, y) ? S_VOLUME : inside(g_netAt, x, y) ? S_NET : S_NONE;
+    if (inside(dockRect(), x, y)) { for (int i = 0; i < APPS; i++) if (inside(dockItem(i), x, y)) return S_DOCK + i; return S_NONE; }
+    int at = windowAt(x, y);
+    if (at >= 0) { int p = partAt(at, x, y); return p ? S_WIN * (at + 1) + p : S_NONE; }
+    int i = g_desk ? folderAt(*g_desk, x, y) : -1;
+    return i >= 0 ? S_ICON + i : S_NONE;
+}
+static Rect spotRect(int s) {
+    if (s == S_NONE) return {0, 0, 0, 0};
+    if (s < S_GO) return g_bar;
+    if (s < S_NO) return s == S_AGAIN || s == S_OFF ? Rect{loginPower(0).x - F * 2, loginPower(0).y - F, W, F * 6} : g_setup ? loginBand() : loginField();
+    if (s < S_DOCK) return askRect();
+    if (s < S_WIN) { Rect d = dockRect(); return {d.x - F * 5, d.y - F * 3, d.w + F * 10, H - d.y + F * 3}; }
+    if (s >= S_ICON) return g_desk && s - S_ICON < g_desk->count ? folderCell(*g_desk, s - S_ICON) : Rect{0, 0, 0, 0};
+    const Win& w = g_wins[s / S_WIN - 1];
+    int p = s % S_WIN;
+    if (!w.open) return {0, 0, 0, 0};
+    if (p >= P_ITEM) return w.folder && p - P_ITEM < w.folder->count ? folderCell(*w.folder, p - P_ITEM) : Rect{0, 0, 0, 0};
+    if (p >= P_PLACE) return placeRect(w, p - P_PLACE);
+    if (p == P_BACK || p == P_UP) return toolButton(w, p - P_BACK);
+    return {w.r.x, w.r.y, w.r.w, g_titleH};
+}
+static void hover() {
+    bool still = g_drag != D_NONE && g_drag != D_PULL;
+    int now = still ? g_spot : V->pointerOn ? spotAt(g_mouseX, g_mouseY) : S_NONE;
+    if (now == g_spot) return;
+    int old = g_spot;
+    g_spot = now;
+    paint(spotRect(old));
+    paint(spotRect(now));
+}
+
+// ---------------------------------------------------------------------------
+// Pressing and pulling
+// ---------------------------------------------------------------------------
+static bool twice(int x, int y) { // a second press soon after, at the same place
     static uint32_t lastMs = 0;
     static int lastX = 0, lastY = 0;
-    hover();
-    if (g_locked) { if (!button && !userHasPassword(DEFAULT_USER)) enter(); return; }
-    if (g_menu) {
-        int i = inside(g_menuBox, x, y) ? (y - g_menuBox.y - F / 2) / itemH() : -1;
-        if (i >= 0 && i < ACTIONS && y >= g_menuBox.y + F / 2) act(i);
-        else if (!inside(g_menuBox, x, y)) openMenu(false);
-        return;
-    }
-    if (!g_full) {
-        if (inside(g_bar, x, y)) { if (g_spot == S_VOLUME) soundVolume(g_volume, !g_mute); else if (g_spot == S_METERS) taskManager(); else if (g_spot == S_MENU || g_spot == S_POWER) openMenu(true); return; }
-        if (inside(fullButton(), x, y)) { toggleFull(); return; }
-        int n = tabCount();
-        for (int i = 0; i <= n; i++) if (inside(tabRect(i), x, y)) {
-            if (i == n) { newTab(); return; }
-            Rect t = tabRect(i);
-            Console* c = nullptr;
-            int k = i;
-            for (Console& o : g_consoles) if (o.open && k-- == 0) c = &o;
-            if (c && (button == 2 || x > t.x + t.w - F * 3 / 2)) { c->closing = true; if (c->foreground) c->foreground->state = TASK_READY; }
-            else tabNumber(i);
-            return;
-        }
-    }
-    if (viewEvent(0, button, x, y)) return;
+    bool same = timerMillis() - lastMs < 450 && x - lastX < 7 * U && lastX - x < 7 * U && y - lastY < 7 * U && lastY - y < 7 * U;
+    lastMs = same ? 0 : timerMillis();
+    lastX = x; lastY = y;
+    return same;
+}
+static void hold(int what, int x, int y, int at = -1) { g_drag = what; g_dragX = x; g_dragY = y; g_dragWin = at; if (at >= 0) g_dragRect = g_wins[at].r; }
+static void pressIcons(Folder& f, int button, int i, int x, int y, bool again) {
+    if (f.naming >= 0 && i != f.naming) folderNamed(f, true);
+    else if (f.naming >= 0) return;
+    if (button == 1) { folderMenu(f, i, x, y); return; }
+    if (button) return;
+    if (again && i >= 0) { folderOpenItem(f, i); return; }
+    bool more = keyCtrl() || keyShift();
+    g_dragFrom = &f;
+    g_dragMore = more;
+    if (i < 0) { folderPick(f, -1, more); hold(D_BAND, x, y); g_band = {0, 0, 0, 0}; return; }
+    g_dragOnly = !more && f.item[i].picked;
+    folderPick(f, i, more);
+    hold(D_ICONS, x, y);
+}
+static void pressText(int button, int x, int y, bool again) {
     int col, row;
     if (!g_shown || !V->cellAt(x, y, &col, &row)) return;
     if (button) { pasteInto(g_shown); return; }
     Grid& q = g_shown->grid;
     q.markFrom = q.markTo = V->markAt(col, row);
-    bool twice = timerMillis() - lastMs < 400 && x - lastX < 6 && lastX - x < 6 && y - lastY < 6 && lastY - y < 6;
-    lastMs = timerMillis(); lastX = x; lastY = y;
     q.marked = false;
     V->dirty = true;
-    if (twice) {
+    if (again) {
         if (!wordCell(q.markFrom)) return;
         while ((q.markFrom & 1023) && wordCell(q.markFrom - 1)) q.markFrom--;
         while ((q.markTo & 1023) + 1 < V->columns() && wordCell(q.markTo + 1)) q.markTo++;
         q.marked = true;
         copyMarked();
-    } else g_dragging = true;
+    } else hold(D_WORDS, x, y);
+}
+static void pressWindow(int at, int button, int x, int y, bool again) {
+    if (g_front_ != at) raise(at);
+    Win& w = g_wins[at];
+    int sides = sidesAt(w, x, y), p = partAt(at, x, y);
+    if (sides) { if (!button) { hold(D_SIZE, x, y, at); g_dragSide = sides; g_frame = w.r; } return; }
+    if (p == P_MIN && !button) { minimise(at); return; }
+    if (p == P_MAX && !button) { maximise(at); return; }
+    if (p == P_SHUT && !button) { closeWindow(at); return; }
+    if (p == P_PLUS) { if (at == WEB) deskBrowser(nullptr); else newTab(); return; }
+    if (p >= P_TABSHUT && p < P_TABSHUT + CONSOLES) { closeTab(at, p - P_TABSHUT); return; }
+    if (p >= P_TAB && p < P_TAB + CONSOLES) {
+        if (button == 2) { closeTab(at, p - P_TAB); return; }
+        tabNumber(at, p - P_TAB);
+        if (!button) hold(D_MOVE, x, y, at);
+        return;
+    }
+    if (y < w.r.y + g_titleH) { if (!button) { if (again) maximise(at); else hold(D_MOVE, x, y, at); } return; }
+    if (at == WEB) { viewEvent(0, button, x, y); return; }
+    if (at == TERM) { pressText(button, x, y, again); return; }
+    if (w.kind != W_FILES) return;
+    Folder& f = *w.folder;
+    if (p == P_BACK || p == P_UP) { if (p == P_BACK) folderBack(f); else folderUp(f); paint(w.r); return; }
+    if (p >= P_PLACE && p < P_PLACE + PLACE_COUNT) { folderGo(f, placePath(p - P_PLACE)); paint(w.r); return; }
+    Rect bar = folderBar(w);
+    if (bar.w && inside({bar.x - 3 * U, bar.y, bar.w + 8 * U, bar.h}, x, y)) { hold(D_BARMOVE, x, y, at); g_dragRect.x = f.scroll; return; }
+    if (inside(f.area, x, y)) pressIcons(f, button, p >= P_ITEM ? p - P_ITEM : -1, x, y, again);
+    else folderNamed(f, true);
+}
+static void press(int button, int x, int y) {
+    if (g_drag) return;
+    hover();
+    if (g_locked) {
+        if (button) return;
+        if (g_setup && g_spot >= S_SKIP && g_spot <= S_WORD) { if (g_spot == S_SKIP) enter(); else { g_onWord = g_spot == S_WORD; paint(loginBand()); } }
+        else if (g_setup && g_spot == S_GO) { if (g_nameLen) setupDone(); }
+        else if (g_spot == S_GO) { if (!userHasPassword(DEFAULT_USER)) enter(); else if (g_wordLen) { tryPassword(); if (g_locked) paint(loginBand()); } }
+        else if (g_spot == S_EYE) { g_show = !g_show; paint(loginField()); }
+        else if (g_spot == S_AGAIN) act(A_RESTART);
+        else if (g_spot == S_OFF) act(A_OFF);
+        return;
+    }
+    if (g_menu.on) {
+        int i = menuAt(x, y);
+        if (i >= 0) act(g_menu.item[i].act);
+        else if (!inside(g_menu.r, x, y)) { closeMenu(); if (button == 1) press(button, x, y); } // straight to another menu
+        return;
+    }
+    if (g_air.on) {
+        if (inside(g_air.r, x, y)) { if (!button) airClick(x, y); return; }
+        bool again = inside(g_netAt, x, y);
+        closeAir();
+        if (again) return;              // the same button closes it
+        hover();
+    }
+    if (g_asking) { if (g_spot == S_YES) closeDialog(true); else if (g_spot == S_NO) closeDialog(false); return; }
+    bool again = !button && twice(x, y);
+    if (g_full) { if (g_fullAt == WEB) viewEvent(0, button, x, y); else pressText(button, x, y, again); return; }
+    if (inside(g_bar, x, y)) { if (g_spot == S_VOLUME) soundVolume(g_volume, !g_mute); else if (g_spot == S_METERS) taskManager(); else if (g_spot == S_MENU) mainMenu(); else if (g_spot == S_POWER) powerMenu(); else if (g_spot == S_NET) openAir(); return; }
+    if (inside(dockRect(), x, y)) { if (g_spot >= S_DOCK && g_spot < S_DOCK + APPS) dockPress(g_spot - S_DOCK); return; }
+    int at = windowAt(x, y);
+    if (at >= 0) { pressWindow(at, button, x, y, again); return; }
+    if (g_front_ >= 0) { focus(-1); paintAll(); }
+    if (g_desk) pressIcons(*g_desk, button, folderAt(*g_desk, x, y), x, y, again);
+}
+static Rect snapAt(int x, int y) {
+    Rect a = workRect();
+    if (y <= g_bar.h) return a;
+    if (x <= 1) return {a.x, a.y, a.w / 2, a.h};
+    if (x >= W - 2) return {a.x + a.w / 2, a.y, a.w - a.w / 2, a.h};
+    return {0, 0, 0, 0};
 }
 static void drag() {
-    if (!g_dragging || !g_shown || g_locked) { g_dragging = false; return; }
-    int col, row;
-    V->cellAt(g_mouseX, g_mouseY, &col, &row);
-    int64_t m = V->markAt(col, row);
-    Grid& q = g_shown->grid;
-    if (m == q.markTo) return;
-    q.markTo = m;
-    q.marked = true;
-    V->dirty = true;
+    static int px = -1, py = -1;
+    int x = g_mouseX, y = g_mouseY, dx = x - g_dragX, dy = y - g_dragY;
+    if (!g_drag || (x == px && y == py)) return;
+    px = x; py = y;
+    bool far = dx > 5 * U || dx < -5 * U || dy > 5 * U || dy < -5 * U;
+    if (g_drag == D_WORDS) {
+        if (!g_shown || !termSeen()) { g_drag = D_NONE; return; }
+        int col, row;
+        V->cellAt(x, y, &col, &row);
+        int64_t m = V->markAt(col, row);
+        Grid& q = g_shown->grid;
+        if (m == q.markTo) return;
+        q.markTo = m;
+        q.marked = true;
+        V->dirty = true;
+    } else if (g_drag == D_MOVE) {
+        Win& w = g_wins[g_dragWin];
+        if (w.r.x == g_dragRect.x && w.r.y == g_dragRect.y && !far) return;
+        Rect old = withShadow(w.r);
+        if (w.max) { // it comes off the edge, under the pointer
+            w.max = false;
+            g_dragRect = {x - w.was.w * (x - w.r.x) / w.r.w, w.r.y, w.was.w, w.was.h};
+            g_dragX = x;
+            dx = 0;
+        }
+        Rect r = {g_dragRect.x + dx, g_dragRect.y + dy, g_dragRect.w, g_dragRect.h};
+        if (r.y < g_bar.h) r.y = g_bar.h;
+        if (r.y > H - g_titleH * 2) r.y = H - g_titleH * 2;
+        if (r.x < F * 6 - r.w) r.x = F * 6 - r.w;
+        if (r.x > W - F * 6) r.x = W - F * 6;
+        reshape(g_dragWin, r);
+        Rect snap = snapAt(x, y), was = g_snap;
+        g_snap = snap;
+        paint(around(old, withShadow(r)));
+        if (snap.w != was.w || snap.x != was.x) paint(around(snap, was));
+    } else if (g_drag == D_SIZE) {
+        Rect r = g_dragRect, old = g_frame;
+        const int lw = g_dragWin >= TABBED ? F * 18 : F * 26, lh = F * 13;
+        if (g_dragSide & 1) { if (dx > r.w - lw) dx = r.w - lw; r.x += dx; r.w -= dx; } else if (g_dragSide & 2) r.w = r.w + dx < lw ? lw : r.w + dx;
+        if (g_dragSide & 4) { if (dy > r.h - lh) dy = r.h - lh; if (r.y + dy < g_bar.h) dy = g_bar.h - r.y; r.y += dy; r.h -= dy; } else if (g_dragSide & 8) r.h = r.h + dy < lh ? lh : r.h + dy;
+        g_frame = r;
+        paint(around(old, r));
+    } else if (g_drag == D_BARMOVE) {
+        Win& w = g_wins[g_dragWin];
+        Rect a = filesArea(w), s = folderBar(w);
+        if (s.w && a.h > s.h) { w.folder->scroll = g_dragRect.x + dy * (folderHeight(*w.folder) - a.h) / (a.h - s.h); paint(w.r); }
+    } else if (g_drag == D_BAND) {
+        const Rect& a = g_dragFrom->area;
+        int x0 = dx < 0 ? x : g_dragX, y0 = dy < 0 ? y : g_dragY, x1 = dx < 0 ? g_dragX : x, y1 = dy < 0 ? g_dragY : y;
+        if (x0 < a.x) x0 = a.x;
+        if (y0 < a.y) y0 = a.y;
+        if (x1 > a.x + a.w) x1 = a.x + a.w;
+        if (y1 > a.y + a.h) y1 = a.y + a.h;
+        Rect old = g_band;
+        g_band = {x0, y0, x1 - x0 + 1, y1 - y0 + 1};
+        folderBand(*g_dragFrom, g_band, g_dragMore);
+        Rect both = around(old, g_band);
+        paint({both.x - F * 7, both.y - F * 7, both.w + F * 14, both.h + F * 14});
+    } else if (g_drag == D_ICONS || g_drag == D_PULL) {
+        if (g_drag == D_ICONS && !far) return;
+        Rect old = g_drag == D_PULL ? ghostRect(g_ghostX, g_ghostY) : Rect{0, 0, 0, 0};
+        g_drag = D_PULL;
+        g_ghostX = x; g_ghostY = y;
+        watchText();
+        paint(old);
+        paint(ghostRect(x, y));
+    }
+}
+static void dropIcons(int x, int y) {
+    Folder& from = *g_dragFrom;
+    int s = spotAt(x, y);
+    bool copy = keyCtrl();
+    if (s == S_DOCK + D_TRASH) { folderTrash(from); return; }
+    if (inside(g_bar, x, y) || inside(dockRect(), x, y)) return;
+    int at = windowAt(x, y);
+    if (at < 0) { if (g_desk) folderDrop(from, *g_desk, folderAt(*g_desk, x, y), x - g_dragX, y - g_dragY, copy); return; }
+    Win& w = g_wins[at];
+    if (w.kind != W_FILES) { deskSay("Icons can be dropped on folders and the desktop"); return; }
+    int p = partAt(at, x, y);
+    if (p >= P_PLACE && p < P_PLACE + PLACE_COUNT) {
+        if (strcmp(placePath(p - P_PLACE), TRASH_DIR) == 0) folderTrash(from); else folderDropAt(from, placePath(p - P_PLACE), copy);
+        return;
+    }
+    folderDrop(from, *w.folder, p >= P_ITEM ? p - P_ITEM : -1, 0, 0, copy);
+}
+static void release(int button, int x, int y) {
+    viewEvent(1, button, x, y);
+    if (button || !g_drag) return;
+    drag();
+    int what = g_drag;
+    g_drag = D_NONE;
+    if (what == D_WORDS) { if (g_shown && g_shown->grid.marked) copyMarked(); }
+    else if (what == D_MOVE && g_snap.w) {
+        Win& w = g_wins[g_dragWin];
+        Rect to = g_snap;
+        g_snap = {0, 0, 0, 0};
+        if (to.w == workRect().w) { w.was = g_dragRect; w.max = true; }
+        reshape(g_dragWin, to);
+        paintAll();
+    } else if (what == D_SIZE) { Rect r = g_frame; g_frame = {0, 0, 0, 0}; reshape(g_dragWin, r); paintAll(); }
+    else if (what == D_BAND) { Rect r = g_band; g_band = {0, 0, 0, 0}; paint({r.x - F, r.y - F, r.w + 2 * F, r.h + 2 * F}); if (g_front_ >= TABBED) paint(g_wins[g_front_].r); }
+    else if (what == D_ICONS) { if (g_dragOnly) { int i = folderAt(*g_dragFrom, x, y); if (i >= 0) { folderPick(*g_dragFrom, -1, false); folderPick(*g_dragFrom, i, false); } } }
+    else if (what == D_PULL) { paint(ghostRect(g_ghostX, g_ghostY)); dropIcons(x, y); }
+}
+static void wheel(int by, int x, int y) {
+    if (g_air.on) { if (inside(g_air.r, x, y)) airWheel(by); return; }
+    if (g_menu.on || g_asking) return;
+    if (!g_full && g_loud.w && inside(g_loud, x, y)) { soundVolume(g_volume + (by > 0 ? 5 : -5), false); return; }
+    int at = g_full ? g_fullAt : windowAt(x, y);
+    if (at == WEB) viewEvent(2, by + 128, x, y);
+    else if (at == TERM) V->view(by * 3);
+    else if (at > 0 && g_wins[at].folder) { g_wins[at].folder->scroll -= by * F * 4; paint(g_wins[at].r); }
 }
 
 // ---------------------------------------------------------------------------
@@ -779,67 +2001,81 @@ void deskTick() {
     if (!g_active) return;
     if (g_moved) { g_moved = false; V->pointerOn = true; }
     if (V->pointerOn) V->movePointer(g_mouseX, g_mouseY);
-    if (!g_locked && !g_full && !g_menu && !shownView() && g_thumb != thumbNow()) { V->lift(); drawScroll(); V->drop(); }
+    if (g_locked) {
+        if (g_loginMs) {
+            if (timerMillis() - g_loginMs > 700) g_loginMs = 0;
+            paintAll();
+        } else if (g_shakeMs && timerMillis() - g_shakeMs < 480) paint(loginBand());
+        if (g_caps != keyCaps()) { g_caps = keyCaps(); paint(loginBand()); }
+    }
+    watchText();
+    if (termSeen() && !g_full && g_thumb != thumbNow()) paint(scrollRect());
     if (TabView* v = shownView()) {
         Rect r = viewRect();
-        bool in = V->pointerOn && !g_menu && inside(r, g_mouseX, g_mouseY);
+        bool in = V->pointerOn && !g_air.on && !g_menu.on && !g_asking && inside(r, g_mouseX, g_mouseY) && (g_full || windowAt(g_mouseX, g_mouseY) == WEB) && (g_full || !inside(dockRect(), g_mouseX, g_mouseY));
         v->mouseX = in ? g_mouseX - r.x : -1;
         v->mouseY = in ? g_mouseY - r.y : -1;
         if (v->changed) {
             v->changed = false;
-            V->lift();
-            drawView();
-            if (g_noteMs) drawNote();
-            if (g_menu) drawMenu();
-            V->drop();
+            if (g_viewHidden) paint(r); else { V->lift(); drawView(); V->drop(); }
         }
     }
     sampleSystem();
     static uint32_t sample = 0;
-    if (sample != g_load.number) { sample = g_load.number; if (windowed() && !g_menu) { V->lift(); drawMeters(); V->drop(); } }
+    if (sample != g_load.number) { sample = g_load.number; if (!g_locked && !g_full) paint(g_meters); }
     if (g_noteMs && timerMillis() - g_noteMs > 3500) noteEnds();
     if (timerMillis() - lastMs < 250) return;
     lastMs = timerMillis();
+    lookAgain();
     Status s;
     readStatus(s);
     if (memcmp(&s, &g_status, sizeof(s))) {
-        bool time = strcmp(s.clock, g_status.clock);
         Status old = g_status;
         g_status = s;
-        if (windowed()) paint(g_bar);
-        else if (g_locked && time) paint({0, 0, W, H * 40 / 100});
+        if (g_locked) paintAll(); else if (!g_full) paint(g_bar);
+        if (g_air.on) paintAir();
         if (strcmp(old.tor, s.tor)) deskSay(!s.tor[0] ? "Tor is off" : strcmp(s.tor, "Tor") ? "Connecting to Tor" : "Tor protects everything you do now");
         else if (strcmp(old.net, s.net) && strcmp(s.net, "Connecting")) deskSay(s.link == L_NONE ? "The network connection is gone" : "Connected to the network");
     }
     uint32_t sum = 5381;
     for (Console& c : g_consoles) for (const char* p = c.open ? c.title : "-"; *p; p++) sum = sum * 33 + static_cast<uint8_t>(*p);
-    if (sum != titles) { titles = sum; if (windowed()) { V->lift(); drawTitle(); V->drop(); if (g_menu) paint(g_menuBox); } }
+    if (sum != titles) { titles = sum; if (!g_full) for (int k = 0; k < TABBED; k++) if (tabSeen(k)) paint({g_wins[k].r.x, g_wins[k].r.y, g_wins[k].r.w, g_titleH}); }
 }
 static void clearUp() {
     for (Console& c : g_consoles) if (c.ended) {
-        bool front = &c == g_shown;
-        c.open = false;
+        int win = homeOf(&c);
+        bool front = &c == g_shows[win];
+        c.open = c.web = false;
         V->removeGrid(&c.grid);
         kfree(c.paste);
         if (c.view) { kfree(c.view->px); kfree(c.view); c.view = nullptr; }
         c.paste = nullptr;
         c.ended = c.closing = false;
-        if (front) {
-            Console* next = nullptr;
-            for (Console& o : g_consoles) if (o.open && (!next || &o < &c)) next = &o;
-            show(next);
-            if (!next) { lock(); continue; }
+        if (!front) { if (tabSeen(win)) paint(g_wins[win].r); continue; }
+        Console* next = nullptr;
+        for (Console& o : g_consoles) if (tabIn(o, win) && (!next || &o < &c)) next = &o;
+        g_shows[win] = next;
+        if (!next) { // the window goes with its last tab
+            if (g_drag == D_WORDS || (g_drag && g_dragWin == win)) g_drag = D_NONE;
+            g_wins[win].open = false;
+            if (g_full && g_fullAt == win) { g_full = false; fitTerminal(); }
+            int n = 0;
+            for (int i = 0; i < g_orders; i++) if (g_order[i] != win) g_order[n++] = g_order[i];
+            g_orders = n;
+            if (g_front_ == win) focusNext();
         }
-        if (windowed()) paint(g_win);
+        showText();
+        keysNow();
+        paintAll();
     }
 }
 
 // The login screen opens out of the ring of the boot animation.
 static void opening() {
-    const int cx = W / 2, cy = H * 2 / 5, first = H / 15, last = root(static_cast<uint32_t>(cx * cx + (H - cy) * (H - cy))) + 2, rim = 5 * U;
+    const int cx = W / 2, cy = H * 2 / 5, first = H / 15, last = root(static_cast<uint32_t>(cx * cx + (H - cy) * (H - cy))) + 2, rim = 6 * U;
     uint32_t start = timerMillis();
     for (int done = 0; done < last;) {
-        int t = static_cast<int>(timerMillis() - start), r = first + (last - first) * (t < 420 ? t : 420) / 420 * (t < 420 ? t : 420) / 420;
+        int t = static_cast<int>(timerMillis() - start), p = t < 520 ? t : 520, r = first + (last - first) * p / 520 * p / 520;
         if (keyWaiting() || r > last) r = last;
         if (r <= done) { cpuRelax(); continue; }
         for (int y = cy - r < 0 ? 0 : cy - r; y < H && y <= cy + r; y++) {
@@ -849,7 +2085,7 @@ static void opening() {
                 int x0 = side ? cx + in : cx - out, x1 = side ? cx + out : cx - in;
                 if (x0 < 0) x0 = 0;
                 if (x1 > W) x1 = W;
-                if (x1 > x0) wallpaper({x0, y, x1 - x0, 1});
+                if (x1 > x0) V->blit(x0, y, x1 - x0, 1, g_wall + static_cast<size_t>(y) * static_cast<size_t>(W) + x0, W);
             }
             int inner = q - 2 * r * rim, edge = r == last ? out : inner > 0 ? root(static_cast<uint32_t>(inner)) : 0; // a bright rim leads the way
             uint32_t rgb = mix(C_BLUE, C_VIOLET, (y * 255) / H);
@@ -859,34 +2095,60 @@ static void opening() {
         pollKeyboard();
         done = r == last ? last : r - rim - 1 > 0 ? r - rim - 1 : 1;
     }
-    drawLogin();
 }
-bool deskFits(const Vga* screen) { return screen->graphical() && screen->pixelWidth() >= 640 && screen->pixelHeight() >= 400; }
+static void keys() {
+    while (char k = getLastKey()) {
+        if (g_locked) { loginKey(k); if (g_front != &g_deskKeys) break; }
+        else if (g_menu.on) {
+            if (k == KEY_DOWN || k == '\t') menuStep(1);
+            else if (k == KEY_UP) menuStep(-1);
+            else if (k == '\n') { if (g_menu.pick >= 0) act(g_menu.item[g_menu.pick].act); }
+            else closeMenu();
+        } else if (g_air.on) airKey(k);
+        else if (g_asking) { if (k == '\n') closeDialog(g_ask.yes != nullptr); else if (k == 27 || k == '\b') closeDialog(false); }
+        else if (g_front_ < 0) { if (g_desk) folderKey(*g_desk, k); }
+        else if (g_wins[g_front_].folder) { folderKey(*g_wins[g_front_].folder, k); }
+        else if (g_wins[g_front_].kind == W_PICTURE && k == 27) closeWindow(g_front_);
+    }
+}
+static void deskKeyPressed(int value) {
+    if (value == DESK_MENU) { if (g_menu.on) closeMenu(); else if (!g_asking) mainMenu(); return; }
+    if (value == DESK_BACK || value == DESK_FORWARD) { if (g_front_ == WEB && shownView()) consolePush(g_page, value == DESK_BACK ? KEY_PGUP : KEY_PGDN); else if (g_front_ == TERM) V->view(value == DESK_BACK ? V->lines() / 2 : -V->lines() / 2); return; }
+    closeMenu();
+    if (g_asking) return;
+    if (value == DESK_FULL) toggleFull();
+    else if (value == DESK_NEW) { if (g_front_ == WEB) deskBrowser(nullptr); else newTab(); }
+    else if (value == DESK_NEXT) step(1);
+    else if (value == DESK_BEFORE) step(-1);
+    else if (value == DESK_LOCK) lock();
+    else if (value == DESK_TASKS) taskManager();
+    else if (value == DESK_SWITCH) { if (g_orders) raise(g_front_ < 0 ? g_order[g_orders - 1] : g_order[0]); }
+    else if (value == DESK_CLOSE) { if (g_front_ >= TABBED) closeWindow(g_front_); else if (g_front_ >= 0 && g_shows[g_front_]) shutTab(*g_shows[g_front_]); }
+    else tabNumber(tabsNow(), value - DESK_TAB);
+}
 void termSplash(bool on);               // terminal.cpp
-void deskRun(Vga* screen) {
-    V = screen;
-    W = static_cast<int>(V->pixelWidth());
-    H = static_cast<int>(V->pixelHeight());
-    U = H >= 1500 ? 2 : 1;
-    g_font = H / U < 860 ? &SMALL : &MIDDLE;
-    F = g_font->size * U;
+static void deskTask(void*) {
     g_mouseX = W / 2; g_mouseY = H / 2;
-    // The first terminal is made again on login, by a shell of its own.
+    // The first terminal is made again when it is wanted, by a shell of its own.
     g_consoles[0].open = false;
     V->removeGrid(&g_consoles[0].grid);
     taskCurrent()->console = &g_deskKeys;
-    taskCurrent()->name = "desktop";
     g_deskKeys.foreground = taskCurrent();
     readStatus(g_status);
-    g_shown = nullptr;
     V->show(nullptr);
     V->setClip({0, 0, 0, 0});           // the picture of the boot animation stays
-    layout();
+    g_bar = {0, 0, W, F * 19 / 10};
+    g_titleH = F * 21 / 10;
+    g_wins[TERM].r = g_wins[WEB].r = workRect();
+    fitTerminal();
+    filesStart();
+    g_desk = folderOpen(placePath(1), true);
+    if (g_desk) { Rect a = workRect(); g_desk->area = {F / 2, a.y + F / 2, W - F, a.h - F / 2}; folderLook(*g_desk); }
     V->setClip({0, 0, W, H});
-    termResized();
     opening();
     keysTo(&g_deskKeys);
     termSplash(false);
+    g_loginMs = timerMillis() | 1;
     g_active = true;
     mouseStart();
     for (;;) {
@@ -899,43 +2161,26 @@ void deskRun(Vga* screen) {
             volatile Event& at = g_events[g_eventOut];
             uint8_t kind = at.kind;
             int value = at.value, x = at.x, y = at.y;
-            g_eventOut = static_cast<uint8_t>((g_eventOut + 1) & 31);
+            g_eventOut = static_cast<uint8_t>((g_eventOut + 1) & 63);
             if (kind == E_PRESS) press(value, x, y);
-            else if (kind == E_RELEASE) { viewEvent(1, value, x, y); if (!value && g_dragging) { drag(); g_dragging = false; if (g_shown && g_shown->grid.marked) copyMarked(); } }
+            else if (kind == E_RELEASE) release(value, x, y);
             else if (g_locked) continue;
-            else if (kind == E_WHEEL && !g_full && g_loud.w && inside(g_loud, x, y)) soundVolume(g_volume + (value > 128 ? 5 : -5), false);
-            else if (kind == E_WHEEL && viewEvent(2, value, x, y)) continue;
-            else if (kind == E_WHEEL) V->view((value - 128) * 3);
-            else if (value == DESK_MENU) openMenu(!g_menu);
-            else if (value == DESK_BACK || value == DESK_FORWARD) { if (shownView()) consolePush(g_shown, value == DESK_BACK ? KEY_PGUP : KEY_PGDN); else V->view(value == DESK_BACK ? V->lines() / 2 : -V->lines() / 2); }
-            else {
-                openMenu(false);
-                if (value == DESK_FULL) toggleFull();
-                else if (value == DESK_NEW) newTab();
-                else if (value == DESK_NEXT) step(1);
-                else if (value == DESK_BEFORE) step(-1);
-                else if (value == DESK_LOCK) lock();
-                else if (value == DESK_TASKS) taskManager();
-                else tabNumber(value - DESK_TAB);
-            }
+            else if (kind == E_WHEEL) wheel(value - 128, x, y);
+            else deskKeyPressed(value);
         }
-        if (g_menu && V->pointerOn && inside(g_menuBox, g_mouseX, g_mouseY)) {
+        if (g_menu.on && V->pointerOn) {
             static int px = 0, py = 0;
-            int i = (g_mouseY - g_menuBox.y - F / 2) / itemH();
-            if ((px != g_mouseX || py != g_mouseY) && i >= 0 && i < ACTIONS) pick(i);
+            int i = menuAt(g_mouseX, g_mouseY);
+            if ((px != g_mouseX || py != g_mouseY) && i >= 0) choose(i);
             px = g_mouseX; py = g_mouseY;
         }
-        while (char k = getLastKey()) {
-            if (g_locked) { loginKey(k); if (g_front != &g_deskKeys) break; }
-            else if (g_menu) {
-                if (k == KEY_DOWN || k == '\t') pick((g_pick + 1) % ACTIONS);
-                else if (k == KEY_UP) pick((g_pick + ACTIONS - 1) % ACTIONS);
-                else if (k == '\n') act(g_pick);
-                else openMenu(false);
-            }
-        }
+        if (g_air.on && V->pointerOn) { int at = airAt(g_mouseX, g_mouseY); if (at != g_air.hot) { g_air.hot = at; paint(g_air.r); } }
+        airDone();
+        keys();
+        wantedTab();
         clearInterruptRequest();
         clearUp();
         cpuRelax();
     }
 }
+bool deskStart() { return taskStart(deskTask, nullptr, "desktop", 256u << 10) != nullptr; }

@@ -7,6 +7,6 @@
 extern Network* g_net;
 void systemFiles();             // directory layout, /proc, /dev, /etc
 extern uint32_t g_ramKiB;       // detected RAM
-#define MRHAKOS_VERSION "10.2"
+#define MRHAKOS_VERSION "11.2"
 
 #endif

@@ -40,6 +40,7 @@ struct Console {
     bool bold, reverse;
 
     TabView* view;                     // null: text
+    bool web;                       // a tab of the browser window
     bool open;                      // has a screen
     bool closing;                   // asked to end
     bool ended;                     // its shell is gone; the desktop clears up

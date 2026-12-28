@@ -4,6 +4,7 @@
 #include <player.hpp>
 #include <shell.hpp>
 #include <sound.hpp>
+#include <chime.hpp>
 #include <string.hpp>
 #include <text.hpp>
 
@@ -94,6 +95,8 @@ static int cmdPlay(int argc, char** argv) {
     if (argc != 2) return usageError(argv[0]);
     if (!soundHere()) return noChip();
     if (strcmp(argv[1], "test") == 0) return playTest();
+    if (strcmp(argv[1], "chime") == 0) { chimePlay(); return 0; }
+    if (strcmp(argv[1], "goodbye") == 0) { chimePlay(true); return 0; }
     Buffer data;
     data.limit = bigLimit();
     if (!readInput("play", argc, argv, 1, data)) { data.release(); return 1; }
@@ -115,6 +118,6 @@ static int cmdPlay(int argc, char** argv) {
 }
 const Command SOUND_COMMANDS[] = {
     {"volume", cmdVolume, "volume [0-100|up|down|mute]", "show or change how loud the sound is", G_SYSTEM},
-    {"play", cmdPlay, "play FILE|test", "play a WAV or MP4 sound file, or three test tones", G_SYSTEM},
+    {"play", cmdPlay, "play FILE|test|chime|goodbye", "play a WAV or MP4 sound file, three test tones, or the sound of the start or the end", G_SYSTEM},
     {nullptr, nullptr, nullptr, nullptr, nullptr},
 };

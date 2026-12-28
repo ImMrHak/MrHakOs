@@ -417,8 +417,7 @@ void Terminal::init(Vga* v, Network* net) {
 }
 
 void Terminal::run() {
-    if (deskFits(vga)) deskRun(vga);
-    shellStart(console());
+    if (!deskFits(vga) || !deskStart()) { termSplash(false); shellStart(console()); }
     // From here on the boot task has nothing left to do.
     taskCurrent()->state = TASK_DONE;
     for (;;) taskYield();

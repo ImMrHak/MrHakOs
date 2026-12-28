@@ -17,8 +17,10 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - **Serial debug logging**: COM1 output for boot and runtime diagnostics without touching the screen
 
 ### Desktop
-- Login screen, wallpaper, a bar with clock, network, Tor and power menu
-- Up to 8 terminals as tabs in a window, each with its own shell and jobs
+- Login screen, five wallpapers (or your own picture), a bar with clock, network, Tor and power menu, and a dock
+- Folders and files on the desktop and in windows: create, rename, copy, move, drag and drop, trash and restore
+- Windows that move, resize, maximise, minimise, and snap to the sides of the screen
+- The terminal and the browser each have a window with tabs, up to 8 tabs in all, each with its own shell and jobs
 - Mouse or touchpad (PS/2 and USB): tabs, menu, scrolling, select to copy, right click to paste
 - Text screens (no graphics) get one plain terminal instead
 
@@ -27,6 +29,8 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - 80×25 text mode as the fallback
 - 256 and 24-bit colours, UTF-8, 60 updates a second, scrollback
 - Boot animation that opens into the login screen; any key skips it
+- A welcome page: choose a name and, if you like, a password, or press Skip (Esc) and go straight in. Files live in memory, so it asks at every start
+- A sound at the start and a short one when switching off or restarting, worked out while they play (`play chime` and `play goodbye` play them again); no sound when muted
 - Task manager (`top`): processor, memory and network graphs, and the tasks, which you can end
 - Asks the processor for its highest speed (Intel Speed Shift and SpeedStep, AMD CPPC and P-states) and uses all memory; runs on one core
 
@@ -97,13 +101,30 @@ curl -sI https://example.com | head -1
 dns gmail.com mx
 ```
 
+**Using the desktop**
+
+- Right-click the desktop for **New folder**, **New text file**, **Paste**, **Arrange icons** and **Change background**.
+- Right-click a file or folder to open, cut, copy, rename or delete it, or to see its properties. Right-click a picture to use it as the background.
+- Double-click opens: folders in a window, text in `nano`, pictures in their own window, sound and video in `play`.
+- Drag files onto a folder to move them, or onto the trash to delete them. Right-click a file in the trash to restore it.
+- What is on the desktop is in `~/Desktop`, so files made in the terminal appear there too.
+- Files live in memory, so folders you create are gone after switching off.
+
+| Key | Does |
+|---|---|
+| Ctrl+Shift+N | new folder |
+| Enter, F2, Del | open, rename, move to trash |
+| Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A | copy, cut, paste, select all |
+| Arrows, or the first letters of a name | choose a file |
+
 **Desktop keys**
 
 | Key | Does |
 |---|---|
-| Windows key | menu: new terminal, task manager, full screen, lock, restart, switch off |
+| Windows key | menu: files, terminal, browser, task manager, background, full screen, lock, restart, switch off |
 | Ctrl+T, Ctrl+D | open a tab, close it |
 | Ctrl+Tab, Alt+1 to Alt+8 | go to another tab |
+| Alt+Tab, Alt+F4 | next window, close the window |
 | F11 | full screen |
 | Ctrl+Shift+Esc | task manager (or click the CPU and MEM gauges in the bar) |
 | Ctrl+Alt+L | lock (asks for a password once `user password` has set one) |
@@ -165,6 +186,10 @@ make wifi-firmware            # once, on Linux: the card needs its maker's own f
 make all64                    # or make usb-image
 ```
 
+Click the network name at the top right ("Offline" when there is none). The panel lists the networks in range, strongest first. Choose one, type its password and press **Connect**. **Look again** searches again, and a connected network offers **Disconnect**. The arrow keys, Enter and Esc work too.
+
+The same from a terminal:
+
 ```bash
 wifi scan
 sudo wifi connect "My network"    # asks for the passphrase, then gets an address
@@ -191,7 +216,7 @@ There is no driver that fits every Wi-Fi chip: each maker's chip needs its own. 
 ### Browser
 
 ```bash
-browser                           # or click the menu; opens in the tab, through Tor
+browser                           # or click the menu; opens in its own window, through Tor
 browser example.com
 browser -d example.com            # without Tor
 browser text example.com          # print a page in the terminal

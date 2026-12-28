@@ -4,12 +4,12 @@
 #include <console.hpp>
 #include <vga.hpp>
 
-// The desktop: wallpaper, bar, the terminal window with its tabs, the menu, and
-// the login screen. Only on graphical screens; a text screen has one terminal.
-enum DeskKey { DESK_MENU, DESK_FULL, DESK_NEW, DESK_NEXT, DESK_BEFORE, DESK_LOCK, DESK_TASKS, DESK_BACK, DESK_FORWARD, DESK_TAB };
+// The desktop: wallpaper, bar, dock, icons, windows, menus and the login screen. Only on graphical screens; a text screen has one terminal.
+enum DeskKey { DESK_MENU, DESK_FULL, DESK_NEW, DESK_NEXT, DESK_BEFORE, DESK_LOCK, DESK_TASKS, DESK_BACK, DESK_FORWARD, DESK_SWITCH, DESK_CLOSE, DESK_TAB };
 
 bool deskFits(const Vga* screen);   // is there room for it?
-void deskRun(Vga* screen);          // never returns; the boot task becomes the desktop
+void deskPrepare(Vga* screen);      // the wallpaper, while the boot animation still runs
+bool deskStart();                   // as a task; false: out of memory
 bool deskActive();
 bool deskFull();                    // the terminal or browser has the whole screen
 bool deskKey(int key);              // from the keyboard; false = not used, treat it as a normal key
@@ -18,8 +18,14 @@ void deskTick();                    // pointer and bar, a few times a second
 void deskSay(const char* text);     // a short notice in the corner
 TabView* deskView();                    // the picture of this tab, made on first use; null = no desktop
 void deskViewEnd();
-void deskBrowser(const char* url, bool direct = false); // open in a new tab; direct: without Tor
+void deskBrowser(const char* url, bool direct = false); // a new tab in the browser window; direct: without Tor
+bool deskWebTab();                  // this program runs in such a tab
 extern char* g_browserStart;        // what a new browser opens first; it frees it
 void deskGoodbye(const char* text); // the last screen
+void systemOff();                   // system.cpp: these two with their sound
+void restartNow() __attribute__((noreturn));
+enum { WIFI_SCAN = 1, WIFI_JOIN, WIFI_LEAVE };
+const char* wifiProblem();          // why there is no Wi-Fi here, or null
+const char* wifiDo(int job, const char* name, const char* word); // takes its time; null, or why it failed
 
 #endif

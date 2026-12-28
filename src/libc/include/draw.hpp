@@ -27,4 +27,19 @@ inline int angleOf(int x, int y) {
     if (ax > ay) a = 256 - a;                                // from the vertical axis
     return (y < 0 ? (x >= 0 ? a : 1024 - a) : (x >= 0 ? 512 - a : 512 + a)) & 1023;
 }
+// Of 0-1023 for a full turn; -1024 to 1024.
+inline int sine(int a) {
+    a &= 1023;
+    int half = a & 511, p = half * (512 - half);            // Bhaskara's approximation
+    int v = 4 * 1024 * (p / 16) / ((5 * 512 * 512 / 4 - p) / 16);
+    return a < 512 ? v : -v;
+}
+inline int cosine(int a) { return sine(a + 256); }
+// Fast at first, then slower. 0-255 while t goes from 0 to length.
+inline int ease(int t, int length) {
+    if (t >= length) return 255;
+    if (t <= 0) return 0;
+    int left = 255 - t * 255 / length;
+    return 255 - left * left / 255 * left / 255;
+}
 #endif
