@@ -32,6 +32,7 @@ struct Task {
     uint64_t cycles, seenCycles; // of the processor: used so far, and at the last sample
     uint16_t share;         // of the last second, in thousandths
     Console* console;       // the terminal it belongs to; new tasks inherit it
+    void* linux;            // the thread of a Linux program that it runs (linux.cpp)
     Task* next;
 };
 

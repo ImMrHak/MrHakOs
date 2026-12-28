@@ -678,7 +678,7 @@ static void about(Folder& f) {
 // ---------------------------------------------------------------------------
 // Menu and keys
 // ---------------------------------------------------------------------------
-enum { FA_OPEN = FILE_ACTS, FA_TERMINAL, FA_FOLDER, FA_TEXT, FA_PASTE, FA_CUT, FA_COPY, FA_NAME, FA_TRASH, FA_ABOUT, FA_ARRANGE, FA_EMPTY, FA_EMPTYNOW, FA_RESTORE, FA_DESTROY, FA_DESTROYNOW, FA_ALL, FA_WALL, FA_PICTURE };
+enum { FA_OPEN = FILE_ACTS, FA_TERMINAL, FA_FOLDER, FA_TEXT, FA_PASTE, FA_CUT, FA_COPY, FA_NAME, FA_TRASH, FA_ABOUT, FA_ARRANGE, FA_EMPTY, FA_EMPTYNOW, FA_RESTORE, FA_DESTROY, FA_DESTROYNOW, FA_ALL, FA_WALL, FA_PICTURE, FA_SETTINGS };
 void folderMenu(Folder& f, int i, int x, int y) {
     folderNamed(f, true);
     g_on = &f;
@@ -700,7 +700,7 @@ void folderMenu(Folder& f, int i, int x, int y) {
     }
     if (i >= 0) {
         const bool many = pickedCount(f) > 1, picture = f.item[i].icon == I_IMAGE;
-        MenuItem m[9];
+        MenuItem m[10];
         int n = 0;
         m[n++] = {"Open", "Enter", FA_OPEN, 0};
         if (f.item[i].dir && !many) m[n++] = {"Open in terminal", "", FA_TERMINAL, 0};
@@ -714,7 +714,7 @@ void folderMenu(Folder& f, int i, int x, int y) {
         return;
     }
     const uint8_t may = f.problem ? M_OFF : 0;
-    MenuItem m[9];
+    MenuItem m[10];
     int n = 0;
     m[n++] = {"New folder", "Ctrl+Shift+N", FA_FOLDER, may};
     m[n++] = {"New text file", "", FA_TEXT, may};
@@ -723,6 +723,7 @@ void folderMenu(Folder& f, int i, int x, int y) {
     if (f.desk) m[n++] = {"Arrange icons", "", FA_ARRANGE, 0};
     m[n++] = {"Open in terminal", "", FA_TERMINAL, M_LINE};
     if (f.desk) m[n++] = {"Change background", "", FA_WALL, 0};
+    if (f.desk) m[n++] = {"Settings", "", FA_SETTINGS, 0};
     m[n++] = {"Properties", "", FA_ABOUT, static_cast<uint8_t>(f.desk ? 0 : M_LINE)};
     if (f.desk) { g_wantCol = (x - f.area.x) / cellW(); g_wantRow = (y - f.area.y) / cellH(); }
     popup(m, n, x, y);
@@ -765,6 +766,7 @@ void fileAct(int act) {
         case FA_ALL: for (int i = 0; i < f->count; i++) f->item[i].picked = true; paint(f->area); break;
         case FA_ARRANGE: for (int i = 0; i < f->count; i++) f->item[i].col = f->item[i].row = -1; place(*f); paint(f->area); break;
         case FA_WALL: nextWallpaper(); break;
+        case FA_SETTINGS: openSettings(); break;
         case FA_PICTURE: { Path p; join(p, f->path, f->item[f->at].name); if (!wallpaperFrom(p)) deskSay("This picture cannot be shown"); break; }
         case FA_RESTORE: eachPicked(*f, restore, nullptr, "Not restored"); break;
         case FA_DESTROY: {

@@ -4,6 +4,8 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 
 - [Features Overview](#features-overview)
 - [Terminal Commands Reference](#terminal-commands-reference)
+- [Programming, and other programs for Linux](#programming-and-other-programs-for-linux)
+- [Settings and task manager](#settings-and-task-manager)
 - [Networking Guide](#networking-guide)
 - [Real Hardware & GRUB Boot](#real-hardware--grub-boot)
 
@@ -30,8 +32,9 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - 256 and 24-bit colours, UTF-8, 60 updates a second, scrollback
 - Boot animation that opens into the login screen; any key skips it
 - A welcome page: choose a name and, if you like, a password, or press Skip (Esc) and go straight in. Files live in memory, so it asks at every start
+- Click the speaker at the top right for a volume slider: pull it, use the mouse wheel or the arrow keys, and click the speaker in the panel to mute. A right click on the speaker in the bar mutes at once
 - A sound at the start and a short one when switching off or restarting, worked out while they play (`play chime` and `play goodbye` play them again); no sound when muted
-- Task manager (`top`): processor, memory and network graphs, and the tasks, which you can end
+- Task manager, as a window and as `top` in the terminal: processor, memory and network graphs, and the tasks, which you can end
 - Asks the processor for its highest speed (Intel Speed Shift and SpeedStep, AMD CPPC and P-states) and uses all memory; runs on one core
 
 ### Browser
@@ -54,7 +57,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - Boots straight to a `user@mrhakos:~$` prompt, behind a short boot animation; boot messages are in `sys log`
 - Shell with pipes, redirection, variables, globs, `$(...)`, `if`/`case`/`for`/`while`, functions, aliases, scripts and background jobs
 - Users, file owners and permissions, `sudo`, `user`
-- One tool per job: `net`, `wifi`, `dns`, `tor`, `sys`, `user`, `date`. A name from another system, such as `ifconfig`, tells you the tool to use
+- One tool per job: `net`, `wifi`, `dns`, `tor`, `sys`, `user`, `date`. Names from other systems, such as `ifconfig`, `wget` or `sha256sum`, run the tool that does the job here
 - Tab completion (sub-commands too), colours while typing, suggestions from the history, Ctrl+R search, line editing, scrollback, Ctrl+C, `nano` and `less`
 - The same session on the screen and on a serial console (COM1)
 
@@ -87,10 +90,11 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 | Names | `dns NAME [TYPE] [@SERVER] [-v]` `dns [status\|flush\|encrypt on\|off]` |
 | Wi-Fi | `wifi [scan\|connect NAME\|disconnect]` |
 | Tor | `tor [on\|off\|new\|ip\|status\|rotate]` |
-| System | `sys [memory\|processor\|devices\|identity\|security\|certificates\|log\|name]` `date [set\|zone\|sync\|source]` `top [list]` `time` `sleep` `clear` `reboot` `shutdown` |
-| Users | `user [list\|add\|remove\|password\|switch]` `sudo` `chown` |
-| Files | `ls` `cd` `pwd` `cat` `mkdir` `rmdir` `rm` `cp` `mv` `touch` `chmod` `stat` `find` `du` `nano` `less` |
-| Text | `echo` `printf` `head` `tail` `wc` `grep` `sed` `sort` `uniq` `cut` `tr` `tee` `xargs` `seq` `hash` `base64` `hexdump` |
+| Programs | `pkg [install\|remove\|search\|list\|update]` |
+| System | `sys [memory\|processor\|devices\|identity\|security\|certificates\|log\|name]` `date [set\|zone\|sync\|source]` `top [list]` `ps` `pgrep` `pkill` `killall` `free` `uptime` `uname` `arch` `lscpu` `nproc` `neofetch` `watch` `cal` `time` `sleep` `clear` `reboot` `shutdown` |
+| Users | `user [list\|add\|remove\|password\|switch]` `whoami` `id` `sudo` `chown` |
+| Files | `ls` `cd` `pwd` `cat` `mkdir` `rmdir` `rm` `cp` `mv` `touch` `chmod` `stat` `find` `du` `df` `ln` `readlink` `realpath` `tree` `mktemp` `truncate` `split` `nano` `less` |
+| Text | `echo` `printf` `head` `tail` `wc` `grep` `sed` `sort` `uniq` `cut` `tr` `tac` `rev` `nl` `fold` `paste` `comm` `cmp` `diff` `strings` `shuf` `yes` `factor` `tee` `xargs` `seq` `hash` `base64` `hexdump` |
 
 ```bash
 ls -la /etc | sort | head -5
@@ -103,12 +107,16 @@ dns gmail.com mx
 
 **Using the desktop**
 
-- Right-click the desktop for **New folder**, **New text file**, **Paste**, **Arrange icons** and **Change background**.
+- Right-click the desktop for **New folder**, **New text file**, **Paste**, **Arrange icons**, **Change background** and **Settings**.
+- No right button? Press and hold for a moment, hold Ctrl and click an empty place, or press the Menu key or Shift+F10. All open the same menu.
+- The bar above a folder shows where you are. Click a part of it to go there, or click the empty space behind it (or press Ctrl+L) to type a path: Tab completes, Enter goes, Esc cancels.
+- Right-click a title bar to minimise, maximise or close, and the terminal to copy, paste or open a tab.
 - Right-click a file or folder to open, cut, copy, rename or delete it, or to see its properties. Right-click a picture to use it as the background.
 - Double-click opens: folders in a window, text in `nano`, pictures in their own window, sound and video in `play`.
 - Drag files onto a folder to move them, or onto the trash to delete them. Right-click a file in the trash to restore it.
 - What is on the desktop is in `~/Desktop`, so files made in the terminal appear there too.
 - Files live in memory, so folders you create are gone after switching off.
+- **Switch off**, **Restart**, `shutdown` and `reboot` overwrite memory with random data before the computer goes off, so passwords, pages and files cannot be read from it afterwards. A bar shows how far it is. Always leave this way: holding the power button or pulling the plug skips it. What stays is the system's own code, the same at every start, and small areas that belong to the firmware. The 32-bit system only reaches, and only erases, the first 4 GB.
 
 | Key | Does |
 |---|---|
@@ -116,12 +124,14 @@ dns gmail.com mx
 | Enter, F2, Del | open, rename, move to trash |
 | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A | copy, cut, paste, select all |
 | Arrows, or the first letters of a name | choose a file |
+| Ctrl+L | type a path |
+| Menu key, Shift+F10 | the right-click menu |
 
 **Desktop keys**
 
 | Key | Does |
 |---|---|
-| Windows key | menu: files, terminal, browser, task manager, background, full screen, lock, restart, switch off |
+| Windows key | menu: files, terminal, browser, task manager, settings, background, full screen, lock, restart, switch off |
 | Ctrl+T, Ctrl+D | open a tab, close it |
 | Ctrl+Tab, Alt+1 to Alt+8 | go to another tab |
 | Alt+Tab, Alt+F4 | next window, close the window |
@@ -134,9 +144,60 @@ dns gmail.com mx
 
 **The shell supports** quotes, `$VAR`, `${VAR:-default}`, `$?`, `$(...)`, `*` and `?`, `|`, `>`, `>>`, `<`, `2>`, `2>&1`, `&&`, `||`, `;`, `&`, `if`, `case`, `for`, `while`, functions, `( )`, `{ }`, aliases and script files. Ctrl+Z stops a command; `jobs`, `fg`, `bg`, `kill` and `wait` control it.
 
-**Not supported:** here-documents.
+**Users.** You start as `user`; `sudo COMMAND` runs one command as root. File permissions and root-only commands are enforced by the commands themselves. The system itself runs in kernel mode, so this protects against mistakes, not against a bug in the system.
 
-**Users.** You start as `user`; `sudo COMMAND` runs one command as root. File permissions and root-only commands are enforced by the commands themselves. All code still runs in kernel mode, so this protects against mistakes, not against a bug in the system.
+## Programming, and other programs for Linux
+
+The 64-bit system runs programs made for Linux. They come unchanged from [Alpine Linux](https://alpinelinux.org) 3.25:
+
+```bash
+sudo pkg install gcc g++ python3 rust cargo    # or: go nodejs npm bash git make vim ...
+pkg search editor                              # find others
+pkg list                                       # what is installed
+sudo pkg remove rust
+```
+
+**Settings → Programs** installs the usual ones with a click. Then they work as on any Linux:
+
+```bash
+gcc -O2 hello.c -o hello && ./hello
+g++ -std=c++20 hello.cpp -o hello && ./hello
+python3 script.py
+rustc hello.rs && ./hello
+cargo new demo && cd demo && cargo run
+```
+
+**Scripts.** `sh FILE` runs a script in the system's own shell, and so does `./FILE` after `chmod +x FILE` when it starts with `#!/bin/sh`. For arrays, `[[ ]]` and the rest of Bash, install `bash`. Scripts for Python and others work by their first line too, for example `#!/usr/bin/env python3`.
+
+**What to know**
+
+- Programs live in memory. They are gone after switching off, and downloaded again when you want them. Python takes 35 MB, GCC 190 MB, Go 380 MB and Rust about 700 MB.
+- The list of packages is accepted only with Alpine's signature, and every package has to match the list.
+- An installed program comes before a command of the system with the same name, such as `nano`. Commands that control the system stay its own.
+- With `tor on`, programs reach the internet through Tor or not at all. Names are looked up by the system, encrypted or through Tor.
+- Not possible: programs with windows of their own, programs that wait for connections (web servers, `tmux`), UDP other than name lookups, debuggers, and hard links (you get a copy). `htop` shows no tasks: use the task manager.
+- Programs run in user mode, each with memory of its own, and on one processor core.
+- `/etc/pkg.conf` can name another Alpine mirror in its first line.
+
+## Settings and task manager
+
+Open **Settings** from the dock, the menu or a right click on the desktop.
+
+| Page | What you can change |
+|---|---|
+| Appearance | background, size of the letters in the terminal |
+| Sound | loudness, silence |
+| Network | see the connection, open the Wi-Fi list, encrypted name lookups |
+| Privacy | Tor for everything, a new identity at every start or always the same |
+| Mouse | speed of the pointer, left and right swapped, press and hold for the menu |
+| Date and time | time zone |
+| Your account | set or change the password, lock the screen |
+| Programs | install languages and tools |
+| About | version, processor, memory, screen |
+
+Settings last until you switch off, like everything else.
+
+The **Task manager** (dock, or Ctrl+Shift+Esc) shows processor, memory and network over time and lists what is running. Click a heading to sort, choose a task, and press **End task** or Del. Tasks of the system itself cannot be ended.
 
 ## Networking Guide
 

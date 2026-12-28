@@ -43,7 +43,7 @@ struct Command {
     const char* group;      // for help
 };
 extern const char G_FILES[], G_TEXT[], G_NET[], G_SYSTEM[];
-extern const Command CORE_COMMANDS[], NET_COMMANDS[], USER_COMMANDS[], SYSTEM_COMMANDS[], SOUND_COMMANDS[]; // end with a null name
+extern const Command CORE_COMMANDS[], NET_COMMANDS[], USER_COMMANDS[], SYSTEM_COMMANDS[], SOUND_COMMANDS[], UNIX_COMMANDS[]; // end with a null name
 const Command* findCommand(const char* name);
 bool shellKnows(const char* name);      // a command, function, alias or built-in
 struct SubCommand { const char* name; CommandFn run; bool root; }; // `tool name ...`; argv[0] becomes the name

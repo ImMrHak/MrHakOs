@@ -60,7 +60,9 @@ void allowSuspend(bool on);
 // the prompt is idle never makes the user wait.
 void setBackgroundWork(bool on);
 void mouseStart();                  // look for a PS/2 mouse
-void rebootMachine() __attribute__((noreturn));
+void rebootMachine() __attribute__((noreturn)); // at once, for a system that is broken; else eraseMemory
+struct AcpiPlan;
+void resetComputer(const AcpiPlan& plan) __attribute__((noreturn));
 // Poll the i8042/8042-compatible keyboard data port. This is important on
 // real hardware/GRUB boots where USB legacy keyboard emulation may place USB
 // HID keystrokes in the PS/2-compatible controller but IRQ1 is not delivered.

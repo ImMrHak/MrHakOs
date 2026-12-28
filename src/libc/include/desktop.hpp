@@ -5,7 +5,7 @@
 #include <vga.hpp>
 
 // The desktop: wallpaper, bar, dock, icons, windows, menus and the login screen. Only on graphical screens; a text screen has one terminal.
-enum DeskKey { DESK_MENU, DESK_FULL, DESK_NEW, DESK_NEXT, DESK_BEFORE, DESK_LOCK, DESK_TASKS, DESK_BACK, DESK_FORWARD, DESK_SWITCH, DESK_CLOSE, DESK_TAB };
+enum DeskKey { DESK_MENU, DESK_FULL, DESK_NEW, DESK_NEXT, DESK_BEFORE, DESK_LOCK, DESK_TASKS, DESK_BACK, DESK_FORWARD, DESK_SWITCH, DESK_CLOSE, DESK_CONTEXT, DESK_TAB };
 
 bool deskFits(const Vga* screen);   // is there room for it?
 void deskPrepare(Vga* screen);      // the wallpaper, while the boot animation still runs
@@ -22,7 +22,7 @@ void deskBrowser(const char* url, bool direct = false); // a new tab in the brow
 bool deskWebTab();                  // this program runs in such a tab
 extern char* g_browserStart;        // what a new browser opens first; it frees it
 void deskGoodbye(const char* text); // the last screen
-void systemOff();                   // system.cpp: these two with their sound
+void systemOff() __attribute__((noreturn)); // system.cpp: these two with their sound, and memory is erased
 void restartNow() __attribute__((noreturn));
 enum { WIFI_SCAN = 1, WIFI_JOIN, WIFI_LEAVE };
 const char* wifiProblem();          // why there is no Wi-Fi here, or null

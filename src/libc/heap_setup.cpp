@@ -1,4 +1,5 @@
 #include <heap.hpp>
+#include <erase.hpp>
 #include <io.hpp>
 #include <memory.hpp>
 #include <serial.hpp>
@@ -31,7 +32,39 @@ struct Piece { uint64_t from, to; };
 static const int PIECES = 128;
 static Piece g_pieces[PIECES];
 
+// All of the usable memory, for eraseMemory: kept in order, pieces that touch are one.
+static RamSpan g_spans[SPANS];
+static int g_spanCount = 0;
+static void addSpan(uint64_t from, uint64_t to) {
+    from = (from + 4095) & ~4095ull;
+    to &= ~4095ull;
+    if (from < 4096) from = 4096;       // the BIOS keeps its own notes there
+    if (sizeof(void*) == 4 && to > 0xFFFFF000u) to = 0xFFFFF000u;
+    if (from >= to) return;
+    int at = 0;
+    while (at < g_spanCount && g_spans[at].to < from) at++;
+    int end = at;
+    for (; end < g_spanCount && g_spans[end].from <= to; end++) {
+        if (g_spans[end].from < from) from = g_spans[end].from;
+        if (g_spans[end].to > to) to = g_spans[end].to;
+    }
+    if (end == at) {
+        if (g_spanCount == SPANS) return;
+        for (int i = g_spanCount++; i > at; i--) g_spans[i] = g_spans[i - 1];
+    } else {
+        for (int i = end; i < g_spanCount; i++) g_spans[at + 1 + i - end] = g_spans[i];
+        g_spanCount -= end - at - 1;
+    }
+    g_spans[at] = {from, to};
+}
+int ramSpans(RamSpan* out) {
+    for (int i = 0; i < g_spanCount; i++) out[i] = g_spans[i];
+    return g_spanCount;
+}
+
 uint32_t heapSetup(uintptr_t mbi) {
+    // The kernel's own variables, in case the list below leaves them out.
+    addSpan(getKernelMemoryStatus().rodataEnd, getKernelMemoryStatus().bssEnd + 4095);
     uint64_t start = 0, end = 0, totalKiB = 0, base = HEAP_BASE;
 #ifdef __x86_64__
     // The GRUB loader holds the page tables and the Wi-Fi firmware, and can reach higher.
@@ -52,6 +85,7 @@ uint32_t heapSetup(uintptr_t mbi) {
                     if (*reinterpret_cast<uint32_t*>(e + 16) != 1) continue; // not usable RAM
                     totalKiB += n >> 10;
                     uint64_t b = a + n;
+                    addSpan(a, b);
                     if (a < base) a = base;
                     if (a < 1ull << 32 && b > HEAP_TOP) b = HEAP_TOP;
                     if (b <= a) continue;
@@ -105,6 +139,9 @@ uint32_t heapSetup(uintptr_t mbi) {
         while (good + 0x800000 <= end && isRam(static_cast<uintptr_t>(good)) && isRam(static_cast<uintptr_t>(good + 0x700000))) good += 0x800000;
         while (good + 0x100000 <= end && isRam(static_cast<uintptr_t>(good))) good += 0x100000;
         heapInit(false, static_cast<uintptr_t>(start), static_cast<uintptr_t>(good));
+        uint32_t low = static_cast<uint32_t>(*reinterpret_cast<volatile uint16_t*>(static_cast<uintptr_t>(0x413))) << 10; // the BIOS counts what is free below 640 KiB
+        if (low >= 0x80000 && low <= 0xA0000) addSpan(0x1000, low);
+        addSpan(0x100000, good);
     }
     Serial::writeString(heapStats().total ? "[memory] kernel heap ready at 0x" : "[memory] WARNING: no RAM found for the heap at 0x");
     Serial::writeHex32(static_cast<uint32_t>(start));

@@ -89,12 +89,12 @@ void humanSize(char* t, uint32_t cap, uint64_t n) {
 // ---------------------------------------------------------------------------
 static void modeText(const Node* n, char t[11]) {
     static const char BITS[] = "rwxrwxrwx";
-    t[0] = n->dir ? 'd' : '-';
+    t[0] = n->dir ? 'd' : n->link ? 'l' : '-';
     for (int i = 0; i < 9; i++) t[1 + i] = n->mode & (0400 >> i) ? BITS[i] : '-';
     if (n->mode & 01000) t[9] = n->mode & 1 ? 't' : 'T';
     t[10] = '\0';
 }
-static const char* nodeColor(const Node* n) { return !outIsTerminal() ? "" : n->dir ? "\033[1;34m" : n->mode & 0111 ? "\033[1;32m" : ""; }
+static const char* nodeColor(const Node* n) { return !outIsTerminal() ? "" : n->dir ? "\033[1;34m" : n->link ? "\033[1;36m" : n->mode & 0111 ? "\033[1;32m" : ""; }
 static uint64_t nodeSize(const Node* n) { return n->dir ? 4096 : n->data.len; }
 
 static void lsLong(const Node* n, const char* name, bool human) {
@@ -105,7 +105,7 @@ static void lsLong(const Node* n, const char* name, bool human) {
     out("%s 1 %-4s %-4s %8s %s %2d ", mode, userName(n->uid), groupName(n->gid), size, MONTHS[t.month - 1], t.day);
     if (clockUnixTime() - n->mtime > 180 * 86400) out("%5d ", t.year); else out("%02d:%02d ", t.hour, t.minute);
     const char* color = nodeColor(n);
-    out("%s%s%s\n", color, name, *color ? "\033[0m" : "");
+    out("%s%s%s%s%s\n", color, name, *color ? "\033[0m" : "", n->link ? " -> " : "", n->link ? n->data.text() : "");
 }
 
 static bool mayList(const char* command, const Node* dir, const char* name) {
@@ -880,15 +880,16 @@ static int cmdSeq(int argc, char** argv) {
     return 0;
 }
 
-static int hashFiles(int argc, char** argv, int kind) { // 1, 256, 384
+static int hashFiles(int argc, char** argv, int kind) { // 1, 5, 256, 384
     int status = 0;
     for (int i = 1; i == 1 || i < argc; i++) {
         Buffer b;
         uint8_t h[48];
         if (!readInput(argv[0], i < argc ? i + 1 : i, argv, i, b)) { status = 1; b.release(); continue; }
         const uint8_t* d = reinterpret_cast<const uint8_t*>(b.text());
-        uint32_t n = static_cast<uint32_t>(b.len), size = kind == 1 ? 20 : kind / 8;
+        uint32_t n = static_cast<uint32_t>(b.len), size = kind == 1 ? 20 : kind == 5 ? 16 : kind / 8;
         if (kind == 1) sha1(d, n, h);
+        else if (kind == 5) { Md5Ctx c; md5_init(&c); md5_update(&c, d, n); md5_final(&c, h); }
         else { HashCtx c; hash_init(&c, kind == 384 ? HASH_SHA384 : HASH_SHA256); hash_update(&c, d, n); hash_final(&c, h); }
         for (uint32_t k = 0; k < size; k++) out("%02x", h[k]);
         out("  %s\n", i < argc ? argv[i] : "-");
@@ -899,7 +900,7 @@ static int hashFiles(int argc, char** argv, int kind) { // 1, 256, 384
 static int cmdHash(int argc, char** argv) {
     int bits = 256;
     if (argc > 1 && strcmp(argv[1], "-a") == 0) {
-        bits = argc < 3 ? 0 : strcmp(argv[2], "sha1") == 0 ? 1 : strcmp(argv[2], "sha256") == 0 ? 256 : strcmp(argv[2], "sha384") == 0 ? 384 : 0;
+        bits = argc < 3 ? 0 : strcmp(argv[2], "sha1") == 0 ? 1 : strcmp(argv[2], "md5") == 0 ? 5 : strcmp(argv[2], "sha256") == 0 ? 256 : strcmp(argv[2], "sha384") == 0 ? 384 : 0;
         if (!bits) return usageError("hash");
         argc -= 2;
         argv += 2;
@@ -1124,7 +1125,7 @@ const Command CORE_COMMANDS[] = {
     {"seq", cmdSeq, "seq [FIRST [STEP]] LAST", "print a sequence of numbers", G_TEXT},
     {"less", cmdLess, "less [FILE]", "view text page by page", G_FILES},
     {"nano", cmdNano, "nano [FILE]", "edit a text file", G_FILES},
-    {"hash", cmdHash, "hash [-a sha1|sha256|sha384] [FILE...]", "print checksums (SHA-256 unless told otherwise)", G_TEXT},
+    {"hash", cmdHash, "hash [-a md5|sha1|sha256|sha384] [FILE...]", "print checksums (SHA-256 unless told otherwise)", G_TEXT},
     {"base64", cmdBase64, "base64 [-d] [FILE]", "encode or decode base64", G_TEXT},
     {"hexdump", cmdHexdump, "hexdump [-C] [FILE]", "show bytes in hexadecimal", G_TEXT},
     {"basename", cmdBasename, "basename PATH [SUFFIX]", "strip the directory from a path", G_TEXT},

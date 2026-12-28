@@ -2,6 +2,7 @@
 #include <console.hpp>
 #include <heap.hpp>
 #include <interrupts.hpp>
+#include <linux.hpp>
 #include <serial.hpp>
 #include <string.hpp>
 
@@ -82,6 +83,7 @@ static const int SAVED = 4;
 
 static void start() {
     loadLocals(g_current);
+    linuxSwitched(g_current);
     g_current->entry(g_current->arg);
     g_current->state = TASK_DONE;
     for (;;) taskYield();
@@ -163,6 +165,7 @@ static void switchTo(Task* to) {
     switchStacks(&from->sp, to->sp);
     // Back again: whoever switched here has set g_current to us.
     loadLocals(g_current);
+    linuxSwitched(g_current);
 }
 
 static void enter(Task* to) { if (g_boot.locals && !g_noSwitch) switchTo(to); }

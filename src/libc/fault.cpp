@@ -1,6 +1,8 @@
+#include <erase.hpp>
 #include <cpu.hpp>
 #include <desktop.hpp>
 #include <interrupts.hpp>
+#include <linux.hpp>
 #include <io.hpp>
 #include <serial.hpp>
 #include <string.hpp>
@@ -13,13 +15,6 @@
 // then the screen says so.
 // References: Intel SDM volume 3, chapters 6 (exceptions) and 8 (task state).
 extern "C" char msrReadAt[], msrWriteAt[];
-struct Regs {
-#if defined(__x86_64__)
-    uint64_t r15, r14, r13, r12, r11, r10, r9, r8, bp, di, si, dx, cx, bx, ax, kind, error, ip, cs, flags, sp, ss;
-#else
-    uint32_t di, si, bp, unused, bx, dx, cx, ax, kind, error, ip, cs, flags; // sp follows only after a change of rings
-#endif
-};
 static char g_what[160];
 extern uint8_t __text_start, __text_end;
 static bool isKernelCode(uintptr_t a) { return a > reinterpret_cast<uintptr_t>(&__text_start) && a < reinterpret_cast<uintptr_t>(&__text_end); }
@@ -82,7 +77,7 @@ extern "C" void faultHandler(Regs* r) {
     }
     deskGoodbye("MrHakOS made a mistake and has to restart");
     for (uint32_t i = 0; i < 12000000; i++) io_wait(); // about 12 seconds
-    rebootMachine();
+    eraseMemory(false);
 }
 
 #define PLAIN(n) ".globl fault" #n "\nfault" #n ": " PUSH " $0\n" PUSH " $" #n "\njmp faultAll\n"
@@ -91,7 +86,12 @@ extern "C" void faultHandler(Regs* r) {
 #define PUSH "pushq"
 asm(".text\n" PLAIN(0) PLAIN(6) PLAIN(7) CODED(8) CODED(10) CODED(11) CODED(12) CODED(13) CODED(14) PLAIN(16) CODED(17) PLAIN(19)
     "faultAll:\npush %rax\npush %rbx\npush %rcx\npush %rdx\npush %rsi\npush %rdi\npush %rbp\npush %r8\npush %r9\npush %r10\npush %r11\npush %r12\npush %r13\npush %r14\npush %r15\n"
-    "mov %rsp, %rdi\ncld\ncall faultHandler\n"
+    // From a program: go on with the stack of its task, where one may wait.
+    "testb $3, 144(%rsp)\njz 1f\n"
+    "mov linuxKernelCr3(%rip), %rax\nmov %rax, %cr3\n"
+    "mov %rsp, %rsi\nmov linuxStack(%rip), %rdi\nsub $176, %rdi\nmov %rdi, %rsp\nmov $22, %ecx\ncld\nrep movsq\n"
+    "mov %rsp, %rdi\ncall linuxFault\nmov %rsp, %rdi\njmp linuxReturn\n"
+    "1: mov %rsp, %rdi\ncld\ncall faultHandler\n"
     "pop %r15\npop %r14\npop %r13\npop %r12\npop %r11\npop %r10\npop %r9\npop %r8\npop %rbp\npop %rdi\npop %rsi\npop %rdx\npop %rcx\npop %rbx\npop %rax\nadd $16, %rsp\niretq\n");
 #else
 #define PUSH "pushl"
@@ -114,7 +114,7 @@ void* faultEntry(int n) {
 // A stack of its own for these, as the one in use may be what is broken.
 static uint8_t g_faultStack[8192] __attribute__((aligned(16)));
 static uint32_t g_state[26];                        // the task state: only its first interrupt stack counts
-static uint64_t g_table[16] __attribute__((aligned(16)));
+static uint64_t g_table[18] __attribute__((aligned(16)));
 bool faultStack() {
     struct { uint16_t limit; uint64_t base; } __attribute__((packed)) now;
     asm volatile("sgdt %0" : "=m"(now));
@@ -126,9 +126,15 @@ bool faultStack() {
     g_state[25] = sizeof(g_state) << 16;            // no map of ports
     g_table[n] = (sizeof(g_state) - 1) | (at & 0xFFFFFF) << 16 | 0x89ull << 40 | (at >> 24 & 0xFF) << 56;
     g_table[n + 1] = at >> 32;
-    now.limit = static_cast<uint16_t>((n + 2) * 8 - 1);
+    g_table[n + 2] = 0x00AF9A000000FFFFull;         // the kernel's own pair again, side by side as `syscall` wants it
+    g_table[n + 3] = 0x00AF92000000FFFFull;
+    g_table[n + 4] = 0x00CFF2000000FFFFull;         // for programs: data, code
+    g_table[n + 5] = 0x00AFFA000000FFFFull;
+    linuxKernelCode = static_cast<uint16_t>((n + 2) * 8);
+    now.limit = static_cast<uint16_t>((n + 6) * 8 - 1);
     now.base = reinterpret_cast<uint64_t>(g_table);
     asm volatile("lgdt %0\nltr %1" : : "m"(now), "r"(static_cast<uint16_t>(n * 8)));
     return true;
 }
+void faultStackFor(uint64_t top) { g_state[1] = static_cast<uint32_t>(top); g_state[2] = static_cast<uint32_t>(top >> 32); } // where interrupts of a program go
 #endif

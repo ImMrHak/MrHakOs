@@ -298,6 +298,7 @@ static bool processKeyboardScancode(uint8_t scancode) {
         extended_scancode = false;
         if (scancode == 0x1D || scancode == 0x9D) ctrl_pressed = scancode == 0x1D; // right Ctrl
         if (scancode == 0x5B || scancode == 0x5C) { deskKey(DESK_MENU); return false; }
+        if (scancode == 0x5D) { deskKey(DESK_CONTEXT); return false; } // the Menu key
         if (scancode == 0x49 && shift_pressed) { deskKey(DESK_BACK); return false; }
         if (scancode == 0x51 && shift_pressed) { deskKey(DESK_FORWARD); return false; }
         if (scancode & 0x80) {
@@ -338,6 +339,7 @@ static bool processKeyboardScancode(uint8_t scancode) {
         return false;
     }
     if (scancode == 0x38 || scancode == 0xB8) { alt_pressed = scancode == 0x38; return false; }
+    if (scancode == 0x44 && shift_pressed) { deskKey(DESK_CONTEXT); return false; }  // Shift+F10
     if (scancode == 0x57) { deskKey(DESK_FULL); return false; }                       // F11
     if (ctrl_pressed && shift_pressed && scancode == 0x01 && deskKey(DESK_TASKS)) return false; // Ctrl+Shift+Esc
     if (ctrl_pressed && scancode == 0x0F && deskKey(shift_pressed ? DESK_BEFORE : DESK_NEXT)) return false; // Ctrl+Tab
@@ -616,8 +618,13 @@ void mouseStart() {
 }
 
 void rebootMachine() {
+    AcpiPlan plan;
+    acpiPlan(plan);
+    resetComputer(plan);
+}
+void resetComputer(const AcpiPlan& plan) { // touches no variables: memory may be erased already
     asm volatile("cli");
-    acpiReset();
+    acpiReset(plan);
     for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) {}
     outb(0x64, 0xFE);                    // keyboard controller reset line
     for (volatile int i = 0; i < 1000000; i = i + 1) {}

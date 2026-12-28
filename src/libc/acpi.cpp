@@ -55,43 +55,58 @@ static bool writeRegister(const uint8_t* gas, uint8_t value) {
 }
 static void settle() { for (volatile int i = 0; i < 30000000; i = i + 1) {} }
 
-void acpiPowerOff() {
+void acpiPlan(AcpiPlan& plan) {
+    memset(&plan, 0, sizeof(plan));
     if (!g_fadt) return;
-    uint32_t len = get32(g_fadt + 4);
+    uint32_t len = get32(g_fadt + 4), flags = len >= 116 ? get32(g_fadt + 112) : 0;
+    if (len >= 129 && flags & 1u << 10) {
+        memcpy(plan.reset, g_fadt + 116, 12);
+        plan.resetValue = g_fadt[128];
+        plan.canReset = true;
+    }
     const uint8_t* dsdt = len >= 148 && get64(g_fadt + 140) ? at(get64(g_fadt + 140)) : at(get32(g_fadt + 40));
     if (!dsdt) return;
     // Name(_S5_, Package { typeA, typeB, ... }) says what to write.
-    uint32_t size = get32(dsdt + 4), value[2] = {};
-    bool found = false;
-    for (uint32_t i = 36; i + 16 < size && !found; i++) {
+    uint32_t size = get32(dsdt + 4);
+    for (uint32_t i = 36; i + 16 < size && !plan.canOff; i++) {
         if (memcmp(dsdt + i, "_S5_\x12", 5)) continue;
         const uint8_t* p = dsdt + i + 5;
         p += (*p >> 6) + 2;         // length, number of elements
-        for (uint32_t& v : value) {
+        for (uint8_t& v : plan.value) {
             if (*p == 0x0A) { v = p[1]; p += 2; }
             else v = *p++ & 1;      // the constants 0 and 1
         }
-        found = true;
+        plan.canOff = true;
     }
-    if (!found) return;
-    if (len >= 256 && get32(g_fadt + 112) & 1u << 20) { // "hardware-reduced": one sleep register
-        writeRegister(g_fadt + 244, static_cast<uint8_t>(value[0] << 2 | 0x20));
+    if (len >= 256 && flags & 1u << 20) { // "hardware-reduced": one sleep register
+        memcpy(plan.sleep, g_fadt + 244, 12);
+        plan.sleepRegister = true;
+    }
+    plan.portA = static_cast<uint16_t>(get32(g_fadt + 64));
+    plan.portB = static_cast<uint16_t>(get32(g_fadt + 68));
+    plan.smi = static_cast<uint16_t>(get32(g_fadt + 48));
+    plan.enable = g_fadt[52];
+}
+void acpiPowerOff(const AcpiPlan& plan) {
+    if (!plan.canOff) return;
+    if (plan.sleepRegister) {
+        writeRegister(plan.sleep, static_cast<uint8_t>(plan.value[0] << 2 | 0x20));
         settle();
         return;
     }
-    uint16_t a = static_cast<uint16_t>(get32(g_fadt + 64)), b = static_cast<uint16_t>(get32(g_fadt + 68)), smi = static_cast<uint16_t>(get32(g_fadt + 48));
+    uint16_t a = plan.portA, b = plan.portB;
     if (!a) return;
     asm volatile("cli"); // from here on ACPI events could interrupt without end
-    if (!(inw(a) & 1) && smi && g_fadt[52]) { // still in the firmware's own mode
-        outb(smi, g_fadt[52]);
+    if (!(inw(a) & 1) && plan.smi && plan.enable) { // still in the firmware's own mode
+        outb(plan.smi, plan.enable);
         for (int i = 0; i < 1000000 && !(inw(a) & 1); i++) io_wait(); // about a second
     }
-    outw(a, static_cast<uint16_t>((inw(a) & 0xC3FF) | value[0] << 10 | 1u << 13));
-    if (b) outw(b, static_cast<uint16_t>((inw(b) & 0xC3FF) | value[1] << 10 | 1u << 13));
+    outw(a, static_cast<uint16_t>((inw(a) & 0xC3FF) | plan.value[0] << 10 | 1u << 13));
+    if (b) outw(b, static_cast<uint16_t>((inw(b) & 0xC3FF) | plan.value[1] << 10 | 1u << 13));
     settle();
 }
-void acpiReset() {
-    if (g_fadt && get32(g_fadt + 4) >= 129 && get32(g_fadt + 112) & 1u << 10 && writeRegister(g_fadt + 116, g_fadt[128])) settle();
+void acpiReset(const AcpiPlan& plan) {
+    if (plan.canReset && writeRegister(plan.reset, plan.resetValue)) settle();
 }
 
 // ---------------------------------------------------------------------------

@@ -16,8 +16,12 @@ struct Grid {
     int64_t scrolled;                   // lines that ever scrolled off
     int64_t markFrom, markTo;           // selected cells: line * 1024 + column, line counted from the first ever
     bool marked;
+    int top, bottom;                    // lines that scroll; bottom 0: all of them
+    uint32_t* aside;                    // the text behind a full-screen program
+    int asideX, asideY;
 };
 struct Rect { int x, y, w, h; };
+struct Glass { uintptr_t base; uint32_t pitch, height, colour; uint8_t bytes; }; // the framebuffer itself; colour as it wants it
 
 // The text screen: a grid of cells kept in RAM and drawn on a linear
 // framebuffer at the panel's own resolution, or on the VGA text buffer when
@@ -44,6 +48,7 @@ public:
     bool cellAt(int px, int py, int* col, int* row) const;
     int64_t markAt(int col, int row) const { return (front->scrolled + row - front->viewBack) * 1024 + col; }
     uint32_t markedCell(int64_t mark) const; // 0: no longer there
+    Glass glass(uint32_t rgb) const { return {reinterpret_cast<uintptr_t>(base), pitch, height, base ? device(rgb) : 0, bytes}; }
     bool graphical() const { return base != nullptr; }
     uint32_t pixelWidth() const { return width; }
     uint32_t pixelHeight() const { return height; }
@@ -52,6 +57,13 @@ public:
     void clear();
     void putChar(uint32_t c);           // a Unicode character, or \n \r \b \t
     void erase(int fromX, int fromY, int toX, int toY); // up to, not including, the end
+    // For full-screen programs.
+    void region(int top, int bottom) { g->top = top; g->bottom = bottom; }
+    void shift(int from, int to, int n);    // move the lines [from, to) down by n; negative: up
+    void shiftCells(int n);                 // the rest of the line to the right by n; negative: left
+    void lineUp() { if (g->y == g->top) shift(g->top, g->bottom ? g->bottom : rows, 1); else if (g->y) g->y--; dirty = true; }
+    void other(bool on);                    // the second screen, which leaves the text alone
+    void calm() { other(false); g->top = g->bottom = 0; g->cursor = true; dirty = true; }
     int get_x() const { return g->x; }
     int get_y() const { return g->y; }
     void set_xy(int x, int y);

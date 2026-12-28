@@ -4,15 +4,22 @@ global isr_timer
 global isr_keyboard
 extern isr_timer_handler
 extern isr_keyboard_handler
+extern linuxTick
+extern linuxReturn
+extern linuxKernelCr3
+extern linuxStack
 
+; The same order as in fault.cpp and linux.cpp (struct Regs).
 %macro PUSH_REGS 0
+    push qword 0
+    push qword 32
     push rax
+    push rbx
     push rcx
     push rdx
-    push rbx
-    push rbp
     push rsi
     push rdi
+    push rbp
     push r8
     push r9
     push r10
@@ -21,6 +28,7 @@ extern isr_keyboard_handler
     push r13
     push r14
     push r15
+    cld
 %endmacro
 
 %macro POP_REGS 0
@@ -32,23 +40,53 @@ extern isr_keyboard_handler
     pop r10
     pop r9
     pop r8
+    pop rbp
     pop rdi
     pop rsi
-    pop rbp
-    pop rbx
     pop rdx
     pop rcx
+    pop rbx
     pop rax
+    add rsp, 16
+%endmacro
+
+; A program was running, not the kernel: change to the kernel's memory and go on with
+; the stack of the task, where one may wait.
+%macro FROM_PROGRAM 0
+    mov rax, [rel linuxKernelCr3]
+    mov cr3, rax
+    mov rsi, rsp
+    mov rdi, [rel linuxStack]
+    sub rdi, 176
+    mov rsp, rdi
+    mov ecx, 22
+    rep movsq
 %endmacro
 
 isr_timer:
     PUSH_REGS
+    test byte [rsp + 18 * 8], 3
+    jnz .program
     call isr_timer_handler
     POP_REGS
     iretq
+.program:
+    FROM_PROGRAM
+    call isr_timer_handler
+    mov rdi, rsp
+    call linuxTick
+    mov rdi, rsp
+    jmp linuxReturn
 
 isr_keyboard:
     PUSH_REGS
+    test byte [rsp + 18 * 8], 3
+    jnz .program
     call isr_keyboard_handler
     POP_REGS
     iretq
+.program:
+    FROM_PROGRAM
+    call isr_keyboard_handler
+    mov rdi, rsp
+    jmp linuxReturn

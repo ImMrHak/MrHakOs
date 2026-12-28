@@ -5,6 +5,7 @@
 #include <kernel.hpp>
 #include <serial.hpp>
 #include <spoof.hpp>
+#include <task.hpp>
 #include <text.hpp>
 
 // The standard directory layout and the files the kernel generates on reading.
@@ -13,8 +14,8 @@ static void procUptime(Buffer& b) { uint32_t ms = timerMillis(); appendFormat(b,
 static void procVersion(Buffer& b) { appendFormat(b, "MrHakOS version %s (%s) %s\n", MRHAKOS_VERSION, __VERSION__, __DATE__); }
 static void procMeminfo(Buffer& b) {
     HeapStats h = heapStats();
-    appendFormat(b, "InstalledRam:   %8u kB\nMemTotal:       %8u kB\nMemFree:        %8u kB\nMemPeak:        %8u kB\n", g_ramKiB,
-        static_cast<uint32_t>(h.total >> 10), static_cast<uint32_t>((h.total - h.used) >> 10), static_cast<uint32_t>(h.peak >> 10));
+    appendFormat(b, "InstalledRam:   %8u kB\nMemTotal:       %8u kB\nMemFree:        %8u kB\nMemPeak:        %8u kB\nMemAvailable:   %8u kB\nBuffers:               0 kB\nCached:                0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n", g_ramKiB,
+        static_cast<uint32_t>(h.total >> 10), static_cast<uint32_t>((h.total - h.used) >> 10), static_cast<uint32_t>(h.peak >> 10), static_cast<uint32_t>((h.total - h.used) >> 10));
 }
 static void procCpuinfo(Buffer& b) {
     const SystemSpoofProfile& p = getSpoofProfile();
@@ -45,12 +46,21 @@ static void devLogRead(Buffer& b) {
     b.append(c, cLen);
 }
 
+static void procStat(Buffer& b) { // in hundredths of a second
+    uint32_t all = timerMillis() / 10, busy = 0;
+    for (Task* t = taskFirst(); t; t = t->next) if (t->user) busy += taskMillis(t) / 10;
+    if (busy > all) busy = all;
+    for (int i = 0; i < 2; i++) appendFormat(b, "cpu%s %u 0 0 %u 0 0 0 0 0 0\n", i ? "0" : " ", busy, all - busy);
+    appendFormat(b, "btime %u\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n", static_cast<uint32_t>(clockUnixTime()) - timerMillis() / 1000);
+}
+static void procLoad(Buffer& b) { b.append("0.00 0.00 0.00 1/1 1\n"); }
+
 void systemFiles() {
     static const char* const DIRS[] = {"/bin", "/dev", "/etc/ssl/certs", "/home", "/proc/net", "/root", "/tmp", "/usr/bin", "/var/log"};
     for (const char* d : DIRS) g_fs.mkdir(d, true);
     static const struct { const char* path; void (*read)(Buffer&); uint16_t mode; void (*sink)(const char*, size_t); } FILES[] = {
         {"/proc/uptime", procUptime, 0444, nullptr}, {"/proc/version", procVersion, 0444, nullptr}, {"/proc/meminfo", procMeminfo, 0444, nullptr}, {"/proc/cpuinfo", procCpuinfo, 0444, nullptr},
-        {"/proc/mounts", procMounts, 0444, nullptr}, {"/proc/net/dev", procNetDev, 0444, nullptr},
+        {"/proc/stat", procStat, 0444, nullptr}, {"/proc/loadavg", procLoad, 0444, nullptr}, {"/proc/mounts", procMounts, 0444, nullptr}, {"/proc/net/dev", procNetDev, 0444, nullptr},
         {"/dev/ttyS0", nullptr, 0666, devSerial}, {"/dev/kmsg", devLogRead, 0644, devLog},
         {"/dev/null", nullptr, 0666, nullptr}, {"/dev/zero", devZero, 0666, nullptr}, {"/dev/urandom", devRandom, 0666, nullptr}, {"/dev/random", devRandom, 0666, nullptr}};
     for (auto& f : FILES) g_fs.addSpecial(f.path, f.read, f.mode, f.sink);

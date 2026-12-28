@@ -21,6 +21,10 @@ struct AsRoot { // for the system's own reads of protected files
 struct Node {
     char* name;
     bool dir;
+    bool link;              // a symbolic link: data holds the path it stands for
+    bool gone;              // deleted, but a program still has it open
+    uint32_t opens;         // Linux programs that use it
+    uint32_t ino;           // a number of its own
     uint16_t mode;          // permission bits; 01000 = only owners may delete inside
     uint16_t uid, gid;
     uint16_t users;         // tasks that have it as their current directory
@@ -55,7 +59,10 @@ public:
 
     // All functions that can fail return null on success or a message in the
     // usual Unix wording ("No such file or directory").
-    Node* find(const char* path) const;
+    Node* find(const char* path, bool follow = true) const; // follow: also a link at the very end
+    const char* symlink(const char* target, const char* path);
+    static void hold(Node* n) { n->opens++; }
+    void drop(Node* n);     // the counterpart: a deleted one goes away with its last user
     const char* chdir(const char* path);
     const char* mkdir(const char* path, bool parents = false);
     const char* remove(const char* path, bool recursive);
@@ -85,6 +92,7 @@ private:
     mutable bool denied;
     uint32_t nodes;
 
+    Node* walk(Node* at, const char* path, bool follow, int depth) const;
     Node* lookup(const Node* dir, const char* name, uint32_t len) const;
     // Directory that holds (or would hold) path's last component.
     const char* findParent(const char* path, Node** dir, char* name) const;

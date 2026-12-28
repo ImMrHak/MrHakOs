@@ -2,6 +2,7 @@
 #include <console.hpp>
 #include <filesystem.hpp>
 #include <interrupts.hpp>
+#include <linux.hpp>
 #include <kernel.hpp>
 #include <serial.hpp>
 #include <string.hpp>
@@ -113,7 +114,7 @@ static bool nameChar(char c) { return nameStart(c) || (c >= '0' && c <= '9'); }
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
-static const Command* const TABLES[] = {CORE_COMMANDS, NET_COMMANDS, USER_COMMANDS, SYSTEM_COMMANDS, SOUND_COMMANDS};
+static const Command* const TABLES[] = {CORE_COMMANDS, NET_COMMANDS, USER_COMMANDS, SYSTEM_COMMANDS, SOUND_COMMANDS, UNIX_COMMANDS};
 const Command* findCommand(const char* name) {
     for (const Command* t : TABLES) for (; t->name; t++) if (strcmp(t->name, name) == 0) return t;
     return nullptr;
@@ -137,10 +138,10 @@ static const char* knownAs(const char* name) {
         {"wget", "curl -O"}, {"udp", "nc -u"}, {"tcp", "nc"}, {"socks5", "curl -x"}, {"ntpdate", "sudo date sync"}, {"timedatectl", "date source"},
         {"update-ca-certificates", "sudo sys certificates update"}, {"trust", "sys certificates"}, {"iwconfig", "wifi"}, {"iw", "wifi"}, {"nmcli", "wifi"},
         {"wifiscan", "wifi scan"}, {"wifilist", "wifi"}, {"wificonnect", "sudo wifi connect NAME"}, {"wifidisconnect", "sudo wifi disconnect"},
-        {"uname", "sys"}, {"arch", "sys"}, {"uptime", "sys"}, {"mrhakos", "sys"}, {"neofetch", "sys"}, {"fastfetch", "sys"}, {"free", "sys memory"}, {"df", "sys memory"}, {"meminfo", "sys security"}, {"lscpu", "sys processor"},
+        {"mrhakos", "sys"}, {"fastfetch", "sys"}, {"meminfo", "sys security"}, 
         {"lspci", "sys devices"}, {"lsusb", "sys devices"}, {"kbd", "sys devices"}, {"dmesg", "sys log"}, {"spoof", "sys identity"}, {"hostname", "sys name"},
-        {"whoami", "user"}, {"id", "user"}, {"su", "user switch"}, {"passwd", "user password"}, {"useradd", "sudo user add NAME"}, {"userdel", "sudo user remove NAME"},
-        {"sha1sum", "hash -a sha1"}, {"sha256sum", "hash"}, {"sha384sum", "hash -a sha384"}, {"more", "less"}, {"man", "help NAME"}, {"vi", "nano"}, {"vim", "nano"}, {"poweroff", "shutdown"}, {"halt", "shutdown"}, {"ps", "top list"}, {"htop", "top"}, {"btop", "top"}, {"taskmgr", "top"}, {"cls", "clear"}, {"dir", "ls"}};
+        {"su", "user switch"}, {"passwd", "user password"}, {"useradd", "sudo user add NAME"}, {"userdel", "sudo user remove NAME"},
+        {"md5sum", "hash -a md5"}, {"sha1sum", "hash -a sha1"}, {"sha256sum", "hash"}, {"sha384sum", "hash -a sha384"}, {"more", "less"}, {"man", "help NAME"}, {"vi", "nano"}, {"vim", "nano"}, {"poweroff", "shutdown"}, {"halt", "shutdown"}, {"htop", "top"}, {"btop", "top"}, {"taskmgr", "top"}, {"cls", "clear"}, {"dir", "ls"}};
     for (auto& o : OTHER) if (strcmp(o[0], name) == 0) return o[1];
     return nullptr;
 }
@@ -781,9 +782,72 @@ bool shellKnows(const char* name) {
     static const char* const WORDS[] = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "!", "[", ".", ":", "command", "sh"};
     for (const char* b : BUILTINS) if (strcmp(b, name) == 0) return true;
     for (const char* w : WORDS) if (strcmp(w, name) == 0) return true;
-    return findCommand(name) || findPair(g_aliases, name) || findPair(g_functions, name);
+    char at[256];
+    return linuxFind(name, at, sizeof(at)) || findCommand(name) || knownAs(name) || findPair(g_aliases, name) || findPair(g_functions, name);
 }
 static int runBuiltin(int argc, char** argv, bool* handled);
+
+// A program for Linux, or a script that names one in its first line.
+static bool isProgram(const Node* n) { return linuxProgram(n) || (n && !n->dir && n->data.len > 2 && n->data.data[0] == '#' && n->data.data[1] == '!'); }
+static int runProgram(const char* path, int argc, char** argv) {
+    Node* n = g_fs.find(path);
+    if (!linuxProgram(n)) { // is its interpreter there? The system's own shell stands in for sh
+        char line[200];
+        size_t k = 2, w = 0;
+        while (k < n->data.len && n->data.data[k] == ' ') k++;
+        while (k < n->data.len && n->data.data[k] != '\n' && w + 1 < sizeof(line)) line[w++] = n->data.data[k++];
+        while (w && (line[w - 1] == ' ' || line[w - 1] == '\r')) w--;
+        line[w] = '\0';
+        char* a = line;
+        while (*a && *a != ' ') a++;
+        if (*a) *a++ = '\0';
+        const char* name = FileSystem::baseName(line);
+        bool viaEnv = !strcmp(name, "env");
+        if (viaEnv) { while (startsWith(a, "-S ")) a += 3; name = a; while (*a && *a != ' ') a++; if (*a) *a++ = '\0'; }
+        bool shell = !strcmp(name, "sh") || !strcmp(name, "ash") || !strcmp(name, "bash") || !strcmp(name, "dash");
+        char at[256];
+        if (viaEnv || !linuxProgram(g_fs.find(line))) {
+            if (!linuxFind(name, at, sizeof(at))) {
+                if (shell) return runScript(path, argc, argv);
+                const char* pack = pkgHint(name);
+                if (pack) err("sh: %s: it needs %s, which is not installed. Get it with: sudo pkg install %s\n", argv[0], name, pack); else err("sh: %s: %s: No such interpreter\n", argv[0], name);
+                return 126;
+            }
+            Args all;
+            all.add(name);
+            if (*a) all.add(a);
+            all.add(path);
+            for (int i = 1; i < argc; i++) all.add(argv[i]);
+            int status = runProgram(at, all.n, all.v);
+            all.release();
+            return status;
+        }
+    }
+    int count = 0;
+    for (Pair* p = g_vars; p; p = p->next) if (p->exported) count++;
+    char** env = static_cast<char**>(kmalloc(static_cast<size_t>(count + 4) * sizeof(char*)));
+    if (!env) return 1;
+    int k = 0;
+    bool path_ = false;
+    for (Pair* p = g_vars; p && k < count; p = p->next) if (p->exported) {
+        if (!strcmp(p->name, "TERM")) continue;
+        if (!strcmp(p->name, "PATH")) path_ = true;
+        size_t n1 = strlen(p->name), n2 = strlen(p->value);
+        char* e = static_cast<char*>(kmalloc(n1 + n2 + 2));
+        if (!e) break;
+        memcpy(e, p->name, n1); e[n1] = '='; memcpy(e + n1 + 1, p->value, n2 + 1);
+        env[k++] = e;
+    }
+    env[k++] = duplicate("TERM=linux");
+    if (!path_) env[k++] = duplicate("PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    env[k] = nullptr;
+    const char* why = nullptr;
+    int status = linuxRun(path, argc, argv, env, &why);
+    for (int i = 0; i < k; i++) kfree(env[i]);
+    kfree(env);
+    if (status < 0) { err("sh: %s: %s\n", argv[0], why); return 126; }
+    return status;
+}
 
 static int callFunction(const char* source, int argc, char** argv);
 
@@ -793,19 +857,41 @@ static int runCommand(int argc, char** argv, bool functions = true) {
     int s = runBuiltin(argc, argv, &handled);
     if (handled) return s;
     const char* name = argv[0];
+    if (name[0] == '/' && isProgram(g_fs.find(name))) return runProgram(name, argc, argv);
     if (startsWith(name, "/usr/bin/") || startsWith(name, "/bin/") || startsWith(name, "/usr/sbin/") || startsWith(name, "/sbin/")) name = FileSystem::baseName(name);
     else if (findText(name, "/") && *findText(name, "/")) {
         Node* n = g_fs.find(name);
         if (!n) { err("sh: %s: %s\n", name, g_fs.missing()); return 127; }
         if (n->dir) { err("sh: %s: Is a directory\n", name); return 126; }
         if (!FileSystem::may(n, FileSystem::X | FileSystem::R)) { err("sh: %s: Permission denied\n", name); return 126; }
-        return runScript(name, argc, argv);
+        return isProgram(n) ? runProgram(name, argc, argv) : runScript(name, argc, argv);
     }
     const Command* c = findCommand(name);
+    char at[256];
+    if (linuxFind(name, at, sizeof(at))) {
+        // Something installed on purpose comes before a command of the system with its name,
+        // but not one of the many names of busybox, and never what controls the system.
+        Node* n = c ? g_fs.find(at, false) : nullptr;
+        bool shared = n && n->link && (findText(n->data.text(), "busybox") || findText(n->data.text(), "coreutils"));
+        if (!c || (c->group != G_SYSTEM && !shared)) return runProgram(at, argc, argv);
+    }
     if (!c) {
+        if (const char* pack = pkgHint(name)) { if (sizeof(void*) == 8) err("%s is not installed. Get it with: sudo pkg install %s\n", name, pack); else err("%s: only the 64-bit system can run this\n", name); return 127; }
         const char* here = knownAs(name);
-        err(here ? "%s: here this is `%s`\n" : "%s: command not found\n", name, here);
-        return 127;
+        if (!strcmp(name, "ip") && argc > 1) here = argv[1][0] == 'r' ? "net routes" : argv[1][0] == 'n' ? "net neighbors" : "net";
+        if (!here) { err("%s: command not found\n", name); return 127; }
+        if (findText(here, "NAME")) { err("%s: here this is `%s`\n", name, here); return 127; }
+        static const char* const ALONE[] = {"ip", "ifconfig", "ss", "netstat", "iwconfig", "iw", "nmcli", "lspci", "lsusb", "poweroff", "halt", "hostname"}; // their options mean nothing here
+        bool alone = false;
+        for (const char* o : ALONE) if (!strcmp(o, name)) alone = argc > 1 && (argv[1][0] == '-' || strcmp(name, "hostname"));
+        char words[64];
+        copyText(words, sizeof(words), here);
+        Args all;
+        for (char* w = words; *w;) { char* e = w; while (*e && *e != ' ') e++; bool more = *e; *e = '\0'; all.add(w); w = e + (more ? 1 : 0); }
+        for (int k = 1; k < argc && !alone; k++) all.add(argv[k]);
+        int status = runCommand(all.n, all.v, false);
+        all.release();
+        return status;
     }
     if (argc == 2 && strcmp(argv[1], "--help") == 0 && strcmp(name, "echo") && strcmp(name, "printf")) {
         out("%s - %s\nusage: %s\n", c->name, c->summary, c->usage);
@@ -1668,6 +1754,7 @@ static int jobCommand(int argc, char** argv) {
         for (; i < argc; i++) {
             uint32_t pid;
             bool system = false;
+            if (parseNumber(argv[i], &pid) && linuxSignal(static_cast<int>(pid), stop ? 19 : go ? 18 : !strcmp(sig, "9") || !strcmp(sig, "KILL") ? 9 : 15)) continue;
             if (parseNumber(argv[i], &pid)) { bool found = false; for (Task* t = taskFirst(); t; t = t->next) if (static_cast<uint32_t>(t->id) == pid) { found = true; system = true; for (Job* j = g_jobs; j; j = j->next) if (j->task == t) system = false; } if (!found) { err("sh: kill: (%s) - No such process\n", argv[i]); status = 1; continue; } }
             if (system) { err("sh: kill: (%s) - Operation not permitted: it belongs to the system\n", argv[i]); status = 1; continue; }
             Job* j = findJob(c, argv[i]);
@@ -1970,7 +2057,8 @@ static int runBuiltin(int argc, char** argv, bool* handled) {
         if (argc < 2) { err("sh: %s: filename argument required\n", c); return 2; }
         return runFile(argv[1], argc - 1, argv + 1, true);
     }
-    if (strcmp(c, "sh") == 0 || strcmp(c, "bash") == 0) {
+    char real[256];
+    if (strcmp(c, "sh") == 0 || (strcmp(c, "bash") == 0 && !linuxFind(c, real, sizeof(real)))) {
         if (argc > 2 && strcmp(argv[1], "-c") == 0) {
             if (tooDeep()) return 1;
             Subshell inner;
@@ -1980,6 +2068,10 @@ static int runBuiltin(int argc, char** argv, bool* handled) {
             int s = shellRun(argv[2]);
             inner.leave();
             return s;
+        }
+        if (argc > 1 && argv[1][0] == '-' && argv[1][1]) {
+            if (c[0] == 'b') err("bash: the complete bash is not installed. Get it with: sudo pkg install bash\n"); else err("usage: sh [-c COMMAND | FILE [ARGUMENT...]]\n");
+            return 2;
         }
         if (argc > 1) return runScript(argv[1], argc - 1, argv + 1);
         if (g_stdin) { Subshell inner; inner.enter(true); int s = shellRun(g_stdin->text()); inner.leave(); return s; }
@@ -2027,6 +2119,7 @@ static int runBuiltin(int argc, char** argv, bool* handled) {
         for (int i = 1; i < argc; i++) {
             if (argv[i][0] == '-') continue;
             bool own = false;
+            char at[256];
             for (const char* b : BUILTINS) if (strcmp(b, argv[i]) == 0) own = true;
             Pair* a = findPair(g_aliases, argv[i]);
             bool type = c[0] == 't';
@@ -2036,6 +2129,8 @@ static int runBuiltin(int argc, char** argv, bool* handled) {
             else if (own && type) out("%s is a shell builtin\n", argv[i]);
             else if (own && c[0] == 'c') out("%s\n", argv[i]);
             else if (findCommand(argv[i])) { if (type) out("%s is ", argv[i]); out("/usr/bin/%s\n", argv[i]); }
+            else if (linuxFind(argv[i], at, sizeof(at))) { if (type) out("%s is ", argv[i]); out("%s\n", at); }
+            else if (const char* here = knownAs(argv[i])) { if (type) out("%s is here `%s'\n", argv[i], here); else out("/usr/bin/%s\n", argv[i]); }
             else { if (type) err("sh: type: %s: not found\n", argv[i]); status = 1; }
         }
         return status;

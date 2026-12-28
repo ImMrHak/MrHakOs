@@ -4,6 +4,7 @@
 #include <filesystem.hpp>
 #include <heap.hpp>
 #include <kernel.hpp>
+#include <linux.hpp>
 #include <interrupts.hpp>
 #include <nettools.hpp>
 #include <serial.hpp>
@@ -136,6 +137,19 @@ static int collect(Task** list, Order order) {
     for (Task* t = taskFirst(); t && n < MOST; t = t->next) if (t->state != TASK_DONE) list[n++] = t;
     auto before = [&](const Task* a, const Task* b) {
         int d = order == BY_CPU ? b->share - a->share : order == BY_NAME ? strcmp(taskName(a), taskName(b)) : order == BY_TIME ? (a->cycles > b->cycles ? -1 : a->cycles < b->cycles) : 0;
+        return d ? d < 0 : a->id < b->id;
+    };
+    for (int i = 1; i < n; i++) for (int k = i; k && before(list[k], list[k - 1]); k--) { Task* t = list[k]; list[k] = list[k - 1]; list[k - 1] = t; }
+    return n;
+}
+const char* taskLabel(const Task* t) { return taskName(t); }
+int tasksCollect(Task** list, int most, int order) {
+    int n = 0;
+    auto memory = [](const Task* t) { uint32_t kb = 0; linuxTask(t, &kb, nullptr); return kb; };
+    auto share = [](const Task* t) { uint32_t s = t->share; linuxTask(t, nullptr, &s); return static_cast<int>(s); };
+    for (Task* t = taskFirst(); t && n < most; t = t->next) if (t->state != TASK_DONE && linuxTask(t, nullptr, nullptr)) list[n++] = t;
+    auto before = [&](const Task* a, const Task* b) {
+        int d = order == 0 ? share(b) - share(a) : order == 1 ? (a->cycles > b->cycles ? -1 : a->cycles < b->cycles) : order == 2 ? strcmp(taskName(a), taskName(b)) : order == 3 ? tabOf(b) - tabOf(a) : order == 4 ? (memory(a) > memory(b) ? -1 : memory(a) < memory(b)) : 0;
         return d ? d < 0 : a->id < b->id;
     };
     for (int i = 1; i < n; i++) for (int k = i; k && before(list[k], list[k - 1]); k--) { Task* t = list[k]; list[k] = list[k - 1]; list[k - 1] = t; }

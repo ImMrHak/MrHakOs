@@ -50,10 +50,8 @@ Node* FileSystem::lookup(const Node* dir, const char* name, uint32_t len) const 
     return nullptr;
 }
 
-Node* FileSystem::find(const char* path) const {
-    denied = false;
-    if (!rootNode || !*path) return nullptr;
-    Node* at = *path == '/' ? rootNode : cwdNode;
+Node* FileSystem::walk(Node* at, const char* path, bool follow, int depth) const {
+    if (*path == '/') at = rootNode;
     while (*path) {
         while (*path == '/') path++;
         uint32_t len = 0;
@@ -61,14 +59,39 @@ Node* FileSystem::find(const char* path) const {
         if (!len) break;
         if (!at->dir) return nullptr;
         if (!may(at, X)) { denied = true; return nullptr; }
+        Node* dir = at;
         if (len == 2 && path[0] == '.' && path[1] == '.') at = at->parent;
         else if (!(len == 1 && path[0] == '.')) at = lookup(at, path, len);
         if (!at) return nullptr;
         path += len;
+        if (at->link && (follow || *path == '/')) {
+            at = depth < 20 && at->data.len ? walk(dir, at->data.text(), true, depth + 1) : nullptr;
+            if (!at) return nullptr;
+        }
         if (*path == '/' && !at->dir) return nullptr; // "file/" is not a file
     }
     return at;
 }
+Node* FileSystem::find(const char* path, bool follow) const {
+    denied = false;
+    if (!rootNode || !*path) return nullptr;
+    return walk(cwdNode, path, follow, 0);
+}
+const char* FileSystem::symlink(const char* target, const char* path) {
+    if (find(path, false)) return E_EXIST;
+    if (denied) return E_ACCES;
+    char name[NAME_MAX_LEN + 1];
+    Node* dir;
+    if (const char* e = findParent(path, &dir, name)) return e;
+    if (dir->special) return E_PERM;
+    if (!may(dir, W | X)) return E_ACCES;
+    Node* n = addNode(dir, name, false);
+    if (!n || !n->data.append(target)) return E_NOMEM;
+    n->link = true;
+    n->mode = 0777;
+    return nullptr;
+}
+void FileSystem::drop(Node* n) { if (--n->opens == 0 && n->gone) destroy(n); }
 
 const char* FileSystem::baseName(const char* path) {
     const char* b = path;
@@ -104,6 +127,8 @@ Node* FileSystem::addNode(Node* dir, const char* name, bool isDir) {
     memcpy(copy, name, len + 1);
     n->name = copy;
     n->dir = isDir;
+    static uint32_t last = 1;
+    n->ino = ++last;
     n->mode = isDir ? 0755 : 0644;
     n->uid = g_cred.uid;
     n->gid = g_cred.gid;
@@ -130,11 +155,13 @@ void FileSystem::unlink(Node* n) {
 
 void FileSystem::destroy(Node* n) {
     if (walkers) { n->next = graveyard; graveyard = n; return; }
+    if (n->opens) { n->gone = true; n->parent = rootNode; n->next = nullptr; if (!n->dir) return; }
     while (n->child) {
         Node* c = n->child;
         n->child = c->next;
         destroy(c);
     }
+    if (n->opens) return;
     n->data.release();
     kfree(n->name);
     kfree(n);
@@ -200,6 +227,7 @@ const char* FileSystem::mkdir(const char* path, bool parents) {
         }
     }
     Node* n = find(path);
+    if (!n && !denied) n = find(path, false);
     if (n) return parents && n->dir ? nullptr : E_EXIST;
     if (denied) return E_ACCES;
     char name[NAME_MAX_LEN + 1];
@@ -212,7 +240,7 @@ const char* FileSystem::mkdir(const char* path, bool parents) {
 }
 
 const char* FileSystem::remove(const char* path, bool recursive) {
-    Node* n = find(path);
+    Node* n = find(path, false);
     if (!n) return missing();
     if (n->dir && !recursive) return E_ISDIR;
     if (const char* e = mayRemove(n)) return e;
@@ -235,7 +263,7 @@ const char* FileSystem::remove(const char* path, bool recursive) {
 }
 
 const char* FileSystem::rmdir(const char* path) {
-    Node* n = find(path);
+    Node* n = find(path, false);
     if (!n) return missing();
     if (!n->dir) return E_NOTDIR;
     if (n->child) return "Directory not empty";
@@ -252,6 +280,7 @@ const char* FileSystem::write(const char* path, const void* data, size_t len, bo
         return nullptr;
     }
     if (!n) {
+        if (find(path, false)) return E_NOENT; // a link to nothing
         uint32_t l = static_cast<uint32_t>(strlen(path));
         if (l && path[l - 1] == '/') return E_ISDIR;
         char name[NAME_MAX_LEN + 1];
@@ -304,6 +333,7 @@ const char* FileSystem::copyInto(Node* from, Node* dir, const char* name) {
     if (!to && !may(dir, W | X)) return E_ACCES;
     if (!to) to = addNode(dir, name, from->dir);
     if (!to) return E_NOMEM;
+    to->link = from->link;
     if (!from->special) to->mode = from->mode;
     if (from->dir) {
         for (Node* c = from->child; c; c = c->next) {
@@ -336,7 +366,7 @@ const char* FileSystem::copy(const char* from, const char* to, bool recursive) {
 }
 
 const char* FileSystem::move(const char* from, const char* to) {
-    Node* src = find(from);
+    Node* src = find(from, false);
     if (!src) return missing();
     if (const char* e = mayRemove(src)) return e;
     char name[NAME_MAX_LEN + 1];

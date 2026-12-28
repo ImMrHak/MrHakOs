@@ -146,6 +146,8 @@ bool Vga::resize(int c, int r) {
         };
         q->viewBack = 0;
         q->marked = false;
+        q->top = q->bottom = 0;
+        if (q->aside) { kfree(q->aside); q->aside = blank(n); q->asideX = 0; q->asideY = 0; }
         for (int i = 0; i < r; i++) copy(l + i * c, q->y - newY + i);
         int count = 0;
         if (h) {
@@ -187,7 +189,8 @@ void Vga::removeGrid(Grid* q) {
     if (front == q) front = nullptr;
     if (q->live != g_textLive) kfree(q->live);
     kfree(q->history);
-    q->live = q->history = nullptr;
+    kfree(q->aside);
+    q->live = q->history = q->aside = nullptr;
     q->historyLines = q->historyCount = q->historyNext = 0;
 }
 bool Vga::zoom(int step) {
@@ -224,16 +227,53 @@ void Vga::scroll() {
     g->y = rows - 1;
     erase(0, g->y, 0, rows);
 }
+void Vga::shift(int from, int to, int n) {
+    if (from < 0 || to > rows || from >= to) return;
+    int all = to - from, k = n < 0 ? -n : n;
+    if (k > all) k = all;
+    size_t bytes = static_cast<size_t>(cols * (all - k)) * 4;
+    if (n > 0) { memmove(g->live + (from + k) * cols, g->live + from * cols, bytes); erase(0, from, 0, from + k); }
+    else { memmove(g->live + from * cols, g->live + (from + k) * cols, bytes); erase(0, to - k, 0, to); }
+}
+void Vga::shiftCells(int n) {
+    if (g->x >= cols) return;
+    uint32_t* line = g->live + g->y * cols;
+    int k = n < 0 ? -n : n, left = cols - g->x;
+    if (k > left) k = left;
+    if (n > 0) { memmove(line + g->x + k, line + g->x, static_cast<size_t>(left - k) * 4); erase(g->x, g->y, g->x + k, g->y); }
+    else { memmove(line + g->x, line + g->x + k, static_cast<size_t>(left - k) * 4); erase(cols - k, g->y, cols, g->y); }
+}
+void Vga::other(bool on) {
+    if (on == (g->aside != nullptr)) return;
+    size_t n = static_cast<size_t>(cols) * static_cast<size_t>(rows) * 4;
+    if (on) {
+        g->aside = blank(n / 4);
+        if (!g->aside) return;
+        memcpy(g->aside, g->live, n);
+        g->asideX = g->x; g->asideY = g->y;
+        clear();
+    } else {
+        memcpy(g->live, g->aside, n);
+        kfree(g->aside);
+        g->aside = nullptr;
+        g->x = g->asideX; g->y = g->asideY;
+    }
+    dirty = true;
+}
 void Vga::putChar(uint32_t c) {
     if (g == front) { endView(); dirty = true; }
     if (c == '\r') { g->x = 0; return; }
     if (c == '\b') { if (g->x > 0) g->x--; return; }
     if (c == '\t') { do putChar(' '); while (g->x % 8 && g->x < cols); return; }
-    if (c == '\n') { g->x = 0; if (++g->y >= rows) scroll(); return; }
+    int end = g->bottom ? g->bottom : rows;
+    auto down = [&]() {
+        if (g->y == end - 1) { if (g->top || end < rows || g->aside) shift(g->top, end, -1); else scroll(); }
+        else if (g->y < rows - 1) g->y++;
+    };
+    if (c == '\n') { g->x = 0; down(); return; }
     if (c < 0x20 || c == 0x7F) return;
     if (c > 0xFFFF) c = '?';
-    if (g->x >= cols) { g->x = 0; g->y++; }
-    if (g->y >= rows) scroll();
+    if (g->x >= cols) { g->x = 0; down(); }
     g->live[g->y * cols + g->x++] = c | g->attribute;
 }
 void Vga::view(int n) {

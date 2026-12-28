@@ -40,7 +40,7 @@ void sayIn(int x, int base, const char* t, uint32_t rgb, int room); // too long:
 void center(const char* t, int cx, int base, uint32_t rgb, Size s = NORMAL, int alpha = 255);
 int baseIn(int y, int h);
 
-enum Icon : uint8_t { I_NONE, I_FOLDER, I_HOME, I_DOCS, I_DOWN, I_PICS, I_DESK, I_MUSIC, I_FILE, I_TEXT, I_IMAGE, I_SOUND, I_FILM, I_WEB, I_TERM, I_TASKS, I_TRASH, I_TRASHFULL, I_DRIVE, I_USER, ICONS };
+enum Icon : uint8_t { I_NONE, I_FOLDER, I_HOME, I_DOCS, I_DOWN, I_PICS, I_DESK, I_MUSIC, I_FILE, I_TEXT, I_IMAGE, I_SOUND, I_FILM, I_WEB, I_TERM, I_TASKS, I_TRASH, I_TRASHFULL, I_DRIVE, I_USER, I_TOOLS, ICONS };
 void icon(Icon which, int x, int y, int size, int alpha = 255);
 
 // ---------------------------------------------------------------------------
@@ -59,6 +59,32 @@ void openPicture(const char* path);
 void nextWallpaper();
 bool wallpaperFrom(const char* path);
 void aboutThis();
+enum { ACT_END = 900 };                 // for a dialog: end the task chosen in the task manager
+int themeCount();
+int themeNow();                         // -1: a picture
+const char* themeName(int i);
+void themeSet(int i);
+void themeSample(int i, const Rect& r);
+void letters(int step);                 // of the terminal: smaller, the usual size, larger
+void showAir();                         // the Wi-Fi panel
+void lockNow();
+void openSettings();
+extern int g_pointerSpeed;              // apps.cpp
+extern bool g_swapButtons, g_holdMenu;
+
+// ---------------------------------------------------------------------------
+// apps.cpp: what is in the windows "Settings" and "Task manager"
+// ---------------------------------------------------------------------------
+enum AppKind { APP_SETTINGS, APP_TASKS };
+void appDraw(AppKind app, const Rect& c, int hot);
+int appAt(AppKind app, const Rect& c, int x, int y); // the control there, 0: none
+void appPress(AppKind app, const Rect& c, int x, int y);
+void appDrag(AppKind app, const Rect& c, int x, int y);
+void appWheel(AppKind app, int by);
+void appKey(AppKind app, char k);
+void appClosed(AppKind app);
+void endChosen();
+
 void lookAgain();                       // files changed: every open folder shows it
 
 // ---------------------------------------------------------------------------

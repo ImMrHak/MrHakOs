@@ -38,6 +38,9 @@ struct Console {
     uint32_t code, more;            // of a UTF-8 character
     int fg, bg;
     bool bold, reverse;
+    bool asked;                     // the sequence has a '?'
+    bool lines;                     // letters stand for line drawing
+    int keptX, keptY;               // ESC 7
 
     TabView* view;                     // null: text
     bool web;                       // a tab of the browser window
@@ -53,6 +56,7 @@ extern Console g_deskKeys;          // for menus and the login screen
 extern Console* volatile g_front;   // gets the keys
 inline Console* console() { Task* t = taskCurrent(); return t && t->console ? t->console : &g_consoles[0]; }
 bool consoleOpen(Console* c);       // terminal.cpp: false if out of memory
+void consoleCalm();                 // after a full-screen program: everything as usual
 void consolePush(Console* c, char key);
 
 #endif

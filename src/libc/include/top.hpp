@@ -14,6 +14,9 @@ struct History {
 };
 extern History g_load;
 void sampleSystem();                    // from waiting loops; does nothing until a second has passed
+struct Task;
+int tasksCollect(Task** list, int most, int order); // by processor, time, name, where, memory; the threads of a program count as one
+const char* taskLabel(const Task* t);
 int cmdTop(int argc, char** argv);
 
 #endif

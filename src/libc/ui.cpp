@@ -246,6 +246,15 @@ static void drawArt(Art& a, Icon k) {
             stamp(a, Stick{74, 92, 112, 128, 10}, C_BLUE, C_BLUE); stamp(a, Stick{112, 128, 74, 164, 10}, C_VIOLET, C_VIOLET); stamp(a, Stick{130, 168, 178, 168, 9}, 0xFFFFFF, 0xFFFFFF); break;
         case I_TASKS: tileArt(a, 0x3CC79A, 0x1B7F78);
             for (int i = 0; i < 4; i++) { static const int HIGH[4] = {50, 96, 70, 118}; stamp(a, Round{62 + i * 36, 188 - HIGH[i], 24, HIGH[i], 7}, 0xFFFFFF, 0xE4F6F0); } break;
+        case I_TOOLS: tileArt(a, 0x8593AB, 0x4C586E);
+            stamp(a, [](int u, int v) { // a gear
+                u -= 128; v -= 128;
+                int d = u * u + v * v;
+                if (d < 24 * 24 || d > 80 * 80) return false;
+                if (d <= 58 * 58) return true;
+                int m = u < 0 ? -u : u, n = v < 0 ? -v : v, s = (u + v) * 181 / 256, t = (u - v) * 181 / 256;
+                return m < 14 || n < 14 || (s < 14 && s > -14) || (t < 14 && t > -14);
+            }, 0xFFFFFF, 0xE3E9F2); break;
         case I_TRASH: case I_TRASHFULL:
             if (k == I_TRASHFULL) { stamp(a, Round{86, 28, 56, 70, 6}, 0xFFFFFF, 0xDCE3EC); stamp(a, Stick{150, 48, 176, 84, 16}, 0xD9E4F2, 0xB9C8DB); }
             stamp(a, [](int u, int v) { int in = (v - 76) / 9; return v >= 76 && Round{58 + in, 60, 140 - 2 * in, 172, 18}(u, v); }, 0xB4C1D2, 0x74849B);

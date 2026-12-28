@@ -81,7 +81,7 @@ make run32-net
 When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 11.2  64-bit, 128M memory
+MrHakOS 12.0  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
@@ -210,6 +210,10 @@ MrHakOS/
         ├── top.cpp                  # task manager, and the samples behind its graphs
         ├── cpu.cpp                  # processor name, speed and speed control
         ├── coreutils.cpp            # ls, cat, grep, sed, sort, find, free, ...
+        ├── unix.cpp                # ln, tree, diff, ps, uname, neofetch, ...
+        ├── apps.cpp                 # Settings and task manager windows
+        ├── linux.cpp, linux_mem.cpp # Runs programs made for Linux: system calls, processes, memory
+        ├── pkg.cpp, pkg_key.inc     # Installs Alpine packages; the key they are signed with
         ├── nettools.cpp             # net, dns, ping, traceroute, curl, nc
         ├── editor.cpp               # nano and less
         ├── browser.cpp              # The browser: window, loading, forms, cookies
@@ -332,9 +336,13 @@ Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` secti
 
 ### Desktop
 
+`erase.cpp` ends every session. It stops the devices that write into memory, moves to a stack and page tables of its own, overwrites all usable memory with random data and then switches off or restarts. Only that room and the kernel's code and constants stay. Nothing in `lastSteps()` may use another variable, call the heap or wait for an interrupt.
+
 `desktop.cpp` runs in its own task: welcome page, login screen, Wi-Fi panel (scanning and joining run in a task called `wifi`), wallpaper, bar, dock, windows, menus and dialogs. `files.cpp` holds the folders: icons, selection, renaming, copy and paste, drag and drop, and the trash (`~/.local/share/Trash`). `ui.cpp` draws the shapes, letters and icons that both use. The picture is put together in memory and only the changed part goes to the screen. File actions run as the normal user, never as root.
 
 The first window holds the terminals and the second one the browsers, each with its own tabs (`Console::web` says where a tab belongs). `browser` typed in a terminal opens the browser window.
+
+`apps.cpp` holds Settings and the task manager. One function describes each page; it runs to draw the page, to find what is under the pointer, and to press it (`Mode`), so there is no list of controls to keep in step.
 
 Painting never waits: do not call `cpuRelax` or anything that yields from a drawing function. Each tab is a `Console` (`console.hpp`) with its own text grid, key queue and foreground task, and every task belongs to one. The letters of the desktop are in `font_ui.inc` (`scripts/gen_font.py --ui`).
 
@@ -342,9 +350,24 @@ Painting never waits: do not call `cpuRelax` or anything that yields from a draw
 
 ### Terminal
 
-`terminal.cpp` draws the screen (a small ANSI terminal), reads keys and edits the command line. `shell.cpp` runs what you typed: a builtin, a script, or a command from the tables in `coreutils.cpp`, `nettools.cpp`, `system.cpp`, `users.cpp` and `torcmd.cpp`. To add a command, write a `static int cmdName(int argc, char** argv)` and add one line to a table; `help` and Tab completion pick it up.
+`terminal.cpp` draws the screen (a small ANSI terminal), reads keys and edits the command line. `shell.cpp` runs what you typed: a builtin, a script, or a command from the tables in `coreutils.cpp`, `unix.cpp`, `nettools.cpp`, `system.cpp`, `users.cpp` and `torcmd.cpp`. To add a command, write a `static int cmdName(int argc, char** argv)` and add one line to a table; `help` and Tab completion pick it up.
 
-The system runs one program at a time. The stages of a pipeline run one after the other, each passing its full output to the next.
+The stages of a pipeline run one after the other, each passing its full output to the next.
+
+---
+
+### Programs for Linux (64-bit)
+
+`linux.cpp` runs unmodified x86-64 Linux programs by answering their system calls; no Linux code is involved. `linux_mem.cpp` gives each program its own page tables, with pages filled on first use and shared after `fork` until one side writes.
+
+- **Two worlds.** A program's tables contain only the first 4 MB of the kernel (`USER_LOW`), closed to user mode. That is why the kernel with its `.bss` has to end below 4 MB. Every system call, interrupt and fault switches to the kernel's own tables (`isr64.asm`), and `linuxReturn` switches back.
+- **Threads are tasks.** Each thread is a cooperative task with a 384 KB kernel stack. The timer gives the others a turn while a program computes.
+- **Waiting.** `relax()` waits and says when a signal ends the wait. Futex waiters are known by address and by memory, because a page moves when it is written after `fork`.
+- **Network.** Outgoing TCP only, through `TcpConn`, or `torModeConnect` while Tor is on, with no way around it. Packets to port 53 are answered by the system's own `dnsQuery`.
+- **A missing call** returns `ENOSYS` and is named once in the serial log: `[linux] NAME asked for system call N, which is missing`.
+
+`pkg.cpp` reads Alpine's index, checks its RSA signature with the key in `pkg_key.inc`, works out what a package needs, and checks each file against the index. Scripts inside packages are not run; the links of busybox and the list of certificate authorities are taken care of in `pkg.cpp`.
+
 
 ---
 
@@ -566,7 +589,7 @@ Physical Address         Contents
 0x00092000 – 0x00092FFF  64-bit PD page table
 0x000A0000 – 0x000AFFFF  VGA memory (general)
 0x000B8000 – 0x000B8F9F  VGA text buffer (80×25 = 4000 bytes)
-0x00100000 – 0x004EFFFF  Kernel: code, constants, data, .bss with the kernel stack (32-bit: up to 0x3FFFFF)
+0x00100000 – 0x003FFFFF  Kernel: code, constants, data, .bss with the kernel stack
 0x00600000 – 0x006FFFFF  Packed kernel at the start (1 MiB at most)
 0x01000000 – ...         Kernel heap (all memory; needs at least 24 MB of RAM)
 ```
@@ -771,8 +794,10 @@ MrHakOS is intended to behave more like a real Linux/Windows-style operating sys
 - [ ] Full virtual memory manager, guard pages, and kernel/user separation
 - [x] Real kernel heap
 - [x] RAM-only filesystem limited only by memory
-- [ ] User mode and ring-3 isolation
-- [ ] System calls (syscall/sysret)
+- [x] User mode and system calls, for programs made for Linux (64-bit)
+- [ ] The system's own commands in user mode
+- [x] C, C++, Python, Rust, Go and Node.js, from Alpine packages
+- [ ] Listening sockets for programs, `/proc` with all tasks
 - [x] Process scheduling and multitasking (cooperative tasks and background jobs)
 - [ ] Disk I/O driver (IDE/AHCI) and persistent filesystem
 - [x] TCP retransmission and receive buffering, many connections at once

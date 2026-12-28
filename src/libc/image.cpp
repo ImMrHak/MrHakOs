@@ -9,20 +9,25 @@ static const int64_t MOST_PIXELS = 24000000;
 // ---------------------------------------------------------------------------
 // Deflate
 // ---------------------------------------------------------------------------
-struct Codes { uint16_t count[16], symbol[288]; };
+struct Codes { uint16_t count[16], symbol[288], quick[1024]; }; // quick: by the next ten bits, symbol * 16 + length; 0: a longer code
 namespace { // other files have one of the same name
 struct Bits {
     const uint8_t *d, *end;
-    uint32_t hold = 0;
+    size_t hold = 0;
     int have = 0;
     bool bad = false;
+    void fill() { while (have <= static_cast<int>(sizeof(size_t) * 8) - 8 && d != end) { hold |= static_cast<size_t>(*d++) << have; have += 8; } }
     uint32_t get(int n) {
-        while (have < n) { if (d == end) { bad = true; return 0; } hold |= static_cast<uint32_t>(*d++) << have; have += 8; }
-        uint32_t v = hold & ((1u << n) - 1);
+        if (have < n) { fill(); if (have < n) { bad = true; return 0; } }
+        uint32_t v = static_cast<uint32_t>(hold) & ((1u << n) - 1);
         hold >>= n; have -= n;
         return v;
     }
+    void giveBack() { d -= have / 8; hold = 0; have = 0; } // whole bytes that were not needed
     int code(const Codes& c) {
+        if (have < 15) fill();
+        int q = c.quick[hold & 1023];
+        if (q && (q & 15) <= have) { hold >>= q & 15; have -= q & 15; return q >> 4; }
         int v = 0, first = 0, index = 0;
         for (int len = 1; len < 16; len++) {
             v |= static_cast<int>(get(1));
@@ -45,6 +50,12 @@ static bool makeCodes(Codes& c, const uint8_t* len, int n) {
     at[1] = 0;
     for (int i = 1; i < 16; i++) { left = left * 2 - c.count[i]; if (left < 0) return false; if (i < 15) at[i + 1] = static_cast<uint16_t>(at[i] + c.count[i]); }
     for (int i = 0; i < n; i++) if (len[i]) c.symbol[at[len[i]]++] = static_cast<uint16_t>(i);
+    int code = 0, k = 0;
+    for (int l = 1; l <= 10; l++, code <<= 1) for (int i = 0; i < c.count[l]; i++, code++, k++) {
+        int back = 0; // the first bit of a code comes first
+        for (int b = 0; b < l; b++) if (code >> b & 1) back |= 1 << (l - 1 - b);
+        for (; back < 1024; back += 1 << l) c.quick[back] = static_cast<uint16_t>(c.symbol[k] << 4 | l);
+    }
     return true;
 }
 // Room for more output; Buffer::append would check and copy byte by byte.
@@ -73,7 +84,7 @@ static bool inflateBits(Bits& b, Buffer& out, size_t limit) {
         uint32_t type = b.get(2);
         if (b.bad) { ok = false; break; }
         if (type == 0) {
-            b.hold = 0; b.have = 0;
+            b.giveBack();
             if (b.end - b.d < 4) { ok = false; break; }
             size_t n = static_cast<size_t>(b.d[0] | b.d[1] << 8);
             if ((b.d[2] | b.d[3] << 8) != (~static_cast<int>(n) & 0xFFFF)) { ok = false; break; }
@@ -134,6 +145,23 @@ static bool inflateBits(Bits& b, Buffer& out, size_t limit) {
     return ok;
 }
 bool inflate(const uint8_t* d, size_t n, Buffer& out, size_t limit) { Bits b; b.d = d; b.end = d + n; return inflateBits(b, out, limit); }
+size_t gunzipPart(const uint8_t* d, size_t n, Buffer& out, size_t limit) {
+    if (n < 18 || d[0] != 0x1F || d[1] != 0x8B || d[2] != 8) return 0;
+    size_t i = 10;
+    uint8_t f = d[3];
+    if (f & 4) i += 2u + d[i] + d[i + 1] * 256u;
+    if (f & 8) { while (i < n && d[i]) i++; i++; }
+    if (f & 16) { while (i < n && d[i]) i++; i++; }
+    if (f & 2) i += 2;
+    if (i >= n) return 0;
+    Bits b;
+    b.d = d + i;
+    b.end = d + n;
+    if (!inflateBits(b, out, limit)) return 0;
+    b.giveBack();
+    size_t used = static_cast<size_t>(b.d - d) + 8;
+    return used <= n ? used : 0;
+}
 bool gunzip(const uint8_t* d, size_t n, Buffer& out, size_t limit) {
     if (n >= 18 && d[0] == 0x1F && d[1] == 0x8B && d[2] == 8) {
         size_t i = 10;

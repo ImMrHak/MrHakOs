@@ -1,10 +1,11 @@
-#include <acpi.hpp>
+#include <erase.hpp>
 #include <io.hpp>
 #include <clock.hpp>
 #include <cpu.hpp>
 #include <desktop.hpp>
 #include <filesystem.hpp>
 #include <interrupts.hpp>
+#include <linux.hpp>
 #include <kernel.hpp>
 #include <memory.hpp>
 #include <nettools.hpp>
@@ -301,27 +302,17 @@ static int cmdWifi(int argc, char** argv) {
 static void showNow() { g_screen->flush(); }
 void systemOff() {
     chimeBye("Switching off");
-    acpiPowerOff();
-    // Virtual machines without ACPI tables.
-    outw(0x604, 0x2000);
-    outw(0xB004, 0x2000);
-    outw(0x4004, 0x3400);
-    static const char DONE[] = "This computer did not switch itself off. Hold the power button; it is safe now.";
-    deskGoodbye(DONE);
-    out("%s\n", DONE);
-    g_screen->repaint();
-    showNow();
-    asm volatile("cli" : : : "memory");
-    for (;;) asm volatile("hlt" : : : "memory");
+    eraseMemory(true);
 }
-void restartNow() { chimeBye("Restarting"); rebootMachine(); }
-static int cmdShutdown(int, char**) { out("Switching off...\n"); showNow(); systemOff(); return 0; }
+void restartNow() { chimeBye("Restarting"); eraseMemory(false); }
+static int cmdShutdown(int, char**) { out("Switching off...\n"); showNow(); systemOff(); }
 static int cmdReboot(int, char**) { out("Restarting...\n"); showNow(); restartNow(); }
 
 const Command SYSTEM_COMMANDS[] = {
     {"sys", cmdSys, "sys [memory|processor|devices|identity [temp|perm|clear]|security|certificates [update]|log|name [NEW]]", "show or change facts about this system", G_SYSTEM},
     {"tor", cmdTor, "tor [on|off|new|ip|status|rotate each|MINUTES|off]", "send everything through Tor (`tor help` lists more)", G_NET},
     {"wifi", cmdWifi, "wifi [scan|connect NAME [PASSPHRASE]|disconnect]", "show, find and join wireless networks", G_NET},
+    {"pkg", cmdPkg, "pkg install NAME... | remove NAME... | search WORD | list | update", "get programs made for Linux: gcc, python3, rust and thousands more", G_SYSTEM},
     {"shutdown", cmdShutdown, "shutdown", "switch the computer off", G_SYSTEM},
     {"reboot", cmdReboot, "reboot", "restart the computer", G_SYSTEM},
     {nullptr, nullptr, nullptr, nullptr, nullptr},

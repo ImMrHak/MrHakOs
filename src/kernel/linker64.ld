@@ -43,7 +43,7 @@ SECTIONS {
     }
     . = ALIGN(4096);
     __bss_end = .;
-    ASSERT(__bss_end <= 0x4F0000, "the kernel reaches the boot information at 5 MiB")
+    ASSERT(__bss_end <= 0x400000, "programs for Linux may use everything above 4 MiB")
 
     /DISCARD/ : {
         *(.note*)

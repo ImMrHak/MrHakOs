@@ -9,7 +9,7 @@
 
 Starts from a USB stick. Runs in memory and forgets everything when you switch it off.
 
-[![Version 11.2](https://img.shields.io/badge/version-11.2-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
+[![Version 12.0](https://img.shields.io/badge/version-12.0-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
 [![Boot: UEFI and BIOS](https://img.shields.io/badge/boot-UEFI%20%7C%20BIOS-0f766e)](#put-it-on-a-usb-stick)
@@ -31,6 +31,10 @@ Starts from a USB stick. Runs in memory and forgets everything when you switch i
 MrHakOS is a complete operating system that isn't based on Linux or any other system. The kernel, the drivers, the
 network, the encryption, the desktop and even the web browser are written from scratch in C++ and Assembly.
 
+When you want to program, it runs the real thing: GCC, Python, Rust, Go, Node.js and other programs made for Linux,
+installed from [Alpine Linux](https://alpinelinux.org) with one command. Those are other people's work, not ours, and
+aren't part of MrHakOS: they are downloaded when you ask for them.
+
 You start it from a USB stick, connect to your network and browse the web, through Tor if you like. Everything you do
 lives in memory: switch the computer off, and it's gone.
 
@@ -39,14 +43,16 @@ lives in memory: switch the computer off, and it's gone.
 |  |  |
 |---|---|
 | 🖥️ **A real desktop** | Folders and files on the desktop, right-click menus, windows you move and resize, drag and drop, a trash, a login screen, and your screen's own resolution up to 4K. |
+| ⚙️ **Settings and task manager** | Background, sound, network, privacy, mouse, time, account and programs in one window. Another one shows what the computer is busy with, and ends it. |
+| 👩‍💻 **Real programming tools** | C, C++, Python, Rust, Go, JavaScript, Bash, Git, Make and Vim: `sudo pkg install gcc`, or one click in Settings. Signatures are checked. 64-bit only. |
 | 🌐 **Its own web browser** | HTML, CSS, JavaScript, pictures, and MP4 video with sound. No code from any other browser. |
 | 🧅 **Tor built in** | Its own Tor client with `.onion` sites and a new IP address whenever you want. If Tor fails, nothing goes out directly. |
 | 🛡️ **Privacy by default** | Trackers are blocked, cookies stay with their site, HTTPS comes first and DNS is encrypted. |
 | 📶 **Wi-Fi and cable** | Drivers for Intel and MediaTek Wi-Fi, Realtek and Intel network cards, and Android phones over USB. |
 | 🔐 **Checked connections** | TLS 1.3 and 1.2 with full certificate and revocation checks, and a clock set from servers that prove who they are. |
-| ⌨️ **A shell you already know** | Pipes, scripts, variables, background jobs, users and `sudo`, with completion and colours while you type. |
+| ⌨️ **A shell you already know** | Over 100 commands, pipes, scripts, variables, background jobs, users and `sudo`, with completion and colours while you type. |
 | 🔊 **Sound** | Intel HD Audio driver, volume keys, and a player for WAV and MP4 sound. |
-| 💨 **Runs in memory** | Leaves the files on your PC alone. Your own files, history and cookies are gone after switching off. |
+| 💨 **Runs in memory** | Leaves the files on your PC alone. Your own files, history and cookies are gone after switching off: memory is overwritten with random data first. |
 
 ## How it works
 
@@ -71,6 +77,8 @@ flowchart LR
 | <img src="docs/images/login.png" alt="The login screen with a clock and a greeting" width="440"> | <img src="docs/images/boot.png" alt="The boot animation" width="440"> |
 | **Web browser** | **Tor in the browser** |
 | <img src="docs/images/browser.png" alt="The browser showing Wikipedia in a window" width="440"> | <img src="docs/images/tor.png" alt="The browser on check.torproject.org, which confirms that it uses Tor" width="440"> |
+| **C++, Rust and Python** | **Settings** |
+| <img src="docs/images/programming.png" alt="The terminal compiling and running C++ and Rust, then Python and a shell loop" width="440"> | <img src="docs/images/settings.png" alt="The Settings window with programs to install" width="440"> |
 | **Task manager** | **Terminal** |
 | <img src="docs/images/task-manager.png" alt="The task manager with processor, memory and network graphs" width="440"> | <img src="docs/images/terminal.png" alt="The terminal with system information, a DNS lookup, an HTTPS request and a loop" width="440"> |
 
@@ -104,6 +112,7 @@ browser                           # the web browser, through Tor
 browser -d en.wikipedia.org       # the same without Tor
 top                               # task manager
 tor on                            # send everything through Tor
+sudo pkg install python3          # get a program: also gcc, g++, rust, go, nodejs, git, vim ...
 ```
 
 ### Put it on a USB stick
@@ -153,14 +162,15 @@ More in the [user guide](docs/USER-GUIDE.md).
 | Sound | Works in virtual machines, not yet confirmed on a real PC |
 | Video | H.264 with AAC. No VP9, AV1 or copy-protected video. YouTube stops after about 40 seconds |
 | Languages | No Chinese, Japanese, Korean or Arabic letters yet |
+| Programs for Linux | 64-bit system only. The tools above are tested; many others should run. No programs with windows of their own, none that wait for connections (web servers, `tmux`), and `htop` shows no tasks. They are gone after switching off and need memory: Python 35 MB, GCC 190 MB, Rust about 700 MB |
 | Processor | Uses one core |
-| Isolation | Everything runs in kernel mode, so users and permissions guard against mistakes, not attacks |
+| Isolation | The system itself runs in kernel mode, so users and permissions guard against mistakes, not attacks. Programs for Linux run in user mode with memory of their own |
 
 ## Documentation
 
 | | |
 |---|---|
-| **[User guide](docs/USER-GUIDE.md)** | Commands, desktop keys, browser, Wi-Fi, Tor, certificates, starting on real hardware |
+| **[User guide](docs/USER-GUIDE.md)** | Commands, desktop keys, settings, programming, browser, Wi-Fi, Tor, certificates, starting on real hardware |
 | **[Development guide](docs/DEVELOPMENT.md)** | Building, boot process, memory layout, tests, debugging, roadmap |
 
 <details>
@@ -186,11 +196,12 @@ Issues and pull requests are welcome.
 - **Found a bug or have an idea?** [Open an issue](https://github.com/ImMrHak/MrHakOs/issues/new). For hardware
   problems, add your PC's model and a photo of `sys log | tail -n 30`.
 - **Sending code?** Keep changes small, run `make smoke`, and don't copy code from other projects: everything in
-  MrHakOS is written from scratch.
+  this repository is written from scratch.
 - **Tried it on a real PC?** Tell us what worked, even if everything did. That helps a lot.
 
 ## Author
 
 Made by **Mohamed Hakkou** ([@ImMrHak](https://github.com/ImMrHak)).
 
-The files in `firmware/` belong to their makers and come under their own terms.
+The files in `firmware/` belong to their makers and come under their own terms. So do the programs that `pkg` installs:
+they come unchanged from Alpine Linux, each with its own licence. MrHakOS isn't connected to Alpine Linux.

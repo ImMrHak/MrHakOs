@@ -265,6 +265,10 @@ const char* userSetup(const char* shown, const char* password) {
     copyText(g_shownName, sizeof(g_shownName), shown);
     return *password ? setPassword(DEFAULT_USER, password) : nullptr;
 }
+const char* userNewPassword(const char* now, const char* word) {
+    if (userHasPassword(DEFAULT_USER) && !passwordOk(DEFAULT_USER, now)) return "The current password is wrong";
+    return setPassword(DEFAULT_USER, word);
+}
 static int userPassword(int argc, char** argv) {
     const char* self = userName(g_cred.uid);
     const char* name = argc > 1 ? argv[1] : self;

@@ -14,6 +14,8 @@ bool askPassword(const char* prompt, char* t, uint32_t cap);
 extern char DEFAULT_USER[32];       // "user", or what was chosen at the start
 // Names the default user, at the start only. shown: as it was typed. Null, or why not.
 const char* userSetup(const char* shown, const char* password);
+const char* userNewPassword(const char* now, const char* word); // of the default user; null, or why not
+bool userHasPassword(const char* name);
 const char* userShown();            // the name to greet with
 
 #endif

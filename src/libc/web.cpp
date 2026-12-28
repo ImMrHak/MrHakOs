@@ -334,6 +334,7 @@ static bool take(Reader& in, const WebRequest& q, WebResult* r, uint32_t want, u
     while (want) {
         if (in.pos == in.len && !in.fill()) return false;
         uint32_t n = in.len - in.pos < want ? in.len - in.pos : want;
+        if (r->body.limit < q.maxBytes) r->body.limit = q.maxBytes;
         if (r->body.len + n > q.maxBytes || !r->body.append(in.data + in.pos, n)) { r->code = 23; return false; }
         in.pos += n;
         want -= n;

@@ -26,7 +26,7 @@ static void fresh(Console* c) {
     c->interrupted = c->suspend = c->maySuspend = false;
     c->state = 0; c->more = 0;
     c->fg = 7; c->bg = 0;
-    c->bold = c->reverse = false;
+    c->bold = c->reverse = c->lines = false;
     c->closing = c->ended = c->prompting = false;
     c->title[0] = '\0';
     c->open = true;
@@ -81,6 +81,12 @@ static void screenChar(Console& k, char ch) {
     uint8_t u = static_cast<uint8_t>(ch);
     if (state == 0) {
         if (ch == 27) { state = 1; return; }
+        if (ch == 14 || ch == 15) { k.lines = ch == 14; return; }
+        if (k.lines && u >= 'j' && u <= 'x') {
+            static const uint16_t LINES[] = {0x2518, 0x2510, 0x250C, 0x2514, 0x253C, 0x2500, 0x2500, 0x2500, 0x2500, 0x2500, 0x251C, 0x2524, 0x2534, 0x252C, 0x2502};
+            g_vga->putChar(LINES[u - 'j']);
+            return;
+        }
         if (u < 0x80) { more = 0; g_vga->putChar(u); return; }
         if (u >= 0xC0) { more = u >= 0xF0 ? 3 : u >= 0xE0 ? 2 : 1; code = u & (0x3F >> more); return; }
         if (!more) { g_vga->putChar('?'); return; }
@@ -88,25 +94,85 @@ static void screenChar(Console& k, char ch) {
         if (--more == 0) g_vga->putChar(code);
         return;
     }
-    if (state == 1) { state = ch == '[' ? 2 : 0; args = 0; memset(arg, 0, sizeof(k.arg)); return; }
+    if (state == 1) {
+        state = ch == '[' ? 2 : ch == ']' || ch == 'P' ? 3 : ch == '(' ? 4 : ch == ')' || ch == '%' || ch == '#' ? 5 : 0;
+        args = 0;
+        k.asked = false;
+        memset(arg, 0, sizeof(k.arg));
+        if (ch == '7') { k.keptX = g_vga->get_x(); k.keptY = g_vga->get_y(); }
+        if (ch == '8') g_vga->set_xy(k.keptX < g_termCols ? k.keptX : g_termCols - 1, k.keptY);
+        if (ch == 'M') g_vga->lineUp();
+        if (ch == 'D' || ch == 'E') { int x = g_vga->get_x(); g_vga->putChar('\n'); if (ch == 'D') g_vga->set_xy(x, g_vga->get_y()); }
+        if (ch == 'c') { consoleCalm(); g_vga->clear(); }
+        return;
+    }
+    if (state == 3) { if (ch == 7) state = 0; else if (ch == 27) state = 5; return; } // a title and the like, up to BEL or ESC backslash
+    if (state == 4 || state == 5) { if (state == 4) k.lines = ch == '0'; state = 0; return; }
     if (ch >= '0' && ch <= '9') { if (args < 8 && arg[args] < 1000) arg[args] = arg[args] * 10 + ch - '0'; return; }
-    if (ch == ';') { args++; return; }
-    if (ch == '?') return;
+    if (ch == ';' || ch == ':') { args++; return; }
+    if (ch == '?' || ch == '>' || ch == '=' || ch == '<') { k.asked = true; return; }
+    if (u < 0x40) return; // a space or the like before the last letter
     state = 0;
-    int x = g_vga->get_x(), y = g_vga->get_y(), n = arg[0] ? arg[0] : 1;
+    int x = g_vga->get_x(), y = g_vga->get_y(), n = arg[0] ? arg[0] : 1, end = k.grid.bottom ? k.grid.bottom : g_termRows;
     if (x >= g_termCols) x = g_termCols - 1;
+    auto go = [](int column, int line) { g_vga->set_xy(column < 0 ? 0 : column < g_termCols ? column : g_termCols - 1, line < 0 ? 0 : line < g_termRows ? line : g_termRows - 1); };
+    bool inside = y >= k.grid.top && y < end;
     switch (ch) {
-        case 'h': case 'l': if (arg[0] == 25) g_vga->set_cursor_enabled(ch == 'h'); break;
-        case 'm': applyColors(k, arg, args < 8 ? args + 1 : 8); break;
-        case 'A': g_vga->set_xy(x, y > n ? y - n : 0); break;
-        case 'B': g_vga->set_xy(x, y + n < g_termRows ? y + n : g_termRows - 1); break;
-        case 'C': g_vga->set_xy(x + n < g_termCols ? x + n : g_termCols - 1, y); break;
-        case 'D': g_vga->set_xy(x > n ? x - n : 0, y); break;
-        case 'H': g_vga->set_xy(arg[1] ? (arg[1] > g_termCols ? g_termCols : arg[1]) - 1 : 0, (n > g_termRows ? g_termRows : n) - 1); break;
-        case 'K': g_vga->erase(x, y, 0, y + 1); break;
-        case 'J': if (arg[0] == 2) g_vga->clear(); else g_vga->erase(x, y, 0, g_termRows); break;
+        case 'h': case 'l':
+            if (!k.asked) break;
+            for (int i = 0; i <= args && i < 8; i++) {
+                if (arg[i] == 25) g_vga->set_cursor_enabled(ch == 'h');
+                if (arg[i] == 1049 || arg[i] == 47 || arg[i] == 1047) g_vga->other(ch == 'h');
+            }
+            break;
+        case 'm': if (!k.asked) applyColors(k, arg, args < 8 ? args + 1 : 8); break;
+        case 'A': go(x, y - n); break;
+        case 'B': case 'e': go(x, y + n); break;
+        case 'C': case 'a': go(x + n, y); break;
+        case 'D': go(x - n, y); break;
+        case 'E': go(0, y + n); break;
+        case 'F': go(0, y - n); break;
+        case 'G': case '`': go(n - 1, y); break;
+        case 'd': go(x, n - 1); break;
+        case 'H': case 'f': go(arg[1] ? arg[1] - 1 : 0, n - 1); break;
+        case 'K': g_vga->erase(arg[0] ? 0 : x, y, arg[0] == 1 ? x + 1 : g_termCols, y); break;
+        case 'J':
+            if (arg[0] == 1) g_vga->erase(0, 0, x + 1, y);
+            else if (arg[0] >= 2) { if (args || k.grid.aside || k.grid.top || k.grid.bottom) g_vga->erase(0, 0, 0, g_termRows); else g_vga->clear(); }
+            else g_vga->erase(x, y, 0, g_termRows);
+            break;
+        case 'X': g_vga->erase(x, y, x + n < g_termCols ? x + n : g_termCols, y); break;
+        case 'L': if (inside) g_vga->shift(y, end, n); break;
+        case 'M': if (inside) g_vga->shift(y, end, -n); break;
+        case 'S': g_vga->shift(k.grid.top, end, -n); break;
+        case 'T': g_vga->shift(k.grid.top, end, n); break;
+        case '@': g_vga->shiftCells(n); break;
+        case 'P': g_vga->shiftCells(-n); break;
+        case 'r': {
+            int top = n - 1, bottom = arg[1] && arg[1] < g_termRows ? arg[1] : g_termRows;
+            if (top < bottom - 1) g_vga->region(top, bottom == g_termRows ? 0 : bottom);
+            go(0, 0);
+            break;
+        }
+        case 's': k.keptX = x; k.keptY = y; break;
+        case 'u': if (!k.asked) go(k.keptX, k.keptY); break;
+        case 'n': case 'c': { // questions; the answer comes as if typed
+            char t[24];
+            if (ch == 'n' && arg[0] == 6) formatText(t, sizeof(t), "\033[%d;%dR", y + 1, x + 1); else if (ch == 'c' && !k.asked) copyText(t, sizeof(t), "\033[?6c"); else break;
+            for (const char* p = t; *p; p++) consolePush(&k, *p);
+            break;
+        }
         default: break;
     }
+}
+void consoleCalm() {
+    Console* c = console();
+    if (!c->open) return;
+    g_vga->select(&c->grid);
+    c->state = 0; c->more = 0; c->lines = false;
+    c->fg = 7; c->bg = 0; c->bold = c->reverse = false;
+    g_vga->set_color(7, 0);
+    g_vga->calm();
 }
 // Printing only changes the screen in memory. The glass follows at most 60
 // times a second, however fast a command prints.

@@ -142,6 +142,12 @@ OBJS := \
 	$(BUILD_DIR)/player.o \
 	$(BUILD_DIR)/sound.o \
 	$(BUILD_DIR)/chime.o \
+	$(BUILD_DIR)/erase.o \
+	$(BUILD_DIR)/unix.o \
+	$(BUILD_DIR)/apps.o \
+	$(BUILD_DIR)/linux.o \
+	$(BUILD_DIR)/linux_mem.o \
+	$(BUILD_DIR)/pkg.o \
 	$(BUILD_DIR)/play.o \
 	$(BUILD_DIR)/webp.o \
 	$(BUILD_DIR)/privacy.o \
@@ -232,6 +238,12 @@ X64_OBJS := \
 	$(BUILD_DIR)/player64.o \
 	$(BUILD_DIR)/sound64.o \
 	$(BUILD_DIR)/chime64.o \
+	$(BUILD_DIR)/erase64.o \
+	$(BUILD_DIR)/unix64.o \
+	$(BUILD_DIR)/apps64.o \
+	$(BUILD_DIR)/linux64.o \
+	$(BUILD_DIR)/linux_mem64.o \
+	$(BUILD_DIR)/pkg64.o \
 	$(BUILD_DIR)/play64.o \
 	$(BUILD_DIR)/webp64.o \
 	$(BUILD_DIR)/privacy64.o \
@@ -277,7 +289,7 @@ CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := unix apps pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point; nothing else may use those registers.
@@ -296,7 +308,7 @@ $(SCRIPTS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Oz
 $(SCRIPTS:%=$(BUILD_DIR)/%.o) $(SCRIPTS:%=$(BUILD_DIR)/%64.o): $(wildcard $(SRC_DIR)/libc/dom/*.js) $(wildcard $(SRC_DIR)/libc/js_*.hpp)
 
 # What a page keeps busy, and what draws the desktop.
-QUICK := css layout js_vm js_text js_regex ui vga desktop splash chime
+QUICK := linux linux_mem css layout js_vm js_text js_regex ui vga desktop splash chime erase
 $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 
