@@ -1,0 +1,431 @@
+# MrHakOS user guide
+
+Everything you can do with MrHakOS, and what it can't do yet. To build or change it, see [DEVELOPMENT.md](DEVELOPMENT.md); for a short overview, the [README](../README.md).
+
+- [Features Overview](#features-overview)
+- [Terminal Commands Reference](#terminal-commands-reference)
+- [Networking Guide](#networking-guide)
+- [Real Hardware & GRUB Boot](#real-hardware--grub-boot)
+
+## Features Overview
+
+### Core OS
+- **Dual architecture**: 32-bit (Protected Mode, IA-32) and 64-bit (Long Mode, x86-64) kernels from the same source tree
+- **Custom BIOS bootloader**: loads and verifies the kernel before switching CPU modes
+- **Freestanding C++ environment**: no hosted libc — every runtime dependency is implemented from scratch
+- **Kernel heap**: real allocate/free with merging of free blocks, sized from the RAM the machine reports
+- **Serial debug logging**: COM1 output for boot and runtime diagnostics without touching the screen
+
+### Desktop
+- Login screen, wallpaper, a bar with clock, network, Tor and power menu
+- Up to 8 terminals as tabs in a window, each with its own shell and jobs
+- Mouse or touchpad (PS/2 and USB): tabs, menu, scrolling, select to copy, right click to paste
+- Text screens (no graphics) get one plain terminal instead
+
+### Screen
+- The panel's own resolution, up to 4K, with smooth letters whose size follows the screen (Ctrl and `+`, `-`, `0` change it)
+- 80×25 text mode as the fallback
+- 256 and 24-bit colours, UTF-8, 60 updates a second, scrollback
+- Boot animation that opens into the login screen; any key skips it
+- Task manager (`top`): processor, memory and network graphs, and the tasks, which you can end
+- Asks the processor for its highest speed (Intel Speed Shift and SpeedStep, AMD CPPC and P-states) and uses all memory; runs on one core
+
+### Browser
+- Own web browser, written from nothing: HTML, CSS, layout, letters, JavaScript, video, and PNG, JPEG, GIF, WebP and SVG pictures. No code from another browser
+- Goes through the built-in Tor by default, opens `.onion` sites, and gives each site its own circuit; see [Browser](#browser-1)
+
+### Sound
+- Intel HD Audio driver, for the sound chips of most computers since 2005
+- `volume`, the volume keys and the loudspeaker in the bar; `play` for WAV and MP4 sound files
+
+### Input & Interrupts
+- PS/2 keyboard driver via IRQ1 interrupt with scan-code circular buffer
+- Fallback **polling** of the i8042 data port for USB legacy keyboards (handles most real hardware laptops)
+- USB keyboards on xHCI controllers, also behind hubs and when plugged in later
+- The CPU's own timer where the PIT does not work
+- PIC remapping (master 0x20–0x27, slave 0x28–0x2F)
+- PIT timer at 1000 Hz for millisecond-accurate `pitSleepMs()` delays
+
+### Terminal
+- Boots straight to a `user@mrhakos:~$` prompt, behind a short boot animation; boot messages are in `sys log`
+- Shell with pipes, redirection, variables, globs, `$(...)`, `if`/`case`/`for`/`while`, functions, aliases, scripts and background jobs
+- Users, file owners and permissions, `sudo`, `user`
+- One tool per job: `net`, `wifi`, `dns`, `tor`, `sys`, `user`, `date`. A name from another system, such as `ifconfig`, tells you the tool to use
+- Tab completion (sub-commands too), colours while typing, suggestions from the history, Ctrl+R search, line editing, scrollback, Ctrl+C, `nano` and `less`
+- The same session on the screen and on a serial console (COM1)
+
+### Filesystem
+- Hierarchical in-memory directory tree
+- Full path navigation (`/`, `.`, `..`, relative paths)
+- Standard layout (`/bin`, `/dev`, `/etc`, `/home`, `/proc`, `/root`, `/tmp`, `/usr`, `/var`); any file name; size limited only by RAM
+- `/proc` and `/dev` files generated on reading; `/dev/ttyS0` and `/dev/kmsg` accept writes
+
+### Networking
+- PCI device scanner
+- **RTL8139** driver (QEMU emulated NIC, 10/100 Mbps)
+- **RTL8111/RTL8168/RTL8169** driver (Realtek Gigabit — real hardware descriptor-ring driver)
+- **RTL8125** 2.5-gigabit driver and **Intel E1000/E1000E** driver
+- **Wi-Fi** drivers for Intel (7260 to AX211) and MediaTek MT7921/MT7922, WPA2 and open networks; see [Wi-Fi](#wi-fi)
+- ARP, IPv4 (static + DHCP at boot), IPv6 (router advertisements), ICMP, UDP, TCP (client), HTTP; many connections at once
+- DNS: A, AAAA, MX, NS, TXT, SOA, CNAME, PTR and more; several servers, retries, TCP for long answers, a cache, `/etc/hosts` and `/etc/resolv.conf`
+- DNS is encrypted (over TLS, or HTTPS where that is blocked)
+- HTTPS with TLS 1.3 and 1.2 (1.1 and 1.0 on request), certificate and revocation checks, and an authority list that updates itself
+- Clock set from authenticated time servers (NTS) before the first HTTPS request, then every 6 hours
+- SOCKS5 client transport (RFC 1928/1929): tunnel TCP through an external proxy (e.g. Tor), with no-auth or username/password and IPv4/domain targets
+
+## Terminal Commands Reference
+
+`help` lists every command, `help NAME` explains one.
+
+| Area | Commands |
+|---|---|
+| Network | `net [up\|set\|routes\|neighbors\|connections]` `ping` `traceroute` `curl` `nc` |
+| Names | `dns NAME [TYPE] [@SERVER] [-v]` `dns [status\|flush\|encrypt on\|off]` |
+| Wi-Fi | `wifi [scan\|connect NAME\|disconnect]` |
+| Tor | `tor [on\|off\|new\|ip\|status\|rotate]` |
+| System | `sys [memory\|processor\|devices\|identity\|security\|certificates\|log\|name]` `date [set\|zone\|sync\|source]` `top [list]` `time` `sleep` `clear` `reboot` `shutdown` |
+| Users | `user [list\|add\|remove\|password\|switch]` `sudo` `chown` |
+| Files | `ls` `cd` `pwd` `cat` `mkdir` `rmdir` `rm` `cp` `mv` `touch` `chmod` `stat` `find` `du` `nano` `less` |
+| Text | `echo` `printf` `head` `tail` `wc` `grep` `sed` `sort` `uniq` `cut` `tr` `tee` `xargs` `seq` `hash` `base64` `hexdump` |
+
+```bash
+ls -la /etc | sort | head -5
+for i in 1 2 3; do echo "line $i" >> /tmp/list; done
+grep -n 2 /tmp/list && echo found || echo missing
+sys log | grep -i net | tail
+curl -sI https://example.com | head -1
+dns gmail.com mx
+```
+
+**Desktop keys**
+
+| Key | Does |
+|---|---|
+| Windows key | menu: new terminal, task manager, full screen, lock, restart, switch off |
+| Ctrl+T, Ctrl+D | open a tab, close it |
+| Ctrl+Tab, Alt+1 to Alt+8 | go to another tab |
+| F11 | full screen |
+| Ctrl+Shift+Esc | task manager (or click the CPU and MEM gauges in the bar) |
+| Ctrl+Alt+L | lock (asks for a password once `user password` has set one) |
+| Shift+Page Up, Page Down, wheel | look back |
+
+**Keys:** Tab completes, the right arrow takes the grey suggestion, Up/Down walk the history, Ctrl+R searches it, Ctrl and `+` or `-` changes the size of the letters, PgUp/PgDn scroll, Ctrl+C stops a command, Ctrl+L clears.
+
+**The shell supports** quotes, `$VAR`, `${VAR:-default}`, `$?`, `$(...)`, `*` and `?`, `|`, `>`, `>>`, `<`, `2>`, `2>&1`, `&&`, `||`, `;`, `&`, `if`, `case`, `for`, `while`, functions, `( )`, `{ }`, aliases and script files. Ctrl+Z stops a command; `jobs`, `fg`, `bg`, `kill` and `wait` control it.
+
+**Not supported:** here-documents.
+
+**Users.** You start as `user`; `sudo COMMAND` runs one command as root. File permissions and root-only commands are enforced by the commands themselves. All code still runs in kernel mode, so this protects against mistakes, not against a bug in the system.
+
+## Networking Guide
+
+### QEMU User Networking (NAT)
+
+Use `make run32-net` or `make run64-net`. QEMU provides a private NAT network:
+
+```
+MrHakOS  10.0.2.15  ──►  QEMU NAT (10.0.2.2)  ──►  Host Internet
+                         DNS: 10.0.2.3
+```
+
+Whether `ping` reaches public addresses depends on the host: QEMU can forward it only if Linux allows your group to send pings (`net.ipv4.ping_group_range`). If pings are lost, test with `curl http://example.com`.
+
+### Step-by-step networking walkthrough
+
+```bash
+net                           # card and address (DHCP already ran at boot)
+sudo net up                   # ask for an address again
+ping -c 3 10.0.2.2            # without -c it runs until Ctrl+C
+traceroute example.com
+dns example.com
+curl -v https://example.com
+```
+
+### DNS
+
+Names are looked up in `/etc/hosts`, then in a cache, then at the servers in `/etc/resolv.conf`, which DHCP fills in and you can edit. Each question uses a random id and port, answers that do not match it are ignored, a silent server is retried and then the next one is asked, and an answer too long for UDP is fetched over TCP.
+
+```bash
+dns example.com aaaa          # also: mx ns txt soa cname ptr
+dns example.com @1.1.1.1 -v   # ask one server, with details
+dns 1.1.1.1                   # reverse lookup
+dns                           # servers in use, and the cache
+```
+
+Public names go encrypted to 1.1.1.1, 9.9.9.9 or 8.8.8.8, whose certificates are checked. Local names (without a dot, `.local`, `.lan` and similar) go unencrypted to the server from DHCP. `sudo dns encrypt off` sends everything there. In Tor mode questions go over HTTPS inside the Tor circuit.
+
+### Clock
+
+Nothing is asked at boot. The clock is set before the first command that needs it, such as an HTTPS request, and every 6 hours after that. The servers prove who they are (NTS), and two must agree. Times are shown in the zone set with `sudo date zone +1`. If the PC clock runs in local time, the first correction from the network finds the zone by itself. `date source` shows the state, `sudo date sync` runs it now, and `sudo date set` sets the time by hand. In Tor mode the time comes from HTTPS replies through the circuit instead.
+
+### Wi-Fi
+
+```bash
+make wifi-firmware            # once, on Linux: the card needs its maker's own firmware
+make all64                    # or make usb-image
+```
+
+```bash
+wifi scan
+sudo wifi connect "My network"    # asks for the passphrase, then gets an address
+wifi                              # state
+sudo wifi disconnect              # back to the cable
+```
+
+| Card | State |
+|---|---|
+| MediaTek MT7921, MT7922 | Complete driver, 64-bit system only. Tested against a model of the chip, **never on a real card** |
+| Atheros ath9k, Ralink, Realtek rtl81xx | Use the same tested join and encryption code; the chip parts are **untested** |
+| Intel 9560 | Complete driver. **Works on a real laptop** |
+| Intel 3160, 3165, 3168, 7260, 7265, 8260, 8265, 9260, AX200, AX201, AX210, AX211 | Same driver. Tested with Intel's real firmware files against a model of ten of these chips, not yet on a real card |
+| Broadcom, Intel before 2013, Intel Wi-Fi 7 | Recognised, but scanning and joining are not written |
+
+It joins open and WPA2 (AES) networks at up to 54 Mbit/s. WPA3-only, company logins (802.1X), WEP and TKIP networks are refused with the reason. If the access point drops the connection, run `wifi connect` again; traffic does not move to the cable by itself.
+
+To try an MT7921/MT7922 card of this computer in QEMU: `sudo scripts/try_wifi.sh`. Linux gets the card back afterwards.
+
+Use the 64-bit system for these cards: the 32-bit one cannot reach a card that the firmware placed above 4 GB. While scanning, the Intel driver only listens, so it does not announce itself.
+
+There is no driver that fits every Wi-Fi chip: each maker's chip needs its own. For any other computer, use a phone:
+
+### Browser
+
+```bash
+browser                           # or click the menu; opens in the tab, through Tor
+browser example.com
+browser -d example.com            # without Tor
+browser text example.com          # print a page in the terminal
+```
+
+Keys: Ctrl+L address, Ctrl+F find, Ctrl+R reload, Ctrl+D bookmark, Ctrl+N new identity, Ctrl+Q close, Tab to the next link or field, Ctrl and `+`/`-` size, middle click opens a new tab.
+
+What it does for your privacy:
+
+- **Tor by default**, one circuit per site. If Tor cannot connect, nothing is loaded. The purple button shows the way and gives a new circuit
+- **Scripts** run in an interpreter of our own that makes no machine code. All see the same computer: Windows, English, UTC, two processors, a clock that counts in steps, and drawings that come back empty. The purple button also switches scripts off; Esc ends those that hang
+- **Sound** only after you clicked or typed something in the page
+- Public pages may not reach your own network, and what scripts store is gone on closing
+- **HTTPS first**: an unencrypted page opens only if you agree
+- **Trackers** from a built-in list are never contacted, and marks such as `utm_source` are cut from addresses
+- **Cookies** only for the site you are on. Cookies and history live in memory and are overwritten on closing; bookmarks and downloads are files in memory
+- Sites get no referrer, and the same description as Tor Browser on Windows
+- **New identity** forgets everything and changes all circuits
+
+Video is H.264 with AAC sound, in MP4, also when a page delivers it in pieces.
+
+What it cannot do:
+
+- YouTube finds and plays films, but stops them after about 40 seconds, because it wants proof of a browser it knows. Other sites with such checks may refuse as well
+- VP9, AV1, HEVC, Opus and copy-protected video; WebGL, WebSocket, workers; pages inside pages are shown as links
+- Chinese, Japanese, Korean and Arabic letters, and fonts that pages bring with them
+- Onion sites that need a key
+
+Its TLS looks different from Tor Browser's, so an attentive site can tell that you use MrHakOS. Nobody has audited it: if your safety depends on it, use Tor Browser.
+
+### Phone or USB adapter
+
+Connect an Android phone by cable and switch on **USB tethering**. The system uses it by itself while there is no cable and no Wi-Fi; `net` shows it. The phone may use Wi-Fi or mobile data. USB Ethernet adapters that speak a standard protocol (CDC-ECM or CDC-NCM) work too. iPhones do not: they need Apple's own pairing.
+
+Tested in QEMU with RNDIS and CDC-ECM; NCM only against made-up frames, and none of it on a real phone yet. It needs an xHCI (USB 3) controller.
+
+### Testing UDP
+
+On the host, before starting QEMU:
+
+```bash
+python3 scripts/udp_server.py
+# or manually:
+python3 -c "
+import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.bind(('0.0.0.0',9001)); print('UDP 9001 ready'); print(s.recvfrom(2048))"
+```
+
+Inside MrHakOS:
+
+```bash
+echo hello-from-mrhakos | nc -u 10.0.2.2 9001
+```
+
+### Testing TCP
+
+On the host, before starting QEMU:
+
+```bash
+python3 scripts/tcp_smoke_server.py
+# or manually:
+python3 -c "
+import socket; s=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('0.0.0.0',8080))
+s.listen(1); print('TCP 8080 ready'); c,a=s.accept(); print(a,c.recv(2048)); c.close()"
+```
+
+Inside MrHakOS:
+
+```bash
+echo hello-tcp-from-mrhakos | nc 10.0.2.2 8080
+```
+
+### SOCKS5 proxy
+
+`curl -x socks5://USER:PASSWORD@HOST:PORT URL` goes through an external proxy (RFC 1928 and 1929). The name is looked up by the proxy, and nothing is sent directly if it fails.
+
+### Native Tor
+
+MrHakOS has its own Tor client; no Tor daemon is needed on the host.
+
+```text
+tor on                              # build a 3-hop circuit and enable Tor mode
+tor ip                              # show the exit relay's public IP
+curl http://example.com/            # goes through Tor
+curl https://check.torproject.org/api/ip   # {"IsTor":true,...}
+tor new                             # switch to a new exit = new public IP, as often as you like
+tor rotate each                     # new IP for every request (or: tor rotate 5 = every 5 minutes, off = manual)
+tor status                          # directory, circuit and relays in use
+tor off                             # back to a direct connection
+```
+
+- **Signed relay list**: the consensus is used only if at least 5 of the 9 directory authorities built into Tor signed it (RSA signatures and key certificates are both checked) and it is current.
+- **Relay choice**: guard, middle and exit are picked at random with Tor's bandwidth and position weights, never two from the same /16 or the same declared family. The guard stays the same for the session; each new circuit uses an exit not used recently.
+- **Private path**: only the guard is looked up in the clear. The middle's key is requested from the guard and the exit's from the middle, inside the circuit, so your ISP sees only the guard.
+- **Rotation**: like Tor, a circuit is retired 10 minutes after first use unless `tor rotate` says otherwise.
+- **Fail-closed**: while Tor mode is on, `ping`, `traceroute`, `nc -u`, `wifi connect`, `net up` and `curl -x` are refused, and DNS goes through Tor. If no circuit can be built, `curl` fails instead of going direct. A lost circuit is rebuilt on the next request.
+- **Diagnostics**: `tor consensus`, `tor descriptor`, `tor tls`, `tor link`, `tor circuit`, `tor stream`.
+
+**Limits.** No software gives perfect anonymity, and this is a hobby client that nobody has audited. For anything that matters, use Tor Browser or Tails.
+
+- Plain `http://` pages can be read and changed by the exit relay. Use `https://`.
+- `.onion` addresses (version 3) work in `browser` and with `tor onion ADDRESS`; those that need a client key do not.
+- The guard is forgotten at reboot, because nothing is stored on disk. Real Tor keeps it for months.
+- No bridges or pluggable transports, traffic padding, congestion control or Conflux. An observer can tell you use Tor, and may recognise this client.
+- Signing in to an account, or anything else that identifies you, does so whatever your IP is.
+
+### HTTPS certificate checks
+
+`curl https://...` sends nothing until the server has proved who it is, both directly and through Tor. The certificate must:
+
+- chain to a trusted root authority, with every signature valid;
+- be within its dates, by the network-set clock;
+- name the site you typed, and be meant for web servers;
+- come from issuers that are allowed to issue certificates, and for that site;
+- not have been revoked. The status comes with the handshake when the server supplies it, otherwise from the authority (OCSP or CRL).
+
+The server must also sign the handshake with the certificate's private key. If a check fails, the request is blocked and the reason is shown. If the revocation status cannot be obtained, the request is blocked too; `curl --ssl-revoke-best-effort` accepts that risk. `curl -k` skips the certificate checks, as on Linux.
+
+**TLS options:** TLS 1.3 and TLS 1.2 with ECDHE, using AES-GCM or ChaCha20-Poly1305. Sites that offer only older CBC ciphers or TLS 1.1 and below are refused.
+
+**Authority list:** 112 roots from Mozilla are built in. When the list is more than 30 days old the system downloads Mozilla's current one while the prompt is idle, checks it, and starts using it. `update-ca-certificates` does this now, and `trust` shows the list's age. The download lives in RAM, so a reboot returns to the built-in list. To refresh that, update your PC's `ca-certificates` and rebuild:
+
+```bash
+python3 scripts/gen_ca_roots.py > src/libc/ca_roots.inc.new && mv src/libc/ca_roots.inc.new src/libc/ca_roots.inc
+make clean all64
+```
+
+### Expected `net` output (QEMU)
+
+```
+  Connection    Ethernet (RTL8139), connected
+  Address       10.0.2.15/24, automatic
+  Router        10.0.2.2
+```
+
+## Real Hardware & GRUB Boot
+
+### Laptop / desktop with a Realtek Gigabit NIC
+
+MrHakOS includes a descriptor-ring driver for RTL8111/RTL8168/RTL8169 chipsets (PCI vendor `10ec`, device `8168`). The driver is polled (not interrupt-driven). It reads the MAC address from the NIC, detects link state, and handles DHCP.
+
+Boot using GRUB Multiboot2 (see below). Then inside MrHakOS:
+
+```bash
+net       # should show RTL8169, connected, and an address
+ping 192.168.1.1   # your router
+```
+
+RTL8125 and Intel E1000/E1000E cards have drivers too. The RTL8125 driver was only tested against a model of the chip.
+
+If `net` shows `no supported network card`, there is no driver for the card yet.
+
+### Booting with GRUB (Multiboot2 — for existing Kali/Linux install)
+
+```bash
+# Build kernel ELF + GRUB menu script
+make clean && make all32 && make grub-assets
+
+# Install on the running system
+sudo mkdir -p /boot/mrhakos
+sudo cp bin/kernel.elf /boot/mrhakos/kernel.elf
+sudo cp bin/41_mrhakos /etc/grub.d/41_mrhakos
+sudo chmod +x /etc/grub.d/41_mrhakos
+sudo update-grub
+```
+
+The GRUB entry added to `/etc/grub.d/41_mrhakos`:
+
+```grub
+menuentry "MrHakOS 32-bit (Multiboot2)" {
+    insmod multiboot2
+    multiboot2 /mrhakos/kernel.elf
+    boot
+}
+```
+
+Reboot and select **MrHakOS 32-bit (Multiboot2)** from the GRUB menu.
+
+### Bootable USB/ISO
+
+The simplest way is a stick that starts in both legacy BIOS and UEFI mode. **It erases the stick.**
+
+```bash
+make usb-image                      # needs grub, mtools and dosfstools
+lsblk -o NAME,SIZE,MODEL,TRAN       # find the stick
+sudo python3 scripts/write_usb.py /dev/sdX bin/mrhakos-usb.img
+```
+
+Turn Secure Boot off and choose the stick in the boot menu. There is no menu: it starts by itself.
+
+| Computer | What starts |
+|---|---|
+| UEFI, 64-bit | `src/boot/uefi_loader.cpp`, in the panel's own resolution |
+| Legacy BIOS | GRUB, hidden; it picks the 64-bit or 32-bit kernel for the processor |
+| UEFI, 32-bit | GRUB |
+
+If something goes wrong, press Esc just as it starts (UEFI) or hold Shift (BIOS). That shows a safe start without USB and network.
+
+There is also a GRUB ISO:
+
+```bash
+# Build + verify + checksum the current real-hardware ISO
+make iso
+
+# Output files:
+#   bin/mrhakos-grub.iso          bootable ISO to write/use
+#   bin/mrhakos-grub.iso.sha256   checksum for verifying the copy
+#   bin/boot-report.txt           BIOS MBR + GPT/EFI metadata report
+
+# Write to USB using the safety-checked helper:
+lsblk -o NAME,SIZE,MODEL,TRAN,TYPE,MOUNTPOINTS
+./scripts/build_iso_usb.sh --device /dev/sdX
+
+# Or write manually:
+sudo dd if=bin/mrhakos-grub.iso of=/dev/sdX bs=4M status=progress conv=fsync
+sync
+```
+
+`make boot-report` writes `bin/boot-report.txt`. On the current Kali toolchain the report shows `System area summary: MBR protective-msdos-label grub2-mbr ... GPT ...` plus an `EFI boot partition`, so the ISO image is hybrid metadata-wise. This improves boot coverage across legacy BIOS/MBR and modern GPT/UEFI-style machines. It still does not mean every PC is guaranteed: Secure Boot may need to be disabled, some machines need CSM/Legacy Boot, and full UEFI-native graphics/input support is still future work.
+
+The custom BIOS raw image is also bootable and now has a `.bin` alias if you specifically want a bootable `.bin` file:
+
+```bash
+make all32
+sudo dd if=bin/mrhakos-bootable.bin of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+Do not write `bin/kernel.bin` to USB by itself: it is only the kernel payload and intentionally has no `0x55AA` boot-sector signature. Use `bin/mrhakos-grub.iso`, `bin/mrhakos.img`, or `bin/mrhakos-bootable.bin` instead.
+
+Use `scripts/build_iso_usb.sh` for an interactive script with safety checks (verifies you are targeting a whole disk, not a partition, and prompts for confirmation).
+
+### USB Keyboard on Real Hardware
+
+If the keyboard is unresponsive after GRUB boot, MrHakOS has a fallback polling path. `sys devices` counts the key events of both paths.
+
+If both are 0, enter your BIOS/UEFI setup and enable **USB Legacy Support**, **Legacy USB Keyboard**, or **CSM/Legacy Boot**.
