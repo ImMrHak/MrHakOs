@@ -18,9 +18,6 @@ public:
     bool init(const WirelessDevice* dev);
     bool isReady() const;
 
-    bool scan(AccessPoint* aps, uint8_t& apCount, uint8_t maxAps);
-    bool connect(const AccessPoint* ap, const char* passphrase,
-                 uint8_t* outPtk /* 48 bytes for WPA2 */, bool& isWpa2);
     void disconnect();
 
     bool txFrame(const uint8_t* frame, uint16_t len);
@@ -63,11 +60,6 @@ private:
     void writeReg(uint32_t offset, uint32_t value) const;
     void setReg(uint32_t offset, uint32_t mask, uint32_t value) const;
 
-    void buildProbeRequest(uint8_t* frame, uint16_t& len);
-    void buildAuthFrame(uint8_t* frame, uint16_t& len, const uint8_t* bssid);
-    void buildAssocRequest(uint8_t* frame, uint16_t& len, const AccessPoint* ap);
-
-    bool doWpa2Handshake(const AccessPoint* ap, const char* passphrase, uint8_t ptk[48]);
 };
 
 #endif // WIRELESS_BRCM_HPP

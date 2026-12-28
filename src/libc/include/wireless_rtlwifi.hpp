@@ -18,10 +18,8 @@ public:
     bool init(const WirelessDevice* dev);
     bool isReady() const;
 
-    bool scan(AccessPoint* aps, uint8_t& apCount, uint8_t maxAps);
-    bool connect(const AccessPoint* ap, const char* passphrase,
-                 uint8_t* outPtk /* 48 bytes for WPA2 */, bool& isWpa2);
-    void disconnect();
+    // Channel; join: also the access point to listen to.
+    bool tune(const AccessPoint& ap, bool join);
 
     bool txFrame(const uint8_t* frame, uint16_t len);
     uint16_t rxFrame(uint8_t* buf, uint16_t bufLen);
@@ -56,11 +54,6 @@ private:
     uint8_t read8(uint32_t offset) const;
     void write8(uint32_t offset, uint8_t value) const;
 
-    void buildProbeRequest(uint8_t* frame, uint16_t& len);
-    void buildAuthFrame(uint8_t* frame, uint16_t& len, const uint8_t* bssid);
-    void buildAssocRequest(uint8_t* frame, uint16_t& len, const AccessPoint* ap);
-
-    bool doWpa2Handshake(const AccessPoint* ap, const char* passphrase, uint8_t ptk[48]);
 };
 
 #endif // WIRELESS_RTLWIFI_HPP

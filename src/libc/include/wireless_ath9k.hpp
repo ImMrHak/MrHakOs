@@ -21,17 +21,8 @@ public:
     // Returns true if the chip was successfully initialized.
     bool isReady() const;
 
-    // Active scan: tune to each channel, send probe requests, listen for
-    // beacons/probe-responses, and fill aps[] / apCount.
-    bool scan(AccessPoint* aps, uint8_t& apCount, uint8_t maxAps);
-
-    // Associate with an AP.  Supports OPEN, WEP and WPA2-PSK.
-    // For WPA2, passphrase must be provided; the 4-way handshake is performed.
-    bool connect(const AccessPoint* ap, const char* passphrase,
-                 uint8_t* outPtk /* 48 bytes for WPA2 */, bool& isWpa2);
-
-    // Disassociate and reset station state.
-    void disconnect();
+    // Channel; join: also the access point to listen to.
+    bool tune(const AccessPoint& ap, bool join);
 
     // Raw 802.11 frame TX for use by the upper stack.
     bool txFrame(const uint8_t* frame, uint16_t len);
@@ -79,12 +70,7 @@ private:
     void refillRxRing();
 
     // 802.11 frame building
-    void buildProbeRequest(uint8_t* frame, uint16_t& len);
-    void buildAuthFrame(uint8_t* frame, uint16_t& len, const uint8_t* bssid);
-    void buildAssocRequest(uint8_t* frame, uint16_t& len, const AccessPoint* ap);
 
-    // WPA2-PSK helpers
-    bool doWpa2Handshake(const AccessPoint* ap, const char* passphrase, uint8_t ptk[48]);
 };
 
 #endif // WIRELESS_ATH9K_HPP

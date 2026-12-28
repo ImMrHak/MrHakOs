@@ -1,1 +1,4 @@
 bin/*
+firmware/WIFI_*
+firmware/iwlwifi-*
+scripts/__pycache__/

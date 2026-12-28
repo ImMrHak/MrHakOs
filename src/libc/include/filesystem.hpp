@@ -1,191 +1,109 @@
 #ifndef _LIBC_FILESYSTEM_H
 #define _LIBC_FILESYSTEM_H
 
-#include <stddef.h>
+#include <stdint.h>
+#include <heap.hpp>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+// RAM-only Unix-style filesystem. Nothing is ever written to a disk, so
+// everything disappears at power-off.
 
-// Filesystem configuration constants
-enum FileSystemConstants {
-    // Maximum length for file and directory names
-    FS_MAX_NAME_LENGTH = 64,
-    
-    // Maximum number of files/directories in a directory
-    FS_MAX_FILES = 32,
-    
-    // Maximum directory depth
-    FS_MAX_PATH_DEPTH = 8,
-    
-    // Memory pool size for filesystem allocations (in bytes)
-    FS_MEMORY_POOL_SIZE = 4096
+// Who is acting. Each task has its own; uid 0 may do everything. The checks are
+// made here and in the commands. They separate users from each other's files, but
+// all code still runs inside the kernel, so they are no defence against a bug.
+struct Cred { uint16_t uid, gid; bool sudoer; };
+extern Cred g_cred;
+struct AsRoot { // for the system's own reads of protected files
+    Cred saved;
+    AsRoot() : saved(g_cred) { g_cred = {0, 0, true}; }
+    ~AsRoot() { g_cred = saved; }
 };
 
-// File types
-typedef enum {
-    FS_TYPE_FILE,
-    FS_TYPE_DIRECTORY,
-    FS_TYPE_HAK_FILE  // Custom .hak file type
-} FileType;
+struct Node {
+    char* name;
+    bool dir;
+    uint16_t mode;          // permission bits; 01000 = only owners may delete inside
+    uint16_t uid, gid;
+    uint16_t users;         // tasks that have it as their current directory
+    int64_t mtime;
+    Node* parent;
+    Node* child;            // first entry, sorted by name (directories)
+    Node* next;             // next entry in the same directory
+    Buffer data;            // contents (regular files)
+    // Generated files (/proc, /dev): read fills a buffer, write consumes one.
+    // Either may be null: reads as empty, writes are discarded.
+    bool special;           // on a directory: only the kernel changes it
+    void (*read)(Buffer& out);
+    void (*sink)(const char* data, size_t len); // where writes go; null drops them
+};
 
-// Filesystem error codes
-typedef enum {
-    FS_ERROR_NONE,           // No error
-    FS_ERROR_INVALID_PATH,   // Invalid path
-    FS_ERROR_NOT_FOUND,      // File or directory not found
-    FS_ERROR_ALREADY_EXISTS, // File or directory already exists
-    FS_ERROR_OUT_OF_MEMORY,  // Out of memory
-    FS_ERROR_NOT_DIRECTORY,  // Not a directory
-    FS_ERROR_DIR_FULL,       // Directory is full
-    FS_ERROR_NOT_IMPLEMENTED // Operation not implemented
-} FileSystemError;
-
-// Maximum file content size
-#define FS_MAX_FILE_SIZE 1024
-
-// File system entry structure
-typedef struct FileSystemEntry {
-    char name[FS_MAX_NAME_LENGTH];
-    FileType type;
-    struct FileSystemEntry* parent;
-    
-    // For directories: children entries
-    struct FileSystemEntry* children[FS_MAX_FILES];
-    size_t childCount;
-    
-    // For files: content storage
-    union {
-        // For regular files and .hak files
-        struct {
-            char* content;
-            size_t contentSize;
-        } file;
-    };
-} FileSystemEntry;
-
-/**
- * @class FileSystem
- * @brief A simple in-memory filesystem implementation for MrHakOS
- * 
- * This class provides basic filesystem operations such as creating directories,
- * navigating the directory structure, and listing directory contents.
- * File content storage is not implemented in this version.
- */
 class FileSystem {
-private:
-    FileSystemEntry* root;             ///< Root directory of the filesystem
-    FileSystemEntry* currentDirectory; ///< Current working directory
-    
-    /**
-     * @brief Find an entry with the given name in the specified directory
-     * @param name Name of the entry to find
-     * @param directory Directory to search in
-     * @return Pointer to the found entry, or nullptr if not found
-     */
-    FileSystemEntry* findEntry(const char* name, FileSystemEntry* directory);
-    
-    /**
-     * @brief Initialize a filesystem entry with the given parameters
-     * @param entry Entry to initialize
-     * @param name Name of the entry
-     * @param type Type of the entry (file or directory)
-     * @param parent Parent directory of the entry
-     */
-    void initEntry(FileSystemEntry* entry, const char* name, FileType type, FileSystemEntry* parent);
-    
 public:
-    /**
-     * @brief Check if a filename has a specific extension
-     * @param filename The filename to check
-     * @param extension The extension to check for (including the dot)
-     * @return true if the filename has the extension, false otherwise
-     */
-    bool hasExtension(const char* filename, const char* extension);
-    
-    /**
-     * @brief Constructor
-     */
-    FileSystem();
-    
-    /**
-     * @brief Initialize the filesystem
-     * Creates the root directory and sets it as the current directory
-     */
     void init();
-    
-    /**
-     * @brief Create a new directory in the current directory
-     * @param name Name of the directory to create
-     * @return true if successful, false otherwise
-     */
-    bool mkdir(const char* name);
-    
-    /**
-     * @brief Change the current directory
-     * @param path Path to change to (can be absolute or relative)
-     * @return true if successful, false otherwise
-     */
-    bool cd(const char* path);
-    
-    /**
-     * @brief List the contents of the current directory
-     * This is used by the terminal's ls command
-     */
-    void ls();
-    
-    /**
-     * @brief Create a new .hak file with the given content
-     * @param name Name of the file to create (should end with .hak)
-     * @param content Content to write to the file
-     * @return true if successful, false otherwise
-     */
-    bool createHakFile(const char* name, const char* content);
-    
-    /**
-     * @brief Read the content of a .hak file
-     * @param name Name of the file to read
-     * @param buffer Buffer to store the content
-     * @param bufferSize Size of the buffer
-     * @return true if successful, false otherwise
-     */
-    bool readHakFile(const char* name, char* buffer, size_t bufferSize);
-    
-    /**
-     * @brief Copy a file (not implemented yet)
-     * @param source Source file path
-     * @param destination Destination file path
-     * @return true if successful, false otherwise
-     */
-    bool cp(const char* source, const char* destination);
-    
-    /**
-     * @brief Move or rename a file or directory (not implemented yet)
-     * @param source Source path
-     * @param destination Destination path
-     * @return true if successful, false otherwise
-     */
-    bool mv(const char* source, const char* destination);
-    
-    /**
-     * @brief Get the current path as a string
-     * @param buffer Buffer to store the path
-     * @param bufferSize Size of the buffer
-     */
-    void getCurrentPath(char* buffer, size_t bufferSize);
-    
-    /**
-     * @brief Get the current directory
-     * @return Pointer to the current directory entry
-     */
-    FileSystemEntry* getCurrentDirectory();
+
+    Node* root() const { return rootNode; }
+    Node* cwd() const { return cwdNode; }
+    // Each task has its own current directory; it cannot be deleted meanwhile.
+    void setCwd(Node* n) { if (n) n->users++; if (cwdNode) cwdNode->users--; cwdNode = n; }
+    Node* cwdNode;          // registered as task-local
+
+    enum { X = 1, W = 2, R = 4 };
+    static bool may(const Node* n, int want);
+    // Why the last find() returned null.
+    const char* missing() const;
+    const char* chown(const char* path, int uid, int gid); // -1 = keep
+    const char* chmod(Node* n, uint16_t mode);
+
+    // All functions that can fail return null on success or a message in the
+    // usual Unix wording ("No such file or directory").
+    Node* find(const char* path) const;
+    const char* chdir(const char* path);
+    const char* mkdir(const char* path, bool parents = false);
+    const char* remove(const char* path, bool recursive);
+    const char* rmdir(const char* path);
+    // Creates the file if needed.
+    const char* write(const char* path, const void* data, size_t len, bool append = false);
+    const char* writeText(const char* path, const char* text);
+    // Append the file's contents to out.
+    const char* read(const char* path, Buffer& out) const;
+    const char* copy(const char* from, const char* to, bool recursive);
+    const char* move(const char* from, const char* to);
+    const char* touch(const char* path);
+    bool addSpecial(const char* path, void (*read)(Buffer&), uint16_t mode, void (*sink)(const char*, size_t) = nullptr);
+
+    // Absolute path of a node; out must hold PATH_MAX_LEN bytes.
+    static const uint32_t PATH_MAX_LEN = 1024;
+    void pathOf(const Node* n, char* out) const;
+    static const char* baseName(const char* path);
+    uint32_t countNodes() const { return nodes; }
+    static uint64_t usage(const Node* n); // bytes in n and below
+
+private:
+    friend struct FsWalk;
+    Node* rootNode;
+    int walkers;
+    Node* graveyard;        // deleted while somebody was walking the tree
+    mutable bool denied;
+    uint32_t nodes;
+
+    Node* lookup(const Node* dir, const char* name, uint32_t len) const;
+    // Directory that holds (or would hold) path's last component.
+    const char* findParent(const char* path, Node** dir, char* name) const;
+    Node* addNode(Node* dir, const char* name, bool isDir);
+    void unlink(Node* n);
+    void destroy(Node* n);
+    bool isInside(const Node* n, const Node* dir) const;
+    static bool inUse(const Node* n);
+    const char* mayRemove(const Node* n) const;
+    const char* copyInto(Node* from, Node* dir, const char* name);
 };
 
-// Global filesystem instance
-extern FileSystem* g_filesystem;
+extern FileSystem g_fs;
 
-#ifdef __cplusplus
-}
+// Hold this while following Node pointers across interruptRequested(): nodes
+// that other tasks delete stay readable until the walk is over.
+struct FsWalk {
+    FsWalk() { g_fs.walkers++; }
+    ~FsWalk();
+};
+
 #endif
-
-#endif // _LIBC_FILESYSTEM_H

@@ -48,12 +48,19 @@ _start:
 
     ; GRUB Multiboot2 puts magic in EAX and info pointer in EBX.
     ; Save them before touching any registers or the stack.
-    mov edi, eax            ; edi = mb2 magic (0x36D76289 if Multiboot2)
+    mov ebp, eax            ; ebp = mb2 magic (0x36D76289 if Multiboot2)
     mov esi, ebx            ; esi = mb2 info pointer
 
     cli
     cld
-    mov esp, 0x90000
+    mov esp, kernel_stack_top
+
+    ; .bss lives above 1 MiB, so the A20 line must be on (the BIOS loader does
+    ; not enable it). Avoid bit 0, which resets the machine.
+    in al, 0x92
+    or al, 0x02
+    and al, 0xFE
+    out 0x92, al
 
     ; The flat binary only contains .text, .rodata and .data; .bss is NOBITS.
     ; Zero it before any C/C++ code runs so static variables are initialized.
@@ -67,7 +74,7 @@ _start:
 
     ; Pass (magic, info_ptr) to kernel_main via cdecl stack args (right-to-left).
     push esi                ; arg2: mb2 info pointer
-    push edi                ; arg1: mb2 magic
+    push ebp                ; arg1: mb2 magic
     extern kernel_main
     call kernel_main
 
@@ -75,3 +82,8 @@ _start:
     halt_loop:
         hlt
         jmp halt_loop
+
+; Between the kernel image and the VGA hole there is no room for a deep stack.
+section .bss align=16
+    resb 65536
+kernel_stack_top:

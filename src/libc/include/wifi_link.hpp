@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <wifi_sta.hpp>
 
 // ===========================================================================
 // Chip-independent 802.11 data-path bridge.
@@ -36,16 +37,17 @@ public:
     // Zero all state.  Safe to call on a freshly (BSS-)zeroed instance.
     void reset();
 
-    // Bind to an associated station.  `tk` is the 16-byte CCMP temporal key
-    // (bytes 32..47 of the WPA2 PTK); pass nullptr for an open network.  When a
-    // tk is supplied, CCMP (AES-CCM-128) is applied in software to every data
-    // frame.  `staMac` is our own MAC; `bssid` is the AP.
-    void configure(const WifiPhyOps& ops,
-                   const uint8_t staMac[6], const uint8_t bssid[6],
-                   const uint8_t* tk);
+    // Bind to an associated station; keys come from staJoin().  With them CCMP
+    // (AES-CCM-128) is applied in software to every data frame.
+    void configure(const WifiPhyOps& ops, const uint8_t staMac[6], const uint8_t bssid[6], const StaKeys& keys);
 
     bool active() const { return configured; }
-    bool encrypted() const { return secured; }
+    // The access point ended the connection. The link stays active() but carries
+    // nothing: traffic must not move to the wired card without being asked.
+    bool wasLost() const { return lost; }
+    // While the card scans, nothing is sent: the packets must not go out through
+    // the wired card instead.
+    void pause(bool on) { paused = on; }
 
     // Copy the associated station MAC into out[6].  The IP stack must use this
     // as its source hardware address (DHCP chaddr, ARP sender) so the L3 MAC
@@ -63,14 +65,13 @@ public:
     uint16_t pollEthernet(uint8_t* out, uint16_t cap);
 
 private:
-    bool configured;
-    bool secured;
+    bool configured, paused, lost;
     WifiPhyOps ops;
-    uint8_t sta[6];
-    uint8_t bssid[6];
-    uint8_t tk[16];
-    uint64_t txPn;   // 48-bit CCMP packet number for TX (next to use)
-    uint64_t rxPn;   // highest accepted RX PN (replay protection)
+    uint8_t sta[6], bssid[6];
+    StaKeys keys;
+    uint64_t txPn;          // 48-bit packet number to use next
+    uint64_t rxPn[16];      // highest one received, per traffic class
+    uint16_t decode(uint8_t* frame, uint32_t len, uint8_t* out, uint16_t cap);
 };
 
 // ---------------------------------------------------------------------------

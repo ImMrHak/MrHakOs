@@ -1,5 +1,9 @@
 #include <tor.hpp>
+#include <tor_verify.hpp>
+#include <clock.hpp>
+#include <interrupts.hpp>
 #include <string.hpp>
+#include <text.hpp>
 #include <serial.hpp>
 
 // ===========================================================================
@@ -116,506 +120,821 @@ bool ntor_client_finish(const uint8_t nodeId[20], const uint8_t B[32],
 }
 
 // ===========================================================================
-// TorClient
+// Link
 // ===========================================================================
-static uint8_t g_dirResp[16384];   // descriptor fetch buffer
-static uint8_t g_varCell[8192];    // received variable-length cell payload
-static uint8_t g_cellPayload[1024]; // received fixed cell payload (509)
+enum : uint8_t { CELL_RELAY = 3, CELL_DESTROY = 4, CELL_VERSIONS = 7, CELL_NETINFO = 8, CELL_RELAY_EARLY = 9, CELL_CREATE2 = 10, CELL_CREATED2 = 11, CELL_CERTS = 129 };
+enum : uint8_t { RELAY_BEGIN = 1, RELAY_DATA = 2, RELAY_END = 3, RELAY_CONNECTED = 4, RELAY_SENDME = 5, RELAY_TRUNCATED = 9, RELAY_BEGIN_DIR = 13, RELAY_EXTEND2 = 14, RELAY_EXTENDED2 = 15 };
+static const uint32_t VAR_CELL = 8192;
 
-void TorClient::reset(Network* n) {
-    net = n;
-    tls.reset(n);
-    guardIp = 0; orPort = 0; haveKey = false;
-    linkVer = 0; circIdLen = 2; circId = 0;
-    numHops = 0;
-    nextStreamId_ = 5;
-    stage = "idle";
-    gotVersions = gotCerts = gotAuthChallenge = false;
-    gotNetinfo = gotCreated2 = ntorVerified = false;
-    certs = 0;
-    for (int i = 0; i < 3; i++) hops[i].established = false;
+bool TorLink::sendCell(uint32_t circ, uint8_t command, const uint8_t payload[509]) {
+    uint8_t c[5 + 509];
+    uint32_t h = circIdLen;
+    if (h == 4) put32(c, circ); else put16(c, static_cast<uint16_t>(circ));
+    c[h++] = command;
+    memcpy(c + h, payload, 509);
+    writing.lock(true); // a cell is never cut short, not even by Ctrl+C
+    bool ok = !dead && tls->write(c, h + 509);
+    if (!ok) dead = true;
+    writing.unlock();
+    return ok;
 }
 
-void TorClient::setGuard(uint32_t ip, uint16_t op, const uint8_t id20[20]) {
-    guardIp = ip; orPort = op;
-    for (int i = 0; i < 20; i++) guardId[i] = id20[i];
-}
-
-void TorClient::setNtorKey(const uint8_t key32[32]) {
-    for (int i = 0; i < 32; i++) ntorKey[i] = key32[i];
-    haveKey = true;
-}
-
-bool TorClient::fetchGuardDescriptor(uint32_t dirIp, uint16_t dirPort) {
-    stage = "fetch_descriptor";
-    char fp[41];
-    bytes_to_hex_upper(guardId, 20, fp);
-    char req[160];
-    int r = 0;
-    const char* a = "GET /tor/server/fp/";
-    for (int i = 0; a[i]; i++) req[r++] = a[i];
-    for (int i = 0; fp[i]; i++) req[r++] = fp[i];
-    const char* b = " HTTP/1.0\r\nConnection: close\r\n\r\n";
-    for (int i = 0; b[i]; i++) req[r++] = b[i];
-    req[r] = '\0';
-
-    uint16_t got = 0;
-    if (!net->tcpRequestRaw(dirIp, dirPort, reinterpret_cast<const uint8_t*>(req), static_cast<uint16_t>(r),
-                            g_dirResp, sizeof(g_dirResp) - 1, &got)) {
-        stage = "descriptor_http_fail";
-        return false;
-    }
-    g_dirResp[got] = 0;
-    // Find the "ntor-onion-key <base64>" line. The field name must be followed
-    // by whitespace so we do NOT match the earlier "ntor-onion-key-crosscert"
-    // line (of which "ntor-onion-key" is a prefix).
-    const char* needle = "ntor-onion-key";
-    int nlen = 14;
-    int pos = -1;
-    for (int i = 0; i + nlen + 1 <= static_cast<int>(got); i++) {
-        bool m = true;
-        for (int j = 0; j < nlen; j++) if (g_dirResp[i + j] != static_cast<uint8_t>(needle[j])) { m = false; break; }
-        if (!m) continue;
-        uint8_t after = g_dirResp[i + nlen];
-        if (after == ' ' || after == '\t' || after == '\r' || after == '\n') { pos = i + nlen; break; }
-    }
-    if (pos < 0) { stage = "no_ntor_key"; return false; }
-    while (pos < static_cast<int>(got) && (g_dirResp[pos] == ' ' || g_dirResp[pos] == '\r' || g_dirResp[pos] == '\n')) pos++;
-    int start = pos;
-    while (pos < static_cast<int>(got) && b64val(static_cast<char>(g_dirResp[pos])) >= 0) pos++;
-    int n = base64_decode(reinterpret_cast<const char*>(g_dirResp + start), pos - start, ntorKey, 32);
-    if (n != 32) { stage = "bad_ntor_key"; return false; }
-    haveKey = true;
-    stage = "descriptor_ok";
-    return true;
-}
-
-bool TorClient::openTls(uint32_t timeoutMs) {
-    stage = "tcp_connect";
-    if (!net->tcpStreamOpen(guardIp, orPort)) { stage = "tcp_fail"; return false; }
-    stage = "tls_handshake";
-    if (!tls.handshake(timeoutMs)) { stage = tls.stageName(); net->tcpStreamClose(); return false; }
-    stage = "tls_ok";
-    return true;
-}
-
-// --------------------------------------------------------------------------
-// Cell I/O
-// --------------------------------------------------------------------------
-bool TorClient::sendVarCell(uint32_t circ, uint8_t cmd, const uint8_t* data, uint16_t len) {
-    uint8_t hdr[7];
-    uint32_t h = 0;
-    if (circIdLen == 4) { put32(hdr, circ); h = 4; } else { put16(hdr, static_cast<uint16_t>(circ)); h = 2; }
-    hdr[h++] = cmd;
-    put16(hdr + h, len); h += 2;
-    if (!tls.write(hdr, h)) return false;
-    if (len && !tls.write(data, len)) return false;
-    return true;
-}
-
-bool TorClient::sendFixedCell(uint32_t circ, uint8_t cmd, const uint8_t* payload509) {
-    uint8_t cell[5 + 509];
-    uint32_t h = 0;
-    if (circIdLen == 4) { put32(cell, circ); h = 4; } else { put16(cell, static_cast<uint16_t>(circ)); h = 2; }
-    cell[h++] = cmd;
-    for (int i = 0; i < 509; i++) cell[h + i] = payload509[i];
-    return tls.write(cell, h + 509);
-}
-
-bool TorClient::readCell(uint32_t* circOut, uint8_t* cmdOut, uint8_t* payload,
-                         uint32_t payloadCap, uint32_t* payloadLenOut, uint32_t timeoutMs) {
-    uint8_t idbuf[4];
-    if (tls.read(idbuf, circIdLen, timeoutMs) != circIdLen) return false;
-    uint32_t circ = (circIdLen == 4)
-        ? ((static_cast<uint32_t>(idbuf[0]) << 24) | (static_cast<uint32_t>(idbuf[1]) << 16) |
-           (static_cast<uint32_t>(idbuf[2]) << 8) | idbuf[3])
-        : ((static_cast<uint32_t>(idbuf[0]) << 8) | idbuf[1]);
-    uint8_t cmd;
-    if (tls.read(&cmd, 1, timeoutMs) != 1) return false;
-    bool var = (cmd == 7) || (cmd >= 128);
-    uint32_t len;
-    if (var) {
-        uint8_t l[2];
-        if (tls.read(l, 2, timeoutMs) != 2) return false;
-        len = (static_cast<uint32_t>(l[0]) << 8) | l[1];
-        uint32_t take = len < payloadCap ? len : payloadCap;
-        if (take && tls.read(payload, take, timeoutMs) != take) return false;
-        // Drain any overflow to keep the stream aligned.
-        uint32_t rem = len - take;
-        while (rem) {
-            uint8_t scratch[256];
-            uint32_t chunk = rem < sizeof(scratch) ? rem : sizeof(scratch);
-            if (tls.read(scratch, chunk, timeoutMs) != chunk) return false;
-            rem -= chunk;
+bool TorLink::readCell(uint32_t* circ, uint8_t* command, uint8_t* payload, uint32_t cap, uint32_t* lenOut, uint32_t timeoutMs) {
+    uint8_t h[7];
+    if (tls->read(h, 1, timeoutMs) != 1) { if (tls->broken() || !tcp->alive()) dead = true; return false; }
+    const uint32_t rest = 15000; // the remainder of a cell must follow
+    uint32_t idLen = circIdLen;
+    bool ok = tls->read(h + 1, idLen, rest) == idLen; // the other id bytes and the command
+    if (ok) {
+        *circ = idLen == 4 ? (static_cast<uint32_t>(h[0]) << 24) | (static_cast<uint32_t>(h[1]) << 16) | (static_cast<uint32_t>(h[2]) << 8) | h[3]
+                           : (static_cast<uint32_t>(h[0]) << 8) | h[1];
+        *command = h[idLen];
+        uint32_t len = 509;
+        if (*command == CELL_VERSIONS || *command >= 128) { // variable length
+            uint8_t l[2];
+            ok = tls->read(l, 2, rest) == 2;
+            len = (static_cast<uint32_t>(l[0]) << 8) | l[1];
         }
-        len = take;
-    } else {
-        if (payloadCap < 509) return false;
-        if (tls.read(payload, 509, timeoutMs) != 509) return false;
-        len = 509;
+        uint32_t take = len < cap ? len : cap;
+        ok = ok && (!take || tls->read(payload, take, rest) == take);
+        for (uint32_t left = len - take; ok && left;) {
+            uint8_t skip[256];
+            uint32_t n = left < sizeof(skip) ? left : sizeof(skip);
+            ok = tls->read(skip, n, rest) == n;
+            left -= n;
+        }
+        *lenOut = take;
     }
-    *circOut = circ; *cmdOut = cmd; *payloadLenOut = len;
-    return true;
+    if (!ok) dead = true;
+    return ok;
 }
 
-bool TorClient::sendVersions() {
-    uint8_t v[6] = {0x00, 0x03, 0x00, 0x04, 0x00, 0x05}; // propose link versions 3,4,5
-    circIdLen = 2; // VERSIONS always uses a 2-byte circuit id
-    return sendVarCell(0, 7, v, 6);
-}
-
-bool TorClient::sendNetinfo() {
-    uint8_t payload[509];
-    for (int i = 0; i < 509; i++) payload[i] = 0;
-    // TIME(4)=0 (clients may send 0). OTHERADDR = guard IPv4. NMYADDR=0.
-    uint32_t p = 4;
-    payload[p++] = 0x04; // ATYPE IPv4
-    payload[p++] = 4;    // ALEN
-    put32(payload + p, guardIp); p += 4;
-    payload[p++] = 0;    // NMYADDR
-    return sendFixedCell(0, 8, payload);
-}
-
-bool TorClient::linkHandshake(uint32_t timeoutMs) {
-    stage = "versions";
-    if (!sendVersions()) { stage = "versions_send_fail"; return false; }
-
-    // Read the server flight until we have its NETINFO.
-    for (int guard = 0; guard < 24 && !gotNetinfo; guard++) {
-        uint32_t circ, plen; uint8_t cmd;
-        if (!readCell(&circ, &cmd, g_varCell, sizeof(g_varCell), &plen, timeoutMs)) { stage = "link_read_fail"; return false; }
-        if (cmd == 7) { // VERSIONS
-            int best = 0;
-            for (uint32_t i = 0; i + 1 < plen; i += 2) {
-                int ver = (g_varCell[i] << 8) | g_varCell[i + 1];
-                if ((ver == 3 || ver == 4 || ver == 5) && ver > best) best = ver;
+bool TorLink::handshake(uint32_t timeoutMs) {
+    // VERSIONS always uses a 2-byte circuit id: offer link versions 3, 4 and 5.
+    static const uint8_t VERSIONS[] = {0, 0, CELL_VERSIONS, 0, 6, 0, 3, 0, 4, 0, 5};
+    if (!tls->write(VERSIONS, sizeof(VERSIONS))) return false;
+    uint8_t* p = static_cast<uint8_t*>(kmalloc(VAR_CELL));
+    if (!p) return false;
+    for (int i = 0; i < 24 && !gotNetinfo; i++) {
+        uint32_t circ, len;
+        uint8_t cmd;
+        if (!readCell(&circ, &cmd, p, VAR_CELL, &len, timeoutMs)) break;
+        if (cmd == CELL_VERSIONS) {
+            for (uint32_t k = 0; k + 1 < len; k += 2) {
+                int v = (p[k] << 8) | p[k + 1];
+                if (v >= 3 && v <= 5 && v > version) version = v;
             }
-            linkVer = best ? best : 3;
-            circIdLen = (linkVer >= 4) ? 4 : 2;
-            gotVersions = true;
-        } else if (cmd == 129) { // CERTS
-            gotCerts = true;
-            if (plen >= 1) certs = g_varCell[0];
-        } else if (cmd == 130) { // AUTH_CHALLENGE
-            gotAuthChallenge = true;
-        } else if (cmd == 8) { // NETINFO
-            gotNetinfo = true;
-        }
-        // ignore PADDING / others
+            circIdLen = version >= 4 ? 4 : 2;
+        } else if (cmd == CELL_CERTS && len) certs = p[0];
+        else if (cmd == CELL_NETINFO) gotNetinfo = true;
     }
-    if (!gotVersions || !gotNetinfo) { stage = "link_incomplete"; return false; }
-    stage = "send_netinfo";
-    if (!sendNetinfo()) { stage = "netinfo_send_fail"; return false; }
-    stage = "link_ok";
+    kfree(p);
+    if (!gotNetinfo || !version) return false;
+    // Our time stays 0 and our own address is left out, as clients should.
+    uint8_t info[509] = {0, 0, 0, 0, 4, 4};
+    put32(info + 6, guard.ip);
+    return sendCell(0, CELL_NETINFO, info);
+}
+
+TorLink* TorLink::open(const TorRelay& guard, const char** stage) {
+    *stage = "tcp_connect";
+    TcpConn* tcp = TcpConn::open(ipFrom4(guard.ip), guard.orPort);
+    if (!tcp) return nullptr;
+    tcp->patient = true;
+    TorLink* l = static_cast<TorLink*>(kmalloc(sizeof(TorLink)));
+    TlsClient* tls = TlsClient::create(tcpTransport(tcp), TlsClient::TOR_LINK);
+    bool ok = l && tls;
+    if (ok) {
+        memset(l, 0, sizeof(*l));
+        l->guard = guard;
+        l->tcp = tcp;
+        l->tls = tls;
+        l->circIdLen = 2;
+        ok = tls->handshake(10000);
+        *stage = tls->stageName();
+        if (ok) { *stage = "link_handshake"; ok = l->handshake(8000); }
+        if (ok) ok = taskStart(receiver, l, "tor-link") != nullptr;
+    }
+    if (ok) { *stage = "link_ok"; return l; }
+    TlsClient::destroy(tls);
+    tcp->close();
+    kfree(l);
+    return nullptr;
+}
+
+void TorLink::receiver(void* self) {
+    TorLink* l = static_cast<TorLink*>(self);
+    uint8_t* p = static_cast<uint8_t*>(kmalloc(VAR_CELL));
+    if (!p) l->dead = true;
+    while (!l->dead) {
+        uint32_t circ, len;
+        uint8_t cmd;
+        if (!l->readCell(&circ, &cmd, p, VAR_CELL, &len, 1000)) continue;
+        for (TorCircuit* c = l->circuits; c; c = c->next) {
+            if (c->id != circ) continue;
+            if (cmd == CELL_DESTROY) c->dead = true;
+            else if (cmd == CELL_CREATED2 && !c->hopCount) { memcpy(c->answerData, p, sizeof(c->answerData)); c->answer = cmd; }
+            else if (cmd == CELL_RELAY || cmd == CELL_RELAY_EARLY) c->receive(p);
+            break;
+        }
+    }
+    kfree(p);
+    // The circuits' owners see alive() turn false and close them.
+    while (!l->released || l->circuits || l->writing.depth) cpuRelax();
+    TlsClient::destroy(l->tls);
+    l->tcp->close();
+    kfree(l);
+}
+void TorLink::close() { dead = released = true; }
+
+// ===========================================================================
+// Circuit
+// ===========================================================================
+void TorCircuit::addHop(const uint8_t km[72]) { // Df | Db | Kf | Kb
+    static const uint8_t ZERO_IV[16] = {};
+    TorHop& h = hops[hopCount];
+    sha1_init(&h.fwdDigest); sha1_update(&h.fwdDigest, km, 20);
+    sha1_init(&h.bwdDigest); sha1_update(&h.bwdDigest, km + 20, 20);
+    aes128_ctr_init(&h.fwdCipher, km + 40, ZERO_IV);
+    aes128_ctr_init(&h.bwdCipher, km + 56, ZERO_IV);
+    h.dataCells = 0;
+    h.onion = false;
+    hopCount++;
+}
+void TorCircuit::addOnionHop(const uint8_t km[128]) { // Df | Db | Kf | Kb, 32 bytes each
+    if (hopCount >= HOPS) return;
+    TorHop& h = hops[hopCount];
+    memset(&h, 0, sizeof(h));
+    sha3_init(&h.fwd3); sha3_update(&h.fwd3, km, 32);
+    sha3_init(&h.bwd3); sha3_update(&h.bwd3, km + 32, 32);
+    aes_expand_key(km + 64, 32, h.fwdKey.schedule);
+    aes_expand_key(km + 96, 32, h.bwdKey.schedule);
+    h.fwdKey.pos = h.bwdKey.pos = 16;
+    h.onion = true;
+    hopCount++;
+}
+static void cryptOnion(TorHop::Ctr& c, uint8_t* p, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        if (c.pos == 16) {
+            aes_encrypt_block(c.schedule, 14, c.counter, c.stream);
+            for (int k = 15; k >= 0 && !++c.counter[k]; k--) {}
+            c.pos = 0;
+        }
+        p[i] = static_cast<uint8_t>(p[i] ^ c.stream[c.pos++]);
+    }
+}
+bool TorCircuit::control(uint8_t command, const uint8_t* data, uint16_t len) { answer = 0; return sendRelay(command, 0, data, len); }
+bool TorCircuit::waitAnswer(uint8_t wanted, uint32_t timeoutMs) {
+    for (uint32_t start = timerMillis(); alive() && !answer && timerMillis() - start < timeoutMs && !interruptRequested();) cpuRelax();
+    return alive() && answer == wanted;
+}
+
+TorCircuit* TorCircuit::create(TorLink* link, const uint8_t key[32], uint32_t timeoutMs) {
+    TorCircuit* c = static_cast<TorCircuit*>(kmalloc(sizeof(TorCircuit)));
+    if (!c) return nullptr;
+    memset(c, 0, sizeof(*c));
+    c->link = link;
+    c->path[0] = link->guard;
+    c->sendWindow = 1000;
+    c->nextStream = 1;
+    for (bool taken = true; taken;) { // the high bit marks the side that connected
+        uint8_t r[4];
+        rng_bytes(r, 4);
+        c->id = link->circIdLen == 4 ? 0x80000000u | (static_cast<uint32_t>(r[0] & 0x7F) << 24) | (static_cast<uint32_t>(r[1]) << 16) | (static_cast<uint32_t>(r[2]) << 8) | r[3]
+                                     : 0x8000u | (static_cast<uint32_t>(r[0] & 0x7F) << 8) | r[1];
+        taken = false;
+        for (TorCircuit* o = link->circuits; o; o = o->next) if (o->id == c->id) taken = true;
+    }
+    c->next = link->circuits;
+    link->circuits = c;
+    uint8_t x[32], X[32], km[72], payload[509] = {0, 2, 0, 84}; // HTYPE ntor, HLEN
+    ntor_client_begin(link->guard.id, key, x, X, payload + 4);
+    if (link->sendCell(c->id, CELL_CREATE2, payload) && c->waitAnswer(CELL_CREATED2, timeoutMs) &&
+        ((c->answerData[0] << 8) | c->answerData[1]) >= 64 && ntor_client_finish(link->guard.id, key, x, X, c->answerData + 2, c->answerData + 34, km)) {
+        memcpy(c->keyProof, km, 20);
+        memcpy(c->hopKey[0], key, 32);
+        c->addHop(km);
+        Serial::writeString("[tor] ntor circuit established (guard)\n");
+        return c;
+    }
+    c->close();
+    return nullptr;
+}
+
+bool TorCircuit::extend(const TorRelay& r, const uint8_t key[32], uint32_t timeoutMs) {
+    uint8_t b[32];
+    uint32_t n = 0;
+    b[n++] = 2; // two ways to name the relay: IPv4 address, and RSA identity
+    b[n++] = 0; b[n++] = 6; put32(b + n, r.ip); n += 4; put16(b + n, r.orPort); n += 2;
+    b[n++] = 2; b[n++] = 20; memcpy(b + n, r.id, 20); n += 20;
+    if (!extendTo(b, n, r.id, key, timeoutMs)) return false;
+    path[hopCount - 1] = r;
+    return true;
+}
+bool TorCircuit::extendTo(const uint8_t* specs, uint32_t n, const uint8_t id[20], const uint8_t key[32], uint32_t timeoutMs) {
+    uint8_t x[32], X[32], km[72], b[498];
+    if (!hopCount || hopCount >= HOPS || n > sizeof(b) - 88) return false;
+    memcpy(b, specs, n);
+    put16(b + n, 2); put16(b + n + 2, 84); n += 4;
+    ntor_client_begin(id, key, x, X, b + n);
+    answer = 0;
+    if (!sendRelay(RELAY_EXTEND2, 0, b, static_cast<uint16_t>(n + 84), true) || !waitAnswer(RELAY_EXTENDED2, timeoutMs) ||
+        ((answerData[0] << 8) | answerData[1]) < 64 || !ntor_client_finish(id, key, x, X, answerData + 2, answerData + 34, km)) return false;
+    memset(&path[hopCount], 0, sizeof(TorRelay));
+    memcpy(path[hopCount].id, id, 20);
+    memcpy(hopKey[hopCount], key, 32);
+    addHop(km);
     return true;
 }
 
-bool TorClient::createCircuit(uint32_t timeoutMs) {
-    if (!haveKey) { stage = "no_ntor_key"; return false; }
-    // Choose an initiator circuit id (high bit set for v4+).
-    uint8_t rnd[4]; rng_bytes(rnd, 4);
-    if (circIdLen == 4) {
-        circId = 0x80000000u | ((static_cast<uint32_t>(rnd[0]) << 16) | (rnd[1] << 8) | rnd[2]);
-        if (circId == 0) circId = 0x80000001u;
+bool TorCircuit::sendRelay(uint8_t command, uint16_t stream, const uint8_t* data, uint16_t len, bool early) {
+    if (!alive() || !hopCount || len > 498) return false;
+    uint8_t p[509], digest[32];
+    memset(p, 0, sizeof(p));
+    p[0] = command;
+    put16(p + 3, stream);
+    put16(p + 9, len);
+    if (len) memcpy(p + 11, data, len);
+    // Cipher and digest run on from cell to cell: cells must leave in the order
+    // they were prepared.
+    link->writing.lock(true);
+    TorHop& last = hops[hopCount - 1];
+    if (last.onion) {
+        sha3_update(&last.fwd3, p, 509);
+        Sha3Ctx fin = last.fwd3;
+        sha3_final(&fin, digest, 32);
     } else {
-        circId = 0x8000u | (rnd[0] << 8 | rnd[1]) >> 1;
-        if (circId == 0) circId = 0x8001u;
+        sha1_update(&last.fwdDigest, p, 509); // over the cell with an empty digest field
+        Sha1Ctx fin = last.fwdDigest;
+        sha1_final(&fin, digest);
     }
+    memcpy(p + 5, digest, 4);
+    for (int h = hopCount - 1; h >= 0; h--) if (hops[h].onion) cryptOnion(hops[h].fwdKey, p, 509); else aes128_ctr_crypt(&hops[h].fwdCipher, p, p, 509);
+    bool ok = link->sendCell(id, early ? CELL_RELAY_EARLY : CELL_RELAY, p);
+    link->writing.unlock();
+    return ok;
+}
 
-    uint8_t hdata[84];
-    ntor_client_begin(guardId, ntorKey, ephPriv, ephPub, hdata);
+void TorCircuit::receive(uint8_t* p) {
+    // Peel one layer per hop; the hop that sent the cell is recognized by the
+    // running digest.
+    for (int h = 0; h < hopCount; h++) {
+        if (hops[h].onion) cryptOnion(hops[h].bwdKey, p, 509); else aes128_ctr_crypt(&hops[h].bwdCipher, p, p, 509);
+        if (p[1] || p[2]) continue;
+        uint8_t saved[4], digest[32];
+        memcpy(saved, p + 5, 4);
+        memset(p + 5, 0, 4);
+        Sha1Ctx run = {};
+        Sha3Ctx run3 = {};
+        if (hops[h].onion) {
+            run3 = hops[h].bwd3;
+            sha3_update(&run3, p, 509);
+            Sha3Ctx fin = run3;
+            sha3_final(&fin, digest, 32);
+        } else {
+            run = hops[h].bwdDigest;
+            sha1_update(&run, p, 509);
+            Sha1Ctx fin = run;
+            sha1_final(&fin, digest);
+        }
+        if (!crypto_equal(digest, saved, 4)) { memcpy(p + 5, saved, 4); continue; }
+        if (hops[h].onion) hops[h].bwd3 = run3; else hops[h].bwdDigest = run;
 
-    uint8_t payload[509];
-    for (int i = 0; i < 509; i++) payload[i] = 0;
-    put16(payload, 0x0002);     // HTYPE = ntor
-    put16(payload + 2, 84);     // HLEN
-    for (int i = 0; i < 84; i++) payload[4 + i] = hdata[i];
-    stage = "create2";
-    if (!sendFixedCell(circId, 10, payload)) { stage = "create2_send_fail"; return false; }
+        uint8_t command = p[0];
+        uint16_t stream = static_cast<uint16_t>((p[3] << 8) | p[4]), len = static_cast<uint16_t>((p[9] << 8) | p[10]);
+        const uint8_t* d = p + 11;
+        if (len > 498) return;
+        if (command == RELAY_DATA && ++hops[h].dataCells >= 100) {
+            // Circuit SENDME, authenticated with the digest of the cell that
+            // filled the window.
+            hops[h].dataCells = 0;
+            uint8_t ack[23] = {1, 0, 20};
+            memcpy(ack + 3, digest, 20);
+            sendRelay(RELAY_SENDME, 0, ack, sizeof(ack));
+        }
+        // The answer to EXTEND2 and to the messages for onion services.
+        if (command == RELAY_EXTENDED2 || command == 37 || command == 39 || command == 40) { memcpy(answerData, d, sizeof(answerData)); answer = command; return; }
+        if (command == RELAY_TRUNCATED) { dead = true; return; }
+        if (command == RELAY_SENDME && !stream) { sendWindow += 100; return; }
+        for (TorStream* s = streams; s; s = s->next) {
+            if (s->id != stream) continue;
+            if (command == RELAY_CONNECTED) s->state = TorStream::OPEN;
+            else if (command == RELAY_SENDME) s->sendWindow += 50;
+            else if (command == RELAY_END) { s->state = TorStream::ENDED; s->reason = len ? d[0] : static_cast<uint8_t>(TorStream::MISC); }
+            else if (command == RELAY_DATA) {
+                if (s->rx.append(d, len)) s->cells++;
+                else { s->state = TorStream::ENDED; s->reason = TorStream::MISC; }
+                s->acknowledge();
+            }
+            break;
+        }
+        return;
+    }
+}
 
-    // Await CREATED2 on our circuit.
-    for (int guard = 0; guard < 16; guard++) {
-        uint32_t circ, plen; uint8_t cmd;
-        if (!readCell(&circ, &cmd, g_cellPayload, sizeof(g_cellPayload), &plen, timeoutMs)) { stage = "created2_read_fail"; return false; }
-        if (cmd == 8) continue; // a late NETINFO
-        if (circ != circId) continue;
-        if (cmd == 4) { stage = "circuit_destroyed"; return false; } // DESTROY
-        if (cmd == 11) { // CREATED2
-            uint16_t hlen = static_cast<uint16_t>((g_cellPayload[0] << 8) | g_cellPayload[1]);
-            if (hlen < 64) { stage = "created2_short"; return false; }
-            const uint8_t* Y = g_cellPayload + 2;
-            const uint8_t* AUTH = g_cellPayload + 2 + 32;
-            gotCreated2 = true;
-            uint8_t km[72];
-            if (!ntor_client_finish(guardId, ntorKey, ephPriv, ephPub, Y, AUTH, km)) { stage = "ntor_auth_fail"; return false; }
-            // Set up hop 0 (guard): Df|Db|Kf|Kb.
-            TorHop& hop = hops[0];
-            sha1_init(&hop.fwdDigest); sha1_update(&hop.fwdDigest, km, 20);
-            sha1_init(&hop.bwdDigest); sha1_update(&hop.bwdDigest, km + 20, 20);
-            uint8_t zeroIv[16]; for (int i = 0; i < 16; i++) zeroIv[i] = 0;
-            aes128_ctr_init(&hop.fwdCipher, km + 40, zeroIv);
-            aes128_ctr_init(&hop.bwdCipher, km + 56, zeroIv);
-            for (int i = 0; i < 20; i++) hop.rsaId[i] = guardId[i];
-            for (int i = 0; i < 32; i++) hop.ntorKey[i] = ntorKey[i];
-            hop.established = true;
-            numHops = 1;
-            for (int i = 0; i < 20; i++) keyProof[i] = km[i]; // Df, a verifiable artifact
-            ntorVerified = true;
-            stage = "circuit_ok";
-            Serial::writeString("[tor] ntor circuit established (guard)\n");
+TorStream* TorCircuit::open(uint8_t command, const uint8_t* body, uint16_t len) {
+    TorStream* s = static_cast<TorStream*>(kmalloc(sizeof(TorStream)));
+    if (!s) return nullptr;
+    memset(s, 0, sizeof(*s));
+    s->rx = Buffer();
+    s->circuit = this;
+    s->id = nextStream++;
+    if (!nextStream) nextStream = 1;
+    s->sendWindow = 500;
+    s->next = streams;
+    streams = s;
+    if (!sendRelay(command, s->id, body, len)) { s->state = TorStream::ENDED; s->reason = TorStream::DESTROYED; }
+    return s;
+}
+TorStream* TorCircuit::beginDir() { return open(RELAY_BEGIN_DIR, nullptr, 0); }
+TorStream* TorCircuit::begin(const char* host, uint16_t port) {
+    char b[280];
+    if (strlen(host) > 253) return nullptr;
+    formatText(b, sizeof(b), findText(host, ":") ? "[%s]:%u" : "%s:%u", host, port);
+    return open(RELAY_BEGIN, reinterpret_cast<const uint8_t*>(b), static_cast<uint16_t>(strlen(b) + 1));
+}
+
+void TorCircuit::close() {
+    while (streams) streams->close();
+    if (alive()) {
+        uint8_t p[509] = {};
+        link->sendCell(id, CELL_DESTROY, p);
+    }
+    for (TorCircuit** at = &link->circuits; *at; at = &(*at)->next) if (*at == this) { *at = next; break; }
+    memset(hops, 0, sizeof(hops));
+    kfree(this);
+}
+
+// ===========================================================================
+// Stream
+// ===========================================================================
+void TorStream::acknowledge() {
+    // Hold it back while the reader is far behind, so memory use stays bounded.
+    while (cells >= 50 && rx.len - used < 262144 && state != ENDED) {
+        cells = static_cast<uint16_t>(cells - 50);
+        if (!circuit->sendRelay(RELAY_SENDME, id, nullptr, 0)) return;
+    }
+}
+bool TorStream::waitOpen(uint32_t timeoutMs) {
+    for (uint32_t start = timerMillis(); state == OPENING && circuit->alive() && timerMillis() - start < timeoutMs && !interruptRequested();) cpuRelax();
+    return state == OPEN;
+}
+bool TorStream::send(const uint8_t* data, uint32_t len) {
+    uint32_t start = timerMillis();
+    while (len) {
+        if (state != OPEN || !circuit->alive() || interruptRequested() || timerMillis() - start > 30000) return false;
+        if (sendWindow <= 0 || circuit->sendWindow <= 0) { cpuRelax(); continue; }
+        uint16_t n = len > 498 ? 498 : static_cast<uint16_t>(len);
+        sendWindow--;
+        circuit->sendWindow--;
+        if (!circuit->sendRelay(RELAY_DATA, id, data, n)) return false;
+        data += n;
+        len -= n;
+        start = timerMillis();
+    }
+    return true;
+}
+uint32_t TorStream::readSome(uint8_t* out, uint32_t cap, uint32_t timeoutMs) {
+    for (uint32_t start = timerMillis(); rx.len == used && state != ENDED && circuit->alive() && timerMillis() - start < timeoutMs && !interruptRequested();) cpuRelax();
+    uint32_t n = static_cast<uint32_t>(rx.len - used);
+    if (n > cap) n = cap;
+    if (!n) return 0;
+    memcpy(out, rx.data + used, n);
+    used += n;
+    if (used == rx.len) { rx.clear(); used = 0; }
+    else if (used > 131072) { memmove(rx.data, rx.data + used, rx.len - used); rx.len -= used; used = 0; }
+    acknowledge();
+    return n;
+}
+uint32_t TorStream::read(uint8_t* out, uint32_t needed, uint32_t timeoutMs) {
+    uint32_t got = 0, start = timerMillis();
+    while (got < needed) {
+        uint32_t passed = timerMillis() - start;
+        uint32_t n = readSome(out + got, needed - got, passed < timeoutMs ? timeoutMs - passed : 0);
+        if (!n) break;
+        got += n;
+    }
+    return got;
+}
+void TorStream::close() {
+    uint8_t why = DONE;
+    if (state != ENDED) circuit->sendRelay(RELAY_END, id, &why, 1);
+    for (TorStream** at = &circuit->streams; *at; at = &(*at)->next) if (*at == this) { *at = next; break; }
+    rx.release();
+    kfree(this);
+}
+
+// --------------------------------------------------------------------------
+// Directory
+// --------------------------------------------------------------------------
+struct TorAuthority { const char* name; const char* ip; uint16_t port; };
+static const TorAuthority AUTHORITIES[] = {
+    { "moria1",     "128.31.0.39",     9231 },
+    { "tor26",      "217.196.147.77",  80 },
+    { "dizum",      "45.66.35.11",     80 },
+    { "gabelmoo",   "131.188.40.189",  80 },
+    { "dannenberg", "193.23.244.244",  80 },
+    { "maatuska",   "91.223.231.13",   443 },
+    { "longclaw",   "199.58.81.140",   80 },
+    { "sekhmet",    "204.13.164.118",  80 },
+    { "Faravahar",  "216.218.219.41",  80 },
+};
+static const int AUTHORITY_COUNT = sizeof(AUTHORITIES) / sizeof(AUTHORITIES[0]);
+
+// Fast random numbers for sampling: AES-CTR keyed from the kernel RNG.
+static uint32_t rand32() {
+    static AesCtrState stream;
+    static bool keyed = false;
+    static uint8_t pool[1024];
+    static uint32_t left = 0;
+    if (!keyed) {
+        uint8_t seed[32];
+        rng_bytes(seed, sizeof(seed));
+        aes128_ctr_init(&stream, seed, seed + 16);
+        keyed = true;
+    }
+    if (left < 4) {
+        memset(pool, 0, sizeof(pool));
+        aes128_ctr_crypt(&stream, pool, pool, sizeof(pool));
+        left = sizeof(pool);
+    }
+    left -= 4;
+    uint32_t v;
+    memcpy(&v, pool + left, 4);
+    return v;
+}
+
+// Copy the next space-separated word and return the position after it.
+static const char* nextWord(const char* p, char* out, int cap) {
+    while (*p == ' ') p++;
+    int n = 0;
+    while (*p && *p != ' ') { if (n < cap - 1) out[n++] = *p; p++; }
+    out[n] = '\0';
+    return p;
+}
+
+static uint32_t takeNumber(const char** p) {
+    uint32_t v = 0;
+    while (**p >= '0' && **p <= '9') { v = v * 10u + static_cast<uint32_t>(**p - '0'); (*p)++; }
+    return v;
+}
+
+// Evaluate an exit policy summary such as "accept 80,443,1000-2000".
+static bool policyAllows(const char* p, uint32_t port) {
+    bool accept = startsWith(p, "accept ");
+    p += 7;
+    while (*p) {
+        uint32_t lo = takeNumber(&p), hi = lo;
+        if (*p == '-') { p++; hi = takeNumber(&p); }
+        if (port >= lo && port <= hi) return accept;
+        if (*p != ',') break;
+        p++;
+    }
+    return !accept;
+}
+
+// Relays by capability, because Tor weights each class differently per position.
+enum RelayClass { CLASS_M, CLASS_G, CLASS_E, CLASS_D, CLASS_COUNT }; // middle-only, guard, exit, both
+
+struct ConsensusParser {
+    TorDirectory* dir;
+    TorRelay guard[CLASS_COUNT][TorDirectory::GUARDS];
+    TorRelay middle[CLASS_COUNT][TorDirectory::MIDDLES];
+    TorRelay exit[CLASS_COUNT][TorDirectory::EXITS];
+    uint32_t guardTotal[CLASS_COUNT], middleTotal[CLASS_COUNT], exitTotal[CLASS_COUNT];
+    uint32_t guardW[CLASS_COUNT], middleW[CLASS_COUNT], exitW[CLASS_COUNT];
+    int64_t validAfter, validUntil;
+    bool isDir;                     // V2Dir: can answer descriptor requests
+    const uint8_t* keepGuard;       // identity to keep, or null
+    TorRelay kept;
+    bool keptFound;
+    TorRelay cur;
+    bool have, isGuard, isExit, usable, exitWeb;
+    uint32_t bandwidth;
+    bool sawHeader, sawFooter;
+    char line[512];
+    uint32_t lineLen;
+};
+static ConsensusParser g_parser;
+static ConsensusHasher g_hasher;
+
+// Weighted reservoir sampling: after the whole list has been seen, each slot
+// holds relay R with probability weight(R) / total, independently per slot.
+static void offerRelay(TorRelay* slots, int count, uint32_t* total, const TorRelay& relay, uint32_t weight) {
+    if (weight == 0) return;
+    *total += weight;
+    for (int i = 0; i < count; i++)
+        if (rand32() % *total < weight) slots[i] = relay;
+}
+
+static void finishRelay(ConsensusParser& c) {
+    if (c.have && c.usable) {
+        int k = c.isGuard ? (c.isExit ? CLASS_D : CLASS_G) : (c.isExit ? CLASS_E : CLASS_M);
+        if (c.isGuard && c.keepGuard && crypto_equal(c.cur.id, c.keepGuard, 20)) { c.kept = c.cur; c.keptFound = true; }
+        if (c.isGuard) offerRelay(c.guard[k], TorDirectory::GUARDS, &c.guardTotal[k], c.cur, c.bandwidth);
+        if (c.isExit && c.exitWeb) offerRelay(c.exit[k], TorDirectory::EXITS, &c.exitTotal[k], c.cur, c.bandwidth);
+        if (c.isDir) offerRelay(c.middle[k], TorDirectory::MIDDLES, &c.middleTotal[k], c.cur, c.bandwidth);
+    }
+    c.have = false;
+}
+
+// Merge the per-class samples into the final slots: choose a class with
+// probability proportional to (class bandwidth x position weight).
+static bool mergeSlots(TorRelay* out, int count, const TorRelay* classes, const uint32_t* totals, const uint32_t* w) {
+    uint32_t share[CLASS_COUNT], sum = 0;
+    for (int k = 0; k < CLASS_COUNT; k++) { share[k] = (totals[k] >> 12) * w[k]; sum += share[k]; }
+    if (sum == 0) return false;
+    for (int i = 0; i < count; i++) {
+        uint32_t pick = rand32() % sum;
+        int k = 0;
+        while (pick >= share[k]) pick -= share[k++];
+        out[i] = classes[k * count + i];
+    }
+    return true;
+}
+
+static uint32_t weightValue(const char* line, const char* name) {
+    char word[24];
+    uint32_t n = static_cast<uint32_t>(strlen(name));
+    const char* p = line;
+    while (*p) {
+        p = nextWord(p, word, sizeof(word));
+        if (startsWith(word, name) && word[n] == '=') {
+            const char* v = word + n + 1;
+            uint32_t x = takeNumber(&v);
+            return x > 10000 ? 10000 : x;
+        }
+    }
+    return 10000;
+}
+
+static void consensusLine(ConsensusParser& c) {
+    const char* l = c.line;
+    TorDirectory& d = *c.dir;
+    if (startsWith(l, "r ")) {
+        finishRelay(c);
+        c.isDir = c.isGuard = c.isExit = c.usable = c.exitWeb = false;
+        c.bandwidth = 0;
+        char word[48];
+        const char* p = nextWord(l + 2, c.cur.nickname, sizeof(c.cur.nickname));
+        p = nextWord(p, word, sizeof(word));
+        bool ok = base64_decode(word, static_cast<int>(strlen(word)), c.cur.id, 20) == 20;
+        p = nextWord(p, word, sizeof(word));
+        ok = ok && base64_decode(word, static_cast<int>(strlen(word)), c.cur.digest, 20) == 20;
+        p = nextWord(p, word, sizeof(word)); // publication date
+        p = nextWord(p, word, sizeof(word)); // publication time
+        while (*p == ' ') p++;
+        c.cur.ip = 0;
+        for (int i = 0; i < 4; i++) { c.cur.ip = (c.cur.ip << 8) | (takeNumber(&p) & 0xff); if (*p == '.') p++; }
+        while (*p == ' ') p++;
+        c.cur.orPort = static_cast<uint16_t>(takeNumber(&p));
+        c.have = ok && c.cur.ip && c.cur.orPort;
+        if (c.have) d.relays++;
+    } else if (startsWith(l, "s ") && c.have) {
+        bool fast = false, stable = false, running = false, valid = false, bad = false;
+        char flag[20];
+        const char* p = l + 2;
+        while (*p) {
+            p = nextWord(p, flag, sizeof(flag));
+            if (!strcmp(flag, "Guard")) c.isGuard = true;
+            else if (!strcmp(flag, "Exit")) c.isExit = true;
+            else if (!strcmp(flag, "V2Dir")) c.isDir = true;
+            else if (!strcmp(flag, "Fast")) fast = true;
+            else if (!strcmp(flag, "Stable")) stable = true;
+            else if (!strcmp(flag, "Running")) running = true;
+            else if (!strcmp(flag, "Valid")) valid = true;
+            else if (!strcmp(flag, "BadExit") || !strcmp(flag, "MiddleOnly") || !strcmp(flag, "Sybil")) bad = true;
+        }
+        d.guards += c.isGuard; d.exits += c.isExit; d.fast += fast;
+        d.stable += stable; d.running += running; d.valid += valid;
+        c.usable = fast && stable && running && valid && !bad;
+        c.isGuard = c.isGuard && c.isDir; // as in Tor, guards must serve directory requests
+        if (c.usable && c.isGuard) d.usableGuards++;
+    } else if (startsWith(l, "w Bandwidth=")) {
+        const char* p = l + 12;
+        c.bandwidth = takeNumber(&p);
+    } else if (startsWith(l, "p ")) {
+        c.exitWeb = policyAllows(l + 2, 80) && policyAllows(l + 2, 443);
+    } else if (startsWith(l, "network-status-version 3")) {
+        c.sawHeader = true;
+    } else if (startsWith(l, "directory-footer")) {
+        finishRelay(c);
+        c.sawFooter = true;
+    } else if (startsWith(l, "valid-after ")) {
+        c.validAfter = torParseTime(l + 12);
+    } else if (startsWith(l, "valid-until ")) {
+        c.validUntil = torParseTime(l + 12);
+    } else if (startsWith(l, "bandwidth-weights ")) {
+        c.guardW[CLASS_G] = weightValue(l, "Wgg");  c.guardW[CLASS_D] = weightValue(l, "Wgd");
+        c.middleW[CLASS_M] = weightValue(l, "Wmm"); c.middleW[CLASS_G] = weightValue(l, "Wmg");
+        c.middleW[CLASS_E] = weightValue(l, "Wme"); c.middleW[CLASS_D] = weightValue(l, "Wmd");
+        c.exitW[CLASS_E] = weightValue(l, "Wee");   c.exitW[CLASS_D] = weightValue(l, "Wed");
+    }
+}
+
+static TcpConn* openAndRequest(const TorAuthority& a, const char* request) {
+    uint32_t ip;
+    TcpConn* c = parseIpv4(a.ip, &ip) ? TcpConn::open(ipFrom4(ip), a.port) : nullptr;
+    if (c && !c->send(reinterpret_cast<const uint8_t*>(request), static_cast<uint32_t>(strlen(request)))) closeTcp(c);
+    return c;
+}
+
+// Fetch the authorities' key certificates and check the consensus signatures.
+static int verifyConsensus(int64_t now) {
+    static char certs[65536];
+    uint32_t firstAuth = rand32() % AUTHORITY_COUNT;
+    for (int n = 0; n < 4; n++) {
+        TcpConn* c = openAndRequest(AUTHORITIES[(firstAuth + n) % AUTHORITY_COUNT], "GET /tor/keys/all HTTP/1.0\r\n\r\n");
+        if (!c) continue;
+        uint32_t len = 0;
+        while (len < sizeof(certs) - 1) {
+            uint32_t room = sizeof(certs) - 1 - len;
+            uint32_t got = c->readSome(reinterpret_cast<uint8_t*>(certs) + len, room, 8000);
+            if (got == 0) break;
+            len += got;
+        }
+        c->close();
+        certs[len] = '\0';
+        int good = consensusCountSignatures(&g_hasher, certs, now);
+        if (good >= TOR_AUTHORITY_QUORUM) return good;
+    }
+    return 0;
+}
+
+bool torFetchDirectory(TorDirectory* dir, void (*progress)(const char*),
+                       const uint8_t* keepGuard) {
+    static uint8_t chunk[4096];
+    uint32_t firstAuth = rand32() % AUTHORITY_COUNT;
+    for (int n = 0; n < AUTHORITY_COUNT; n++) {
+        const TorAuthority& a = AUTHORITIES[(firstAuth + n) % AUTHORITY_COUNT];
+        memset(dir, 0, sizeof(*dir));
+        memset(&g_parser, 0, sizeof(g_parser));
+        g_parser.dir = dir;
+        g_parser.keepGuard = keepGuard;
+        consensusHashInit(&g_hasher);
+        uint32_t blank = 0; // progress through the CRLFCRLF that ends the HTTP header
+        if (progress) { progress("  Directory authority "); progress(a.name); progress(": "); }
+        TcpConn* conn = openAndRequest(a, "GET /tor/status-vote/current/consensus HTTP/1.0\r\n\r\n");
+        if (!conn) {
+            if (interruptRequested()) return false;
+            if (progress) progress("unreachable\n");
+            Serial::writeString("[tor] directory authority unreachable, trying next\n");
+            continue;
+        }
+        uint32_t start = timerMillis(), nextDot = 512 * 1024;
+        while (timerMillis() - start < 120000) {
+            uint16_t got = static_cast<uint16_t>(conn->readSome(chunk, sizeof(chunk), 10000));
+            if (got == 0) break;
+            dir->bytes += got;
+            uint16_t body = 0;
+            while (blank < 4 && body < got) {
+                char ch = static_cast<char>(chunk[body++]);
+                blank = (ch == "\r\n\r\n"[blank]) ? blank + 1 : (ch == '\r' ? 1 : 0);
+            }
+            if (blank < 4) continue;
+            consensusHashFeed(&g_hasher, chunk + body, static_cast<uint32_t>(got - body));
+            for (uint16_t i = body; i < got; i++) {
+                char ch = static_cast<char>(chunk[i]);
+                if (ch == '\n') {
+                    g_parser.line[g_parser.lineLen] = '\0';
+                    consensusLine(g_parser);
+                    g_parser.lineLen = 0;
+                } else if (ch != '\r' && g_parser.lineLen < sizeof(g_parser.line) - 1) {
+                    g_parser.line[g_parser.lineLen++] = ch;
+                }
+            }
+            if (progress && dir->bytes >= nextDot) { progress("."); nextDot += 512 * 1024; }
+        }
+        conn->close();
+        if (interruptRequested()) return false;
+        ConsensusParser& c = g_parser;
+        const char* problem = nullptr;
+        int64_t now = clockUnixTime();
+        // A signed consensus proves that its start time has passed. That can only
+        // move a clock that is behind forward, never back, and it needs no
+        // unencrypted time lookup.
+        if (c.sawFooter && now < c.validAfter && clockSource() != CLOCK_NTP && verifyConsensus(c.validAfter) >= TOR_AUTHORITY_QUORUM) {
+            Serial::writeString("[tor] clock was behind; set from the signed consensus\n");
+            clockSet(c.validAfter * 1000, CLOCK_TOR);
+            now = c.validAfter;
+        }
+        if (!c.sawHeader || !c.sawFooter ||
+            !mergeSlots(dir->guard, TorDirectory::GUARDS, c.guard[0], c.guardTotal, c.guardW) ||
+            !mergeSlots(dir->middle, TorDirectory::MIDDLES, c.middle[0], c.middleTotal, c.middleW) ||
+            !mergeSlots(dir->exit, TorDirectory::EXITS, c.exit[0], c.exitTotal, c.exitW)) {
+            problem = "incomplete relay list";
+        } else if (now + 86400 < c.validAfter || now - 86400 > c.validUntil) {
+            // A day of slack, like Tor, also covers clocks set to local time.
+            problem = "relay list is out of date (or this PC's clock is wrong)";
+        } else if ((dir->signatures = verifyConsensus(now)) < TOR_AUTHORITY_QUORUM) {
+            problem = "SIGNATURES NOT VALID, relay list rejected";
+        }
+        if (!problem) {
+            if (c.keptFound) dir->guard[0] = c.kept;
+            dir->validUntil = c.validUntil;
+            dir->source = a.name;
+            dir->ready = true;
+            if (progress) progress(" ok, signatures verified\n");
+            Serial::writeString("[tor] consensus loaded, valid authority signatures: ");
+            Serial::writeChar(static_cast<char>('0' + dir->signatures));
+            Serial::writeString("\n");
             return true;
         }
-    }
-    stage = "created2_timeout";
-    return false;
-}
-
-// --------------------------------------------------------------------------
-// RELAY cells
-// --------------------------------------------------------------------------
-bool TorClient::sendRelayCell(uint8_t relayCmd, uint16_t streamId, const uint8_t* data, uint16_t len, bool early) {
-    if (numHops == 0 || len > 498) return false;
-    int dest = numHops - 1;
-    uint8_t payload[509];
-    for (int i = 0; i < 509; i++) payload[i] = 0;
-    payload[0] = relayCmd;
-    put16(payload + 1, 0x0000);        // recognized
-    put16(payload + 3, streamId);
-    // digest field (5..8) stays zero for the computation
-    put16(payload + 9, len);
-    for (int i = 0; i < len; i++) payload[11 + i] = data[i];
-
-    // digest = first 4 bytes of running forward SHA-1 (over this payload, digest=0)
-    Sha1Ctx tmp = hops[dest].fwdDigest;
-    sha1_update(&tmp, payload, 509);
-    hops[dest].fwdDigest = tmp; // commit running digest
-    uint8_t dg[20]; Sha1Ctx fin = tmp; sha1_final(&fin, dg);
-    for (int i = 0; i < 4; i++) payload[5 + i] = dg[i];
-
-    // onion-encrypt from destination hop inward to the guard
-    for (int h = dest; h >= 0; h--) aes128_ctr_crypt(&hops[h].fwdCipher, payload, payload, 509);
-
-    return sendFixedCell(circId, early ? 9 : 3, payload);
-}
-
-bool TorClient::recvRelayCell(uint8_t* relayCmdOut, uint16_t* streamIdOut, uint8_t* data,
-                              uint16_t* lenOut, uint32_t timeoutMs) {
-    for (int guard = 0; guard < 64; guard++) {
-        uint32_t circ, plen; uint8_t cmd;
-        if (!readCell(&circ, &cmd, g_cellPayload, sizeof(g_cellPayload), &plen, timeoutMs)) return false;
-        if (circ != circId) continue;
-        if (cmd == 4) return false; // DESTROY
-        if (cmd != 3 && cmd != 9) continue; // not a RELAY cell
-        uint8_t payload[509];
-        for (int i = 0; i < 509; i++) payload[i] = g_cellPayload[i];
-        // Peel each hop's backward layer; the originating hop recognizes the cell.
-        for (int h = 0; h < numHops; h++) {
-            aes128_ctr_crypt(&hops[h].bwdCipher, payload, payload, 509);
-            if (payload[1] == 0 && payload[2] == 0) { // recognized
-                uint8_t saved[4];
-                for (int i = 0; i < 4; i++) { saved[i] = payload[5 + i]; payload[5 + i] = 0; }
-                Sha1Ctx tmp = hops[h].bwdDigest;
-                sha1_update(&tmp, payload, 509);
-                uint8_t dg[20]; Sha1Ctx fin = tmp; sha1_final(&fin, dg);
-                if (dg[0] == saved[0] && dg[1] == saved[1] && dg[2] == saved[2] && dg[3] == saved[3]) {
-                    hops[h].bwdDigest = tmp; // commit
-                    *relayCmdOut = payload[0];
-                    *streamIdOut = static_cast<uint16_t>((payload[3] << 8) | payload[4]);
-                    uint16_t rlen = static_cast<uint16_t>((payload[9] << 8) | payload[10]);
-                    if (rlen > 498) rlen = 498;
-                    if (data) for (int i = 0; i < rlen; i++) data[i] = payload[11 + i];
-                    *lenOut = rlen;
-                    return true;
-                }
-                // not ours: restore digest bytes and keep peeling
-                for (int i = 0; i < 4; i++) payload[5 + i] = saved[i];
-            }
-        }
-        // unrecognized at every hop: ignore and read the next cell
+        if (progress) { progress(" "); progress(problem); progress("\n"); }
+        Serial::writeString("[tor] consensus rejected: "); Serial::writeString(problem); Serial::writeString("\n");
     }
     return false;
 }
 
-bool TorClient::extendCircuit(uint32_t ip, uint16_t op, const uint8_t id20[20],
-                              const uint8_t nkey[32], uint32_t timeoutMs) {
-    if (numHops == 0 || numHops >= 3) { stage = "extend_state"; return false; }
-    stage = "extend2";
-    uint8_t x[32], X[32], hdata[84];
-    ntor_client_begin(id20, nkey, x, X, hdata);
-
-    uint8_t body[256];
-    uint32_t p = 0;
-    body[p++] = 2; // NSPEC: IPv4 + legacy RSA id
-    body[p++] = 0; body[p++] = 6; put32(body + p, ip); p += 4; put16(body + p, op); p += 2;
-    body[p++] = 2; body[p++] = 20; for (int i = 0; i < 20; i++) body[p++] = id20[i];
-    put16(body + p, 0x0002); p += 2; // HTYPE ntor
-    put16(body + p, 84); p += 2;     // HLEN
-    for (int i = 0; i < 84; i++) body[p++] = hdata[i];
-
-    if (!sendRelayCell(14 /*EXTEND2*/, 0, body, static_cast<uint16_t>(p), true)) { stage = "extend2_send_fail"; return false; }
-
-    uint8_t rcmd; uint16_t sid; uint8_t rdata[498]; uint16_t rlen;
-    if (!recvRelayCell(&rcmd, &sid, rdata, &rlen, timeoutMs)) { stage = "extended2_timeout"; return false; }
-    if (rcmd != 15 /*EXTENDED2*/) { stage = "not_extended2"; return false; }
-    uint16_t hlen = static_cast<uint16_t>((rdata[0] << 8) | rdata[1]);
-    if (hlen < 64) { stage = "extended2_short"; return false; }
-    const uint8_t* Y = rdata + 2;
-    const uint8_t* AUTH = rdata + 2 + 32;
-    uint8_t km[72];
-    if (!ntor_client_finish(id20, nkey, x, X, Y, AUTH, km)) { stage = "extend_ntor_fail"; return false; }
-    TorHop& hop = hops[numHops];
-    sha1_init(&hop.fwdDigest); sha1_update(&hop.fwdDigest, km, 20);
-    sha1_init(&hop.bwdDigest); sha1_update(&hop.bwdDigest, km + 20, 20);
-    uint8_t zeroIv[16]; for (int i = 0; i < 16; i++) zeroIv[i] = 0;
-    aes128_ctr_init(&hop.fwdCipher, km + 40, zeroIv);
-    aes128_ctr_init(&hop.bwdCipher, km + 56, zeroIv);
-    for (int i = 0; i < 20; i++) hop.rsaId[i] = id20[i];
-    hop.established = true;
-    numHops++;
-    stage = "extend_ok";
-    return true;
+static int findBytes(const uint8_t* hay, int len, int from, const char* needle) {
+    int n = static_cast<int>(strlen(needle));
+    for (int i = from; i + n <= len; i++) {
+        int j = 0;
+        while (j < n && hay[i + j] == static_cast<uint8_t>(needle[j])) j++;
+        if (j == n) return i;
+    }
+    return -1;
 }
 
-uint32_t TorClient::beginDirFetch(const char* path, uint8_t* out, uint32_t outCap, uint32_t timeoutMs) {
-    if (numHops == 0) return 0;
-    stage = "begin_dir";
-    uint16_t streamId = 1;
-    if (!sendRelayCell(13 /*RELAY_BEGIN_DIR*/, streamId, nullptr, 0, false)) { stage = "begindir_send_fail"; return 0; }
-    uint8_t rcmd; uint16_t sid; uint8_t rdata[498]; uint16_t rlen;
-    if (!recvRelayCell(&rcmd, &sid, rdata, &rlen, timeoutMs)) { stage = "connected_timeout"; return 0; }
-    if (rcmd != 4 /*CONNECTED*/) {
-        if (rcmd == 3) stage = "begindir_refused"; else stage = "begindir_unexpected";
-        return 0;
-    }
-    // Send the HTTP request as RELAY_DATA.
-    char req[160]; int r = 0;
-    const char* g = "GET ";
-    for (int i = 0; g[i]; i++) req[r++] = g[i];
-    for (int i = 0; path[i] && r < static_cast<int>(sizeof(req)) - 20; i++) req[r++] = path[i];
-    const char* h = " HTTP/1.0\r\n\r\n";
-    for (int i = 0; h[i] && r < static_cast<int>(sizeof(req)) - 1; i++) req[r++] = h[i];
-    if (!sendRelayCell(2 /*RELAY_DATA*/, streamId, reinterpret_cast<const uint8_t*>(req), static_cast<uint16_t>(r), false)) { stage = "data_send_fail"; return 0; }
+static const uint32_t DOC = 24576; // room for one server descriptor
 
-    uint32_t total = 0;
-    for (int i = 0; i < 64; i++) {
-        if (!recvRelayCell(&rcmd, &sid, rdata, &rlen, timeoutMs)) break;
-        if (sid != streamId) continue;
-        if (rcmd == 2) { // RELAY_DATA
-            for (uint16_t j = 0; j < rlen && total < outCap; j++) out[total++] = rdata[j];
-        } else if (rcmd == 3) { // RELAY_END
-            break;
+static void descriptorRequest(const TorRelay& relay, char req[96]) {
+    static const char HEAD[] = "GET /tor/server/d/", TAIL[] = " HTTP/1.0\r\n\r\n";
+    uint32_t r = sizeof(HEAD) - 1;
+    memcpy(req, HEAD, r);
+    bytes_to_hex_upper(relay.digest, 20, req + r);
+    memcpy(req + r + 40, TAIL, sizeof(TAIL));
+}
+
+// Authenticate a descriptor and extract key and family from it.
+static bool parseDescriptor(const uint8_t* doc, int len, const TorRelay& relay, uint8_t key[32], const TorRelay* path, bool* listed) {
+    // The digest covers "router " through the "router-signature" line.
+    int begin = findBytes(doc, len, 0, "\nrouter ");
+    int end = findBytes(doc, len, begin < 0 ? 0 : begin, "\nrouter-signature\n");
+    if (begin < 0 || end < 0) return false;
+    begin += 1;
+    end += 18;
+    uint8_t digest[20];
+    sha1(doc + begin, static_cast<uint32_t>(end - begin), digest);
+    if (!crypto_equal(digest, relay.digest, 20)) {
+        Serial::writeString("[tor] descriptor does not match consensus digest, rejected\n");
+        return false;
+    }
+    int k = findBytes(doc, end, begin, "\nntor-onion-key ");
+    if (k < 0) return false;
+    k += 16;
+    if (path && listed) {
+        int f = findBytes(doc, end, begin, "\nfamily ");
+        int stop = f < 0 ? -1 : findBytes(doc, end, f + 1, "\n");
+        for (int i = 0; i < 3; i++) {
+            char fp[41];
+            bytes_to_hex_upper(path[i].id, 20, fp);
+            fp[40] = '\0';
+            listed[i] = f >= 0 && findBytes(doc, stop, f, fp) >= 0;
         }
     }
-    stage = "begindir_ok";
-    return total;
+    int e = k;
+    while (e < end && b64val(static_cast<char>(doc[e])) >= 0) e++;
+    return base64_decode(reinterpret_cast<const char*>(doc + k), e - k, key, 32) == 32;
 }
 
-uint32_t TorClient::beginTcpFetch(const char* host, uint16_t port, const char* path,
-                                  uint8_t* out, uint32_t outCap, uint32_t timeoutMs) {
-    if (numHops == 0 || !host || !host[0] || !path) return 0;
-    stage = "begin_tcp";
-    uint16_t streamId = 3;
-
-    uint8_t begin[256];
-    uint32_t b = 0;
-    for (int i = 0; host[i] && b < sizeof(begin) - 12; i++) begin[b++] = static_cast<uint8_t>(host[i]);
-    begin[b++] = ':';
-    char portBuf[6]; int pn = 0;
-    uint16_t tmp = port;
-    char rev[6]; int rn = 0;
-    if (tmp == 0) rev[rn++] = '0';
-    while (tmp && rn < 5) { rev[rn++] = static_cast<char>('0' + (tmp % 10)); tmp = static_cast<uint16_t>(tmp / 10); }
-    while (rn && pn < 5) portBuf[pn++] = rev[--rn];
-    portBuf[pn] = '\0';
-    for (int i = 0; portBuf[i] && b < sizeof(begin) - 2; i++) begin[b++] = static_cast<uint8_t>(portBuf[i]);
-    begin[b++] = 0; // Tor RELAY_BEGIN address string terminator; no flags.
-
-    if (!sendRelayCell(1 /*RELAY_BEGIN*/, streamId, begin, static_cast<uint16_t>(b), false)) { stage = "begin_send_fail"; return 0; }
-    uint8_t rcmd; uint16_t sid; uint8_t rdata[498]; uint16_t rlen;
-    for (;;) {
-        if (!recvRelayCell(&rcmd, &sid, rdata, &rlen, timeoutMs)) { stage = "tcp_connected_timeout"; return 0; }
-        if (sid != streamId) continue;
-        if (rcmd == 4 /*CONNECTED*/) break;
-        if (rcmd == 3 /*END*/) { stage = "tcp_begin_refused"; return 0; }
-        stage = "tcp_begin_unexpected"; return 0;
-    }
-
-    char req[384]; int r = 0;
-    const char* a = "GET ";
-    for (int i = 0; a[i] && r < static_cast<int>(sizeof(req)) - 1; i++) req[r++] = a[i];
-    for (int i = 0; path[i] && r < static_cast<int>(sizeof(req)) - 1; i++) req[r++] = path[i];
-    const char* mid = " HTTP/1.0\r\nHost: ";
-    for (int i = 0; mid[i] && r < static_cast<int>(sizeof(req)) - 1; i++) req[r++] = mid[i];
-    for (int i = 0; host[i] && r < static_cast<int>(sizeof(req)) - 1; i++) req[r++] = host[i];
-    const char* tail = "\r\nUser-Agent: MrHakOS-Tor/0.2\r\nConnection: close\r\n\r\n";
-    for (int i = 0; tail[i] && r < static_cast<int>(sizeof(req)) - 1; i++) req[r++] = tail[i];
-    if (!sendRelayCell(2 /*RELAY_DATA*/, streamId, reinterpret_cast<const uint8_t*>(req), static_cast<uint16_t>(r), false)) { stage = "tcp_data_send_fail"; return 0; }
-
-    uint32_t total = 0;
-    for (int i = 0; i < 96; i++) {
-        if (!recvRelayCell(&rcmd, &sid, rdata, &rlen, timeoutMs)) break;
-        if (sid != streamId) continue;
-        if (rcmd == 2 /*DATA*/) {
-            for (uint16_t j = 0; j < rlen && total < outCap; j++) out[total++] = rdata[j];
-        } else if (rcmd == 3 /*END*/) {
+bool torFetchNtorKey(const TorRelay& relay, uint8_t key[32], bool* offline, const TorRelay* path, bool* listed) {
+    int unreachable = 0;
+    if (offline) *offline = false;
+    char req[96];
+    descriptorRequest(relay, req);
+    uint8_t* doc = static_cast<uint8_t*>(kmalloc(DOC));
+    uint32_t firstAuth = rand32() % AUTHORITY_COUNT;
+    bool ok = false;
+    for (int n = 0; doc && n < AUTHORITY_COUNT && !ok && !interruptRequested(); n++) {
+        TcpConn* c = openAndRequest(AUTHORITIES[(firstAuth + n) % AUTHORITY_COUNT], req);
+        if (!c) { // three dead authorities in a row mean our own network is down
+            if (++unreachable < 3) continue;
+            if (offline) *offline = true;
             break;
         }
+        unreachable = 0;
+        uint32_t len = c->read(doc, DOC, 8000);
+        c->close();
+        ok = parseDescriptor(doc, static_cast<int>(len), relay, key, path, listed);
     }
-    stage = "tcp_stream_ok";
-    return total;
+    kfree(doc);
+    return ok;
 }
 
-uint32_t TorClient::relayHttpFetch(const char* host, uint16_t port, const char* request,
-                                   uint8_t* out, uint32_t outCap, uint32_t timeoutMs) {
-    if (numHops == 0 || !host || !host[0] || !request) return 0;
-    stage = "relay_http_begin";
-    uint16_t streamId = nextStreamId_;
-    if (streamId < 5) streamId = 5;
-    nextStreamId_ = static_cast<uint16_t>(streamId + 2);
-
-    uint8_t begin[256];
-    uint32_t b = 0;
-    for (int i = 0; host[i] && b < sizeof(begin) - 12; i++) begin[b++] = static_cast<uint8_t>(host[i]);
-    begin[b++] = ':';
-    char portBuf[6]; int pn = 0;
-    uint16_t tmp = port;
-    char rev[6]; int rn = 0;
-    if (tmp == 0) rev[rn++] = '0';
-    while (tmp && rn < 5) { rev[rn++] = static_cast<char>('0' + (tmp % 10)); tmp = static_cast<uint16_t>(tmp / 10); }
-    while (rn && pn < 5) portBuf[pn++] = rev[--rn];
-    portBuf[pn] = '\0';
-    for (int i = 0; portBuf[i] && b < sizeof(begin) - 2; i++) begin[b++] = static_cast<uint8_t>(portBuf[i]);
-    begin[b++] = 0;
-
-    if (!sendRelayCell(1 /*RELAY_BEGIN*/, streamId, begin, static_cast<uint16_t>(b), false)) { stage = "relay_begin_send_fail"; return 0; }
-    uint8_t rcmd; uint16_t sid; uint8_t rdata[498]; uint16_t rlen;
-    for (;;) {
-        if (!recvRelayCell(&rcmd, &sid, rdata, &rlen, timeoutMs)) { stage = "relay_connected_timeout"; return 0; }
-        if (sid != streamId) continue;
-        if (rcmd == 4 /*CONNECTED*/) break;
-        if (rcmd == 3 /*END*/) { stage = "relay_begin_refused"; return 0; }
-        stage = "relay_begin_unexpected"; return 0;
-    }
-
-    uint16_t reqLen = 0;
-    while (request[reqLen] && reqLen < 1200) reqLen++;
-    if (!sendRelayCell(2 /*RELAY_DATA*/, streamId, reinterpret_cast<const uint8_t*>(request), reqLen, false)) { stage = "relay_data_send_fail"; return 0; }
-
-    uint32_t total = 0;
-    for (int i = 0; i < 96; i++) {
-        if (!recvRelayCell(&rcmd, &sid, rdata, &rlen, timeoutMs)) break;
-        if (sid != streamId) continue;
-        if (rcmd == 2 /*DATA*/) {
-            for (uint16_t j = 0; j < rlen && total < outCap; j++) out[total++] = rdata[j];
-        } else if (rcmd == 3 /*END*/) {
-            break;
-        }
-    }
-    stage = "relay_http_ok";
-    return total;
+bool torFetchNtorKeyVia(TorCircuit& circuit, const TorRelay& relay, uint8_t key[32], const TorRelay* path, bool* listed) {
+    char req[96];
+    descriptorRequest(relay, req);
+    TorStream* s = circuit.beginDir();
+    uint8_t* doc = static_cast<uint8_t*>(kmalloc(DOC));
+    bool ok = false;
+    if (s && doc && s->waitOpen(6000) && s->send(reinterpret_cast<const uint8_t*>(req), static_cast<uint32_t>(strlen(req))))
+        ok = parseDescriptor(doc, static_cast<int>(s->read(doc, DOC, 6000)), relay, key, path, listed);
+    if (s) s->close();
+    kfree(doc);
+    return ok;
 }
 
-void TorClient::close() {
-    if (net) net->tcpStreamClose();
-    numHops = 0;
+bool torRelaysConflict(const TorRelay& a, const TorRelay& b) {
+    return (a.ip >> 16) == (b.ip >> 16) || crypto_equal(a.id, b.id, 20);
 }

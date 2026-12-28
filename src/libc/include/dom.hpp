@@ -1,0 +1,63 @@
+#ifndef DOM_HPP
+#define DOM_HPP
+
+#include <page.hpp>
+
+// What scripts see of a page. The tree, places and styles are in dom.cpp; events,
+// timers, requests, addresses, storage and the order in which scripts run are in
+// the folder dom, which every page gets first. Nothing here knows the network or the screen:
+// both are reached through DomHost, so all of it can be tested without the kernel.
+
+struct Dom;
+struct DomAsk { // a request of a script
+    uint32_t id;
+    const char *url, *method, *headers;     // headers: lines ending in \r\n
+    const uint8_t* body;
+    size_t bodyLen;
+    char kind;                              // s: a script, f: fetch and the like
+    bool cookies;                           // the page wants them sent
+};
+enum DomGo : uint8_t { GO_NEW, GO_REPLACE, GO_RELOAD, GO_HISTORY, GO_ADDRESS, GO_WINDOW }; // GO_HISTORY: `by` steps; GO_ADDRESS: only what is shown, by: place in the page's own history | last place << 16
+struct DomHost {
+    void* owner;
+    bool (*send)(void*, const DomAsk&);     // domAnswer() follows; false: refused at once
+    void (*cancel)(void*, uint32_t id);
+    void (*go)(void*, DomGo how, const char* url, int by);
+    void (*layout)(void*);                  // bring styles and places up to date
+    void (*view)(void*, int* out);          // 7, in pixels of the page: scrolled x, y, inner width, height, page width, height; zoom
+    void (*scroll)(void*, int x, int y);    // in pixels of the page, as are those of DomEvent
+    void (*cookie)(void*, const char* set, Buffer* get);
+    bool (*store)(void*, int what, const char* key, const char* value, Buffer* out); // 0 get, 1 set, 2 remove, 3 clear, 4 key number `value`; +8: of this tab
+    void (*picture)(void*, Elem*);          // load what its src says; domLoaded() follows
+    void (*focus)(void*, Elem*);            // null: nothing
+    void (*submit)(void*, Elem* form, Elem* by);
+    void (*activate)(void*, Elem*);         // what a click does by itself
+    void (*log)(void*, char kind, const char* text);
+    bool (*tick)(void*);                    // now and then while scripts run; true: stop them
+    uint32_t (*clock)(void*);               // milliseconds, steady
+    int64_t (*now)();                       // milliseconds since 1970
+    void (*random)(uint8_t*, uint32_t);
+    bool (*digest)(const char* name, const uint8_t* d, size_t n, uint8_t* out, int* size); // SHA-1 and SHA-2; out: 64 bytes
+    void (*title)(void*, const char*);
+    void (*fill)(void*, Elem*);             // this is to fill the window; null: no longer
+};
+struct DomEvent { const char* type; int x, y, button, detail; const char *key, *code; int keyCode; bool shift, ctrl, alt; char kind; bool bubbles, cancel; Elem* other; }; // kind: m mouse, k key, i input, f focus, e other
+
+Dom* domCreate(Page& p, const DomHost& h, const char* url, size_t memory); // null: no memory
+void domDestroy(Dom*& d);
+void domStart(Dom& d);                      // run what is in the page
+void domStep(Dom& d);                       // timers that are due
+int domWait(const Dom& d);                  // milliseconds until domStep() has something to do; -1: nothing
+bool domChanged(const Dom& d);              // the page has to be styled and laid out again
+void domShown(Dom& d);                      // that was done
+void domAnswer(Dom& d, uint32_t id, int status, const char* url, const char* head, const uint8_t* body, size_t n); // status 0: failed
+bool domFire(Dom& d, Elem* n, const DomEvent& e); // n null: the window. False: a script does not want the usual effect
+void domPlaced(Dom& d, int what);           // 0: laid out anew, 1: scrolled, 2: other size, 3: all pictures and styles are here
+void domLoaded(Dom& d, Elem* n, bool ok);
+void domMedia(Dom& d, Elem* n);             // its player has news
+bool domBack(Dom& d, int by);               // true: the page moves within its own history
+void domJump(Dom& d, const char* url);        // to another place of the same page, or a javascript: address
+bool domListens(const Dom& d, const char* type);  // false: surely nobody waits for this event
+bool domDead(const Dom& d);                 // stopped
+
+#endif

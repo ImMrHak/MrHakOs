@@ -2,57 +2,105 @@
 #define _LIBC_VGA_H
 
 #include <stddef.h>
+#include <stdint.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-class Vga{
-    private:
-    volatile unsigned short* vga_buffer = (unsigned short*)0xB8000;
+// The characters of one terminal and the lines that scrolled off it.
+struct Grid {
     int x, y;
-    int color;
-    bool cursor_enabled;
+    uint32_t attribute;
+    bool cursor;
+    int viewBack;                       // lines the view is scrolled back
+    uint32_t* live;                     // character | fg << 16 | bg << 24
+    uint32_t* history;
+    int historyLines, historyNext, historyCount;
+    int64_t scrolled;                   // lines that ever scrolled off
+    int64_t markFrom, markTo;           // selected cells: line * 1024 + column, line counted from the first ever
+    bool marked;
+};
+struct Rect { int x, y, w, h; };
 
-    // Linear framebuffer (used when GRUB/UEFI provides a GOP framebuffer)
-    volatile unsigned char* fb_base  = 0;
-    unsigned int            fb_pitch  = 0;
-    unsigned int            fb_width  = 0;
-    unsigned int            fb_height = 0;
-    unsigned char           fb_bpp    = 0;
-    bool                    use_fb    = false;
-    int                     fb_scale    = 1;   // integer font magnification
-    int                     fb_origin_x = 0;   // left pixel of the centered grid
-    int                     fb_origin_y = 0;   // top pixel of the centered grid
+// The text screen: a grid of cells kept in RAM and drawn on a linear
+// framebuffer at the panel's own resolution, or on the VGA text buffer when
+// there is none. Everything changes the grid; flush() draws what differs.
+class Vga {
+public:
+    explicit Vga(Grid* first);
+    // Use a framebuffer. redAt/blueAt: bit positions of those colours.
+    void init_fb(uintptr_t addr, uint32_t pitch, uint32_t width, uint32_t height, uint8_t bpp, uint8_t redAt, uint8_t blueAt);
 
-    void fb_fill_rect(int px, int py, int w, int h, unsigned int rgb);
-    void fb_draw_char(char c, int col, int row);
-    void fb_render_all();   // repaint the whole text grid from the RAM mirror
+    int columns() const { return cols; }
+    int lines() const { return rows; }
+    // Several terminals: writing goes to the selected grid, the front one shows.
+    bool addGrid(Grid* q);              // false: out of memory
+    void removeGrid(Grid* q);
+    void select(Grid* q) { g = q; }
+    void show(Grid* q) { front = q; repaint(); } // null: none
+    void setArea(const Rect& r);        // where the text goes, in pixels
+    void setHole(int which, const Rect& r) { hole[which] = r; } // text does not draw there
+    void touch(const Rect& r);          // draw the text there again
+    bool cellAt(int px, int py, int* col, int* row) const;
+    int64_t markAt(int col, int row) const { return (front->scrolled + row - front->viewBack) * 1024 + col; }
+    uint32_t markedCell(int64_t mark) const; // 0: no longer there
+    bool graphical() const { return base != nullptr; }
+    uint32_t pixelWidth() const { return width; }
+    uint32_t pixelHeight() const { return height; }
+    bool zoom(int step);                // larger or smaller letters; 0 = the usual size
 
-    public:
-    // Constructor
-    Vga();
-
-    // Switch to linear framebuffer mode (called after Multiboot2 detection)
-    void init_fb(unsigned long addr, unsigned int pitch,
-                 unsigned int width, unsigned int height, unsigned char bpp);
-
-    // VGA methods
     void clear();
-    void putChar(char c);
-    void putCharAt(char c, int x, int y);
-    int get_x();
-    int get_y();
+    void putChar(uint32_t c);           // a Unicode character, or \n \r \b \t
+    void erase(int fromX, int fromY, int toX, int toY); // up to, not including, the end
+    int get_x() const { return g->x; }
+    int get_y() const { return g->y; }
     void set_xy(int x, int y);
+    void set_color(uint8_t fg, uint8_t bg) { g->attribute = static_cast<uint32_t>(fg) << 16 | static_cast<uint32_t>(bg) << 24; } // 256-colour numbers
+    void set_cursor_enabled(bool on) { g->cursor = on; dirty = true; }
+    // Look back through lines that scrolled off (positive = further back).
+    // Printing returns to the live screen by itself.
+    void view(int lines);
+    void endView() { if (g->viewBack) { g->viewBack = 0; dirty = true; } }
+    int viewed() const { return front ? front->viewBack : 0; }
+    int kept() const { return front ? front->historyCount : 0; }
+
+    void flush();
+    bool dirty;
+
+    // Drawing for the boot animation, in pixels.
+    void fill(int px, int py, int w, int h, uint32_t rgb);
+    void pixel(int px, int py, uint32_t rgb);
+    void blend(int px, int py, uint32_t rgb, int alpha); // alpha 0-255
+    void blit(int px, int py, int w, int h, const uint32_t* from, int stride);
+    void repaint();                     // forget what is on the glass
+    void setClip(const Rect& r) { clip = r; }
+
+    // The mouse pointer. It lies above everything; lift it before drawing.
+    void movePointer(int px, int py);
+    void lift();
+    void drop();
+    bool pointerOn;
+
+private:
+    volatile uint8_t* base;
+    uint32_t pitch, width, height;
+    uint8_t bytes, redShift, blueShift;
+    int cols, rows;
+    int fontIndex, cellW, cellH, scale, originX, originY;
+    Rect area, hole[2], clip;
+    Grid *g, *front;
+    Grid* grids[8];
+    uint32_t* shown;
+
+    int pointerX, pointerY;
+    bool pointerDrawn;
+    uint32_t under[24 * 38];
+
+    void useFont(int index);
+    int usualFont() const;
+    bool resize(int newCols, int newRows);
     void scroll();
-    void set_color(int color);
-    void update_cursor();
-    void set_cursor_enabled(bool enabled);
-    void force_update_cursor();
+    const uint32_t* lineAt(const Grid* q, int row) const; // negative: that many lines back
+    void draw(int col, int row, uint32_t cell);
+    uint32_t device(uint32_t rgb) const;
+    uint32_t read(int px, int py) const;
 };
 
-#ifdef __cplusplus
-}
 #endif
-
-#endif // _LIBC_VGA_H

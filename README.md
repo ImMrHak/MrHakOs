@@ -1,6 +1,6 @@
 # MrHakOS
 
-A fully functional operating system written from scratch in C++ and Assembly, featuring both 32-bit (Protected Mode) and 64-bit (Long Mode) kernels, a complete terminal interface, an in-memory filesystem, interrupt handling, and a working TCP/IP networking stack.
+A fully functional operating system written from scratch in C++ and Assembly, featuring both 32-bit (Protected Mode) and 64-bit (Long Mode) kernels, a text-only, Linux-server-like shell, an in-memory filesystem, interrupt handling, and a working TCP/IP networking stack.
 
 ---
 
@@ -14,7 +14,7 @@ A fully functional operating system written from scratch in C++ and Assembly, fe
    - [Kernel Entry](#kernel-entry)
    - [Kernel Main](#kernel-main)
    - [Linker Scripts](#linker-scripts)
-   - [VGA Driver](#vga-driver)
+   - [Screen Driver](#screen-driver)
    - [Terminal](#terminal)
    - [Filesystem](#filesystem)
    - [Interrupts & IDT](#interrupts--idt)
@@ -47,38 +47,64 @@ A fully functional operating system written from scratch in C++ and Assembly, fe
 - **Dual architecture**: 32-bit (Protected Mode, IA-32) and 64-bit (Long Mode, x86-64) kernels from the same source tree
 - **Custom BIOS bootloader**: loads and verifies the kernel before switching CPU modes
 - **Freestanding C++ environment**: no hosted libc — every runtime dependency is implemented from scratch
-- **Custom memory allocator**: bump-allocator-backed `operator new/delete` for kernel heap usage
+- **Kernel heap**: real allocate/free with merging of free blocks, sized from the RAM the machine reports
 - **Serial debug logging**: COM1 output for boot and runtime diagnostics without touching the screen
 
-### VGA Display
-- 80×25 text mode, memory-mapped at `0xB8000`
-- Full color support (all 16 VGA foreground/background colors)
-- Hardware cursor control via CRT I/O ports
-- Automatic scrolling, line wrapping, and clear-screen
+### Desktop
+- Login screen, wallpaper, a bar with clock, network, Tor and power menu
+- Up to 8 terminals as tabs in a window, each with its own shell and jobs
+- Mouse or touchpad (PS/2 and USB): tabs, menu, scrolling, select to copy, right click to paste
+- Text screens (no graphics) get one plain terminal instead
+
+### Screen
+- The panel's own resolution, up to 4K, with smooth letters whose size follows the screen (Ctrl and `+`, `-`, `0` change it)
+- 80×25 text mode as the fallback
+- 256 and 24-bit colours, UTF-8, 60 updates a second, scrollback
+- Boot animation that opens into the login screen; any key skips it
+- Task manager (`top`): processor, memory and network graphs, and the tasks, which you can end
+- Asks the processor for its highest speed (Intel Speed Shift and SpeedStep, AMD CPPC and P-states) and uses all memory; runs on one core
+
+### Browser
+- Own web browser, written from nothing: HTML, CSS, layout, letters, JavaScript, video, and PNG, JPEG, GIF, WebP and SVG pictures. No code from another browser
+- Goes through the built-in Tor by default, opens `.onion` sites, and gives each site its own circuit; see [Browser](#browser-1)
+
+### Sound
+- Intel HD Audio driver, for the sound chips of most computers since 2005
+- `volume`, the volume keys and the loudspeaker in the bar; `play` for WAV and MP4 sound files
 
 ### Input & Interrupts
 - PS/2 keyboard driver via IRQ1 interrupt with scan-code circular buffer
 - Fallback **polling** of the i8042 data port for USB legacy keyboards (handles most real hardware laptops)
+- USB keyboards on xHCI controllers, also behind hubs and when plugged in later
+- The CPU's own timer where the PIT does not work
 - PIC remapping (master 0x20–0x27, slave 0x28–0x2F)
 - PIT timer at 1000 Hz for millisecond-accurate `pitSleepMs()` delays
 
 ### Terminal
-- Interactive command-line prompt (`MrHakOS >> `)
-- 20+ built-in commands (filesystem, system info, full networking suite)
-- Backspace and character echo
-- Keyboard input works through both IRQ1 and polled paths transparently
+- Boots straight to a `user@mrhakos:~$` prompt, behind a short boot animation; boot messages are in `sys log`
+- Shell with pipes, redirection, variables, globs, `$(...)`, `if`/`case`/`for`/`while`, functions, aliases, scripts and background jobs
+- Users, file owners and permissions, `sudo`, `user`
+- One tool per job: `net`, `wifi`, `dns`, `tor`, `sys`, `user`, `date`. A name from another system, such as `ifconfig`, tells you the tool to use
+- Tab completion (sub-commands too), colours while typing, suggestions from the history, Ctrl+R search, line editing, scrollback, Ctrl+C, `nano` and `less`
+- The same session on the screen and on a serial console (COM1)
 
 ### Filesystem
 - Hierarchical in-memory directory tree
 - Full path navigation (`/`, `.`, `..`, relative paths)
-- `.hak` file creation, read, write (via `echo >` redirection), copy, and move
+- Standard layout (`/bin`, `/dev`, `/etc`, `/home`, `/proc`, `/root`, `/tmp`, `/usr`, `/var`); any file name; size limited only by RAM
+- `/proc` and `/dev` files generated on reading; `/dev/ttyS0` and `/dev/kmsg` accept writes
 
 ### Networking
 - PCI device scanner
 - **RTL8139** driver (QEMU emulated NIC, 10/100 Mbps)
 - **RTL8111/RTL8168/RTL8169** driver (Realtek Gigabit — real hardware descriptor-ring driver)
-- Ethernet frame TX/RX
-- ARP, IPv4 (static + DHCP), ICMP (ping + traceroute), UDP, DNS, TCP (client), HTTP GET
+- **RTL8125** 2.5-gigabit driver and **Intel E1000/E1000E** driver
+- **Wi-Fi** drivers for Intel (7260 to AX211) and MediaTek MT7921/MT7922, WPA2 and open networks; see [Wi-Fi](#wi-fi)
+- ARP, IPv4 (static + DHCP at boot), IPv6 (router advertisements), ICMP, UDP, TCP (client), HTTP; many connections at once
+- DNS: A, AAAA, MX, NS, TXT, SOA, CNAME, PTR and more; several servers, retries, TCP for long answers, a cache, `/etc/hosts` and `/etc/resolv.conf`
+- DNS is encrypted (over TLS, or HTTPS where that is blocked)
+- HTTPS with TLS 1.3 and 1.2 (1.1 and 1.0 on request), certificate and revocation checks, and an authority list that updates itself
+- Clock set from authenticated time servers (NTS) before the first HTTPS request, then every 6 hours
 - SOCKS5 client transport (RFC 1928/1929): tunnel TCP through an external proxy (e.g. Tor), with no-auth or username/password and IPv4/domain targets
 
 ---
@@ -93,7 +119,7 @@ BIOS
       ├── Loads kernel sectors from disk via int 0x13
       ├── Verifies kernel signature (0x8664)
       ├── Sets up flat GDT (code + data segments)
-      └─► Protected Mode jump → kernel at 0x10000
+      └─► Protected Mode jump → unpacker at 0x600000 → kernel at 0x100000
            └─► entry.asm → kernel_main() [C++]
                 └─► VGA · Interrupts · FileSystem · Network · Terminal
 ```
@@ -110,7 +136,7 @@ BIOS
       │    PML4 @ 0x90000 · PDPT @ 0x91000 · PD @ 0x92000
       ├── Enables PAE → sets EFER.LME → enables paging
       ├── Loads 64-bit GDT
-      └─► Long Mode jump → kernel at 0x10010
+      └─► Long Mode jump → unpacker at 0x600010 → kernel at 0x100000
            └─► entry64.asm → kernel_main() [C++]
                 └─► VGA · Interrupts · FileSystem · Network · Terminal
 ```
@@ -132,17 +158,21 @@ MrHakOS/
 │   ├── build_iso_usb.sh            # Build GRUB ISO and write to USB drive
 │   ├── qemu_sendkeys.py            # Automate keyboard input into QEMU via HMP
 │   ├── tcp_smoke_server.py         # Host-side TCP listener for smoke tests
-│   └── udp_server.py               # Host-side UDP listener for manual testing
+│   ├── udp_server.py               # Host-side UDP listener for manual testing
+│   ├── wait_log.py                 # Lets smoke tests follow the serial log
+│   └── gen_ca_roots.py             # Regenerate the built-in authority list
 └── src/
     ├── boot/
+    │   ├── uefi_loader.cpp          # UEFI loader (BOOTX64.EFI)
+    │   ├── unpack.asm, unlzma.cpp   # Unpack the kernel at the start
     │   ├── bootloader.asm           # 32-bit BIOS bootloader
     │   └── bootloader64.asm         # 64-bit BIOS bootloader (includes paging setup)
     ├── kernel/
     │   ├── kernel.cpp               # Kernel main() — initializes all subsystems
     │   ├── entry.asm                # 32-bit assembly entry point (signature + stack + call)
     │   ├── entry64.asm              # 64-bit assembly entry point
-    │   ├── linker.ld                # 32-bit ELF linker script (load at 0x10000)
-    │   └── linker64.ld              # 64-bit ELF linker script (load at 0x10000)
+    │   ├── linker.ld                # 32-bit ELF linker script (load at 0x100000)
+    │   └── linker64.ld              # 64-bit ELF linker script (load at 0x100000)
     └── libc/
         ├── include/
         │   ├── vga.hpp              # VGA driver class declaration
@@ -156,7 +186,33 @@ MrHakOS/
         │   ├── pci.hpp              # PCI scanner and config-space class
         │   └── string.hpp           # Freestanding strlen/strcmp/memset/memcpy
         ├── vga.cpp                  # VGA implementation
-        ├── terminal.cpp             # Terminal command parsing and dispatch
+        ├── shell.cpp                # Shell language: pipes, variables, loops, builtins
+        ├── top.cpp                  # task manager, and the samples behind its graphs
+        ├── cpu.cpp                  # processor name, speed and speed control
+        ├── coreutils.cpp            # ls, cat, grep, sed, sort, find, free, ...
+        ├── nettools.cpp             # net, dns, ping, traceroute, curl, nc
+        ├── editor.cpp               # nano and less
+        ├── browser.cpp              # The browser: window, loading, forms, cookies
+        ├── html.cpp, css.cpp, layout.cpp, paint.cpp  # Its engine
+        ├── image.cpp, webp.cpp, svg.cpp  # Pictures
+        ├── js_*.cpp                 # JavaScript: parser, compiler, interpreter, library
+        ├── dom.cpp, dom/*.js        # What scripts see of a page
+        ├── h264.cpp, aac.cpp, player.cpp  # Video, sound, and films as a whole
+        ├── sound.cpp, play.cpp      # Intel HD Audio; the commands volume and play
+        ├── fault.cpp                # Ends a command that made a mistake, instead of the system
+        ├── privacy.cpp              # Trackers, tracking marks, which site is which
+        ├── onion.cpp                # .onion sites
+        ├── iwlwifi.cpp              # Intel Wi-Fi driver
+        ├── mt7922.cpp               # MediaTek Wi-Fi driver
+        ├── wifi_sta.cpp, wifi_link.cpp  # Joining networks, Wi-Fi encryption
+        ├── terminal.cpp             # Screen, keys, line editor, Tor and Wi-Fi commands
+        ├── procfs.cpp               # /proc, /dev and the default /etc files
+        ├── heap.cpp, heap_setup.cpp # Kernel heap
+        ├── dns.cpp, ntp.cpp, clock.cpp  # Name lookup, network time, system clock
+        ├── web.cpp                  # HTTP and HTTPS client behind curl and wget
+        ├── tls.cpp, aead.cpp, crypto.cpp, pubkey.cpp  # TLS and its cryptography
+        ├── x509.cpp, revocation.cpp, roots.cpp  # Certificates, OCSP/CRL, authority list
+        ├── tor.cpp, tor_verify.cpp  # Tor client and relay list signatures
         ├── filesystem.cpp           # In-memory filesystem implementation
         ├── interrupts.cpp           # IDT setup, PIC init, ISR registration, keyboard polling
         ├── idt.cpp                  # IDT load helper (legacy, minimal)
@@ -180,16 +236,17 @@ Located at physical address `0x7C00` (MBR), loaded by the BIOS on startup.
 **Responsibilities:**
 - Prints boot diagnostics via BIOS `int 0x10`
 - Reads kernel sectors from disk using BIOS `int 0x13` (CHS mode, reads up to 96 sectors)
+- Loads the packed kernel; `unpack.asm` and `unlzma.cpp` then unpack it to `0x100000` (1 MiB)
 - Checks that the loaded kernel starts with the signature word `0x8664`
 - Configures a minimal GDT with a flat 4GB code segment and flat 4GB data segment
 - Disables interrupts, sets control register `CR0.PE`, and far-jumps into 32-bit Protected Mode
-- Transfers control to the kernel entry point at physical address `0x10000`
+- Transfers control to the unpacker at physical address `0x600000`, which starts the kernel
 
 #### `src/boot/bootloader64.asm` — 64-bit Bootloader
 Same physical entry point (`0x7C00`), but the task is significantly more complex because x86-64 long mode requires paging to be active before the CPU can switch.
 
 **Responsibilities:**
-- Reads the same kernel sectors (loads to `0x10000`) with reduced diagnostic printing (space is tight in 512 bytes)
+- Reads the same kernel sectors (loads to `0x600000`) with reduced diagnostic printing (space is tight in 512 bytes)
 - Enables the A20 address line by writing bit 1 of port `0x92` (fast A20 method)
 - Enters 32-bit Protected Mode temporarily
 - Allocates minimal page tables in conventional memory:
@@ -199,7 +256,7 @@ Same physical entry point (`0x7C00`), but the task is significantly more complex
   - One 2MB huge page entry identity-maps the first 2MB of physical memory
 - Sets `CR4.PAE` (Physical Address Extension), writes `EFER.LME` (Long Mode Enable) via `MSR 0xC0000080`, and enables paging with `CR0.PG`
 - Loads a 64-bit GDT and far-jumps into 64-bit Long Mode
-- Transfers control to the kernel at `0x10010` (skips the signature/header bytes and matches the page-aligned x86_64 `_start` symbol)
+- Transfers control to the unpacker at `0x600010` (after the signature), which starts the kernel
 
 ---
 
@@ -217,7 +274,7 @@ The first code the CPU runs after leaving the bootloader in 32-bit mode.
 Same role as `entry.asm` but for 64-bit mode.
 
 - Writes a test byte to VGA memory (`0xB8000`) as an early alive-signal
-- Sets RSP to `0x9F000` (inside the 64KB stack area)
+- Sets RSP to the top of the 64 KiB stack in `.bss`
 - Calls `kernel_main()`
 - Infinite halt loop on return
 
@@ -229,19 +286,12 @@ Same role as `entry.asm` but for 64-bit mode.
 The single C++ translation unit that owns `kernel_main()`. This function runs after the assembly entry stub and orchestrates the entire OS startup sequence:
 
 ```
-1. Serial::init()              → enable COM1 debug output
-2. initKernelMemoryProtection() → install early memory permission policy
-3. Vga vga                    → text mode 80×25 display
-4. Interrupts interrupts       → IDT + PIC + PIT setup
-5. FileSystem fs               → create root directory
-6. Terminal terminal           → command interpreter object
-7. Network g_network           → global network object
-8. interrupts.init()           → install ISRs, remap PIC, start PIT timer
-9. fs.init()                   → initialize root filesystem node
-10. g_network.init()           → scan PCI, find NIC, map registers
-11. terminal.init(...)         → link all subsystems
-12. sti                        → enable CPU interrupts
-13. terminal.run()             → enter the interactive command loop (never returns)
+1. Serial port and memory protection (W^X)
+2. Kernel heap, sized from the detected RAM
+3. Screen, interrupts, keyboard and timer
+4. Filesystem with /proc, /dev and /etc
+5. Network card, then DHCP
+6. Shell prompt (never returns)
 ```
 
 ---
@@ -249,126 +299,38 @@ The single C++ translation unit that owns `kernel_main()`. This function runs af
 ### Linker Scripts
 
 #### `src/kernel/linker.ld` — 32-bit
-Links the kernel ELF binary with load address `0x10000`. Defines four program headers: `signature` (read-only, must be the first 8 bytes so the bootloader's signature check works), `text` (executable code), `rodata` (constants), and `data` (writable data + BSS). Sections are 16-byte aligned.
+Links the kernel ELF binary with load address `0x100000`. Defines four program headers: `signature` (read-only, must be the first 8 bytes so the bootloader's signature check works), `text` (executable code), `rodata` (constants), and `data` (writable data + BSS). Sections are 16-byte aligned.
 
 #### `src/kernel/linker64.ld` — 64-bit
-Same load address (`0x10000`) but produces a 64-bit ELF. The `.signature` section is placed first for the same signature-check reason. Linker symbols (`__text_start`, `__rodata_start`, `__data_start`, `__bss_start`, and matching `_end` symbols) are exported so the 64-bit memory-protection code can map kernel pages with Linux/Windows-style W^X permissions.
+Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` section is placed first for the same signature-check reason. Linker symbols (`__text_start`, `__rodata_start`, `__data_start`, `__bss_start`, and matching `_end` symbols) are exported so the 64-bit memory-protection code can map kernel pages with Linux/Windows-style W^X permissions.
 
 ---
 
-### VGA Driver
+### Screen driver
 
-#### `src/libc/include/vga.hpp` + `src/libc/vga.cpp`
-The VGA text-mode driver. The hardware is memory-mapped: each of the 2000 characters on the 80×25 grid is represented by a 16-bit value at `0xB8000 + (row * 80 + col) * 2`. The high byte is the color attribute; the low byte is the ASCII character.
+`vga.cpp` keeps the text in memory and draws only the letters that changed, into the framebuffer from the boot loader or into VGA text memory at `0xB8000`. The letters come from `font.inc`, which `scripts/gen_font.py` makes from DejaVu Sans Mono. `splash.cpp` draws the boot animation: a ring, the name, and one dot for each finished part of the start.
 
-**Key members:**
+---
 
-| Member | Description |
-|---|---|
-| `putChar(c, color)` | Write a single character with a given color at the current cursor position, advance cursor, handle newlines and line wrapping |
-| `putString(s, color)` | Print a null-terminated string character by character |
-| `clearScreen()` | Fill all 2000 cells with spaces in the default color |
-| `scroll()` | Shift every row up by one, blank the last row |
-| `setCursor(x, y)` | Move the hardware cursor by writing to CRT registers `0x3D4`/`0x3D5` |
-| `enableCursor()` / `disableCursor()` | Toggle the blinking hardware cursor |
+### Desktop
 
-**Colors** are the standard 16 VGA palette entries (black, blue, green, cyan, red, magenta, brown, light grey, dark grey, light blue, light green, light cyan, light red, light magenta, yellow, white).
+`desktop.cpp` runs in the boot task: login screen, bar, window, tabs and menu. It paints only what changed. Each tab is a `Console` (`console.hpp`) with its own text grid, key queue and foreground task, and every task belongs to one. The letters of the desktop are in `font_ui.inc` (`scripts/gen_font.py --ui`).
 
 ---
 
 ### Terminal
 
-#### `src/libc/include/terminal.hpp` + `src/libc/terminal.cpp`
-The interactive command interpreter. It owns the main run loop and dispatches user input to the correct handler.
+`terminal.cpp` draws the screen (a small ANSI terminal), reads keys and edits the command line. `shell.cpp` runs what you typed: a builtin, a script, or a command from the tables in `coreutils.cpp`, `nettools.cpp`, `system.cpp`, `users.cpp` and `torcmd.cpp`. To add a command, write a `static int cmdName(int argc, char** argv)` and add one line to a table; `help` and Tab completion pick it up.
 
-**How input works:**
-1. `run()` blocks on `getLastKey()` (the keyboard scan-code queue)
-2. Printable characters are echoed to the screen and appended to a 256-byte line buffer
-3. Backspace removes the last character from both the buffer and the display
-4. Enter calls `processCommand()` which tokenizes the line and dispatches to a handler
-
-**Command dispatch table:**
-
-| Command | Handler | What it does |
-|---|---|---|
-| `help` | `cmdHelp()` | Print all available commands |
-| `clear` | `cmdClear()` | Call `vga->clearScreen()` |
-| `mrhakos` | `cmdMrHakOs()` | Display OS info banner |
-| `mkdir <name>` | `cmdMkdir()` | Create a directory node under the current directory |
-| `ls [path]` | `cmdLs()` | List directory entries, showing name, type (DIR/FILE), and size |
-| `cd <path>` | `cmdCd()` | Navigate the directory tree; supports `/`, `..`, `.`, and relative names |
-| `touch <name>` | `cmdTouch()` | Create an empty `.hak` file |
-| `cat <name>` | `cmdCat()` | Print a file's content to the screen |
-| `echo <text> > <file>` | `cmdEcho()` | Write text to a file (creates it if absent) |
-| `cp <src> <dst>` | `cmdCp()` | Copy a file; destination can include a directory path |
-| `mv <src> <dst>` | `cmdMv()` | Move or rename a file or directory |
-| `netinfo` | `cmdNetinfo()` | Show NIC detection, link state, MAC, IP, RX/TX/protocol counters |
-| `netpoll` | `cmdNetpoll()` | Manually drain the RTL8139 RX ring once |
-| `arping <ip>` | `cmdArping()` | Broadcast ARP request; print resolved MAC |
-| `ping <host>` | `cmdPing()` | ICMP echo (4 probes, TTL+RTT per reply, packet-loss statistics) |
-| `dhcp` | `cmdDhcp()` | Run DHCP DISCOVER → OFFER → REQUEST → ACK; update IP/GW/DNS |
-| `traceroute <host>` | `cmdTraceroute()` | ICMP route discovery; 3 probes per TTL from 1 to 30 |
-| `udp <host> <text>` | `cmdUdp()` | Send a UDP datagram to port 9001 |
-| `dns <hostname>` | `cmdDns()` | DNS A-record lookup via UDP port 53 |
-| `tcp <host> <port> <text>` | `cmdTcp()` | Minimal TCP: SYN → SYN-ACK → ACK → PSH/ACK → FIN |
-|| `http <host>` | `cmdHttp()` | HTTP GET `/` on port 80; print first 512 bytes of response |
-|| `socks5 <proxy> <port> <dst> <dport> [http\|text]` | `cmdSocks5()` | Tunnel a TCP connection through an external SOCKS5 proxy (RFC 1928/1929: no-auth or username/password, CONNECT, IPv4/domain target) |
-|| `tor <status|bootstrap>` | `cmdTor()` | Fail-closed Tor bootstrap control; fetches a Tor directory consensus sample and counts relay/Guard/Exit entries in the response buffer |
-|| `securechat <cmd>` | `cmdSecurechat()` | Onion-only secure chat control; refuses chat traffic until native Tor circuits/streams exist |
-|| `wifi` | `cmdWifi()` | Detected wireless controllers, saved profile, scan summary and station state |
-|| `wifiscan` | `cmdWifiScan()` | Scan for nearby access points and display the result table |
-|| `wifilist` | `cmdWifiList()` | Display access points discovered by the last scan |
-|| `wificonnect <ssid> [passphrase]` | `cmdWifiConnect()` | Join an AP; traffic is bridged through the Ethernet NIC so IPv4/DHCP/ping/DNS/Tor work |
-|| `wifidisconnect` | `cmdWifiDisconnect()` | Leave the current AP and clear the saved profile |
-|| `kbd` | `cmdKbd()` | Print IRQ1 vs. polled scancode counters (USB/legacy keyboard debug) |
-|| `meminfo` | `cmdMeminfo()` | Show RAM-only storage policy and early paging/NX/W^X status |
+The system runs one program at a time. The stages of a pipeline run one after the other, each passing its full output to the next.
 
 ---
 
 ### Filesystem
 
 #### `src/libc/include/filesystem.hpp` + `src/libc/filesystem.cpp`
-An in-memory hierarchical filesystem backed by a custom bump allocator. There is no disk I/O; everything lives in RAM and is lost on reboot.
 
-**Internal structure:**
-
-```cpp
-struct Node {
-    char name[64];          // Node name (file or directory)
-    bool isDirectory;
-    char* content;          // NULL for directories; points into content pool for files
-    uint32_t contentSize;   // Bytes of content currently stored
-    Node* children[32];     // Up to 32 child nodes per directory
-    uint32_t childCount;
-    Node* parent;           // Back-pointer for `cd ..`
-};
-```
-
-**Hard limits:**
-
-| Constraint | Value |
-|---|---|
-| Max name length | 64 characters |
-| Max entries per directory | 32 |
-| Max path depth | 8 levels |
-| Max file content | 1 024 bytes per file |
-| Content memory pool | 4 096 bytes total |
-
-**Key operations:**
-
-| Method | Description |
-|---|---|
-| `init()` | Create the root node `/` |
-| `mkdir(name)` | Add a directory child to the current node |
-| `touch(name)` | Add an empty file child with a `.hak` extension |
-| `writeFile(name, content)` | Allocate from the content pool and write text |
-| `readFile(name)` | Return a pointer to a file's content (read-only) |
-| `cd(path)` | Walk the path string and update `currentNode`; handles `..`, `/`, relative |
-| `ls(path)` | Iterate children of the target directory and return metadata |
-| `cp(src, dst)` | Locate src file, allocate new content, create dst file in target dir |
-| `mv(src, dst)` | Rename or reparent a node (file or directory) |
-
-**Memory management:** `operator new` is implemented as a bump allocator pointing into a static 64 KB pool. `operator delete` is a no-op (no fragmentation in a kernel without a heap allocator). On x86-64, `initKernelMemoryProtection()` replaces the bootloader's first 2 MiB RWX huge-page mapping with 4 KiB page-table entries, enables `CR0.WP`, and enables NX when the CPU supports it. The current policy maps kernel text read/execute, rodata read-only/non-executable, and data/BSS/VGA/heap writable/non-executable. This is the first memory-permission layer; physical page allocation, `kmalloc`/`kfree`, process isolation, and user/kernel separation are future work.
+A tree of nodes in the kernel heap. Nothing is written to disk, and everything is lost at power-off. File size and the number of files are limited only by RAM. Files under `/proc` and some under `/dev` are made by a function when read (`procfs.cpp`).
 
 ---
 
@@ -534,7 +496,7 @@ Hardware:            RTL8139 (QEMU) · RTL8111/8168/8169 (real hardware)
 | Broadcast | `10.0.2.255` |
 | NIC (QEMU) | RTL8139, MAC `52:54:00:12:34:56` |
 
-Running `dhcp` inside the OS can auto-configure these same values from QEMU's built-in DHCP server.
+Running `sudo net up` inside the OS can auto-configure these same values from QEMU's built-in DHCP server.
 
 ---
 
@@ -586,6 +548,8 @@ The `Makefile` is the single source of truth for compilation, linking, and testi
 | `make smoke` | Headless boot of both images; type test commands; save screenshots to `bin/smoke32.ppm` and `bin/smoke64.ppm` |
 | `make smoke32` / `make smoke64` | Headless single-arch smoke test |
 | `make smoke32-net` / `make smoke64-net` | Headless smoke test with RTL8139 NIC; captures serial log + TCP payload |
+| `make usb-image` | Build `bin/mrhakos-usb.img`, a USB stick image that starts in legacy BIOS and in UEFI mode |
+| `make wifi-firmware` | Copy the Intel and MediaTek Wi-Fi firmware from this Linux system into `firmware/` (files already there stay) |
 | `make iso` | Build and verify the real-hardware GRUB ISO, write `bin/boot-report.txt`, and write `bin/mrhakos-grub.iso.sha256` |
 | `make grubiso` | Build a GRUB2-bootable ISO image at `bin/mrhakos-grub.iso` |
 | `make grub-assets` | Generate `bin/kernel.elf` + `bin/41_mrhakos` GRUB script |
@@ -623,16 +587,16 @@ Physical Address         Contents
 0x00000500 – 0x00007BFF  Free conventional memory
 0x00007C00 – 0x00007DFF  Bootloader (512 bytes, MBR position)
 0x00007E00 – 0x0000FFFF  Additional conventional memory
-0x00010000 – 0x0001FFFF  Kernel image (~64 KB max)
 0x00090000 – 0x00090FFF  64-bit PML4 page table
 0x00091000 – 0x00091FFF  64-bit PDPT page table
 0x00092000 – 0x00092FFF  64-bit PD page table
-0x0009F000 – 0x0009FFFF  Kernel stack (4 KB)
 0x000A0000 – 0x000AFFFF  VGA memory (general)
 0x000B8000 – 0x000B8F9F  VGA text buffer (80×25 = 4000 bytes)
+0x00100000 – 0x004EFFFF  Kernel: code, constants, data, .bss with the kernel stack (32-bit: up to 0x3FFFFF)
+0x00600000 – 0x006FFFFF  Packed kernel at the start (1 MiB at most)
+0x01000000 – ...         Kernel heap (all memory; needs at least 24 MB of RAM)
 ```
 
-The 32-bit kernel stack is at `0x90000`; the 64-bit kernel stack is at `0x9F000`. Both grow downward. The page tables for 64-bit mode are placed between them (`0x90000`–`0x92FFF`) and are never overwritten by the stack since the 64-bit stack is set to `0x9F000`.
 
 ---
 
@@ -643,7 +607,7 @@ The 32-bit kernel stack is at `0x90000`; the 64-bit kernel stack is at `0x9F000`
 | Tool | Purpose | Notes |
 |---|---|---|
 | **NASM** | Assembles `.asm` source files | Any modern version |
-| **i686-elf-g++** or **i686-linux-gnu-g++** | Compiles 32-bit freestanding C++ | Makefile prefers `i686-elf-*`; falls back to `i686-linux-gnu-*` |
+| **i686-elf-g++** or **i686-linux-gnu-g++** | Compiles 32-bit freestanding C++ | Makefile prefers `i686-elf-*`; falls back to `i686-linux-gnu-*`, then to `clang`/`lld` |
 | **clang++ / lld / llvm-objcopy** | Compiles and links 64-bit kernel | LLVM ≥ 12 recommended |
 | **QEMU (qemu-system-x86_64)** | Emulates the OS | Required for `run*` and `smoke*` targets |
 | **Python 3** | Drives smoke test keyboard input and host-side TCP/UDP listeners | Only needed for smoke tests |
@@ -700,65 +664,60 @@ make run64-net
 make run32-net
 ```
 
-When QEMU opens you will see the MrHakOS banner followed by the prompt:
+When QEMU opens you will see the boot animation. With a graphical start the login screen follows (press Enter); then the prompt:
 
 ```
-Welcome MrHakOs Terminal
-MrHakOS >>
+MrHakOS 10.2  64-bit, 128M memory
+user@mrhakos:~$
 ```
+
+`make run32-net` and `make run64-net` include a network card. At boot the system only asks the local network for an address. To skip that too, add `mrhakos.nonet` to the GRUB `multiboot2` line. `mrhakos.nousb` leaves the USB controllers alone.
 
 ---
 
 ## Terminal Commands Reference
 
-### Filesystem Commands
+`help` lists every command, `help NAME` explains one.
+
+| Area | Commands |
+|---|---|
+| Network | `net [up\|set\|routes\|neighbors\|connections]` `ping` `traceroute` `curl` `nc` |
+| Names | `dns NAME [TYPE] [@SERVER] [-v]` `dns [status\|flush\|encrypt on\|off]` |
+| Wi-Fi | `wifi [scan\|connect NAME\|disconnect]` |
+| Tor | `tor [on\|off\|new\|ip\|status\|rotate]` |
+| System | `sys [memory\|processor\|devices\|identity\|security\|certificates\|log\|name]` `date [set\|zone\|sync\|source]` `top [list]` `time` `sleep` `clear` `reboot` `shutdown` |
+| Users | `user [list\|add\|remove\|password\|switch]` `sudo` `chown` |
+| Files | `ls` `cd` `pwd` `cat` `mkdir` `rmdir` `rm` `cp` `mv` `touch` `chmod` `stat` `find` `du` `nano` `less` |
+| Text | `echo` `printf` `head` `tail` `wc` `grep` `sed` `sort` `uniq` `cut` `tr` `tee` `xargs` `seq` `hash` `base64` `hexdump` |
 
 ```bash
-mkdir documents               # Create directory 'documents' under current path
-ls                            # List current directory (name, type, size)
-ls /documents                 # List a specific path
-cd documents                  # Enter directory
-cd ..                         # Go up one level
-cd /                          # Jump to root
-touch hello.hak               # Create empty file
-echo Hello World > hello.hak  # Write text to file
-cat hello.hak                 # Print file contents
-cp hello.hak documents/copy.hak  # Copy file into a directory
-mv hello.hak renamed.hak      # Rename file
-mv documents archive          # Rename directory
+ls -la /etc | sort | head -5
+for i in 1 2 3; do echo "line $i" >> /tmp/list; done
+grep -n 2 /tmp/list && echo found || echo missing
+sys log | grep -i net | tail
+curl -sI https://example.com | head -1
+dns gmail.com mx
 ```
 
-### System Commands
+**Desktop keys**
 
-```bash
-help        # List all commands
-clear       # Clear screen
-mrhakos     # Show OS version banner
-kbd         # Show IRQ1 vs. polled scancode counters (keyboard debug)
-meminfo     # Show RAM-only storage and paging/NX/W^X protection state
-```
+| Key | Does |
+|---|---|
+| Windows key | menu: new terminal, task manager, full screen, lock, restart, switch off |
+| Ctrl+T, Ctrl+D | open a tab, close it |
+| Ctrl+Tab, Alt+1 to Alt+8 | go to another tab |
+| F11 | full screen |
+| Ctrl+Shift+Esc | task manager (or click the CPU and MEM gauges in the bar) |
+| Ctrl+Alt+L | lock (asks for a password once `user password` has set one) |
+| Shift+Page Up, Page Down, wheel | look back |
 
-### Network Commands
+**Keys:** Tab completes, the right arrow takes the grey suggestion, Up/Down walk the history, Ctrl+R searches it, Ctrl and `+` or `-` changes the size of the letters, PgUp/PgDn scroll, Ctrl+C stops a command, Ctrl+L clears.
 
-```bash
-netinfo                           # NIC type, link state, MAC, IP, counters
-dhcp                              # Auto-configure IP/GW/DNS from DHCP server
-arping 10.0.2.2                   # Resolve MAC of a given IP via ARP
-ping 10.0.2.2                     # 4 ICMP echo probes with RTT and stats
-ping example.com                  # Hostname resolved via DNS first
-traceroute 10.0.2.2               # ICMP TTL-probe route discovery
-udp 10.0.2.2 hello-from-mrhakos  # Send text via UDP to port 9001
-dns example.com                   # DNS A-record lookup
-tcp 10.0.2.2 8080 hello           # TCP client: send text and close
-http 1.1.1.1                      # HTTP GET / on port 80, print response
-socks5 10.0.2.2 9050 example.com 80 http   # Tunnel an HTTP GET through a SOCKS5 proxy
-socks5 -u user:pass 10.0.2.2 1080 1.1.1.1 80 http   # SOCKS5 with username/password auth
-netpoll                           # Manually drain the NIC RX ring once
-tor status                        # Show Tor bootstrap/circuit state
-tor bootstrap                     # Fetch and parse a Tor directory consensus sample from moria1
-securechat status                 # Show onion-only secure chat readiness
-securechat start                  # Safely checks Tor bootstrap, then blocks until circuits exist
-```
+**The shell supports** quotes, `$VAR`, `${VAR:-default}`, `$?`, `$(...)`, `*` and `?`, `|`, `>`, `>>`, `<`, `2>`, `2>&1`, `&&`, `||`, `;`, `&`, `if`, `case`, `for`, `while`, functions, `( )`, `{ }`, aliases and script files. Ctrl+Z stops a command; `jobs`, `fg`, `bg`, `kill` and `wait` control it.
+
+**Not supported:** here-documents.
+
+**Users.** You start as `user`; `sudo COMMAND` runs one command as root. File permissions and root-only commands are enforced by the commands themselves. All code still runs in kernel mode, so this protects against mistakes, not against a bug in the system.
 
 ---
 
@@ -773,36 +732,104 @@ MrHakOS  10.0.2.15  ──►  QEMU NAT (10.0.2.2)  ──►  Host Internet
                          DNS: 10.0.2.3
 ```
 
-Important caveat: QEMU user-mode networking (SLIRP) does **not** forward raw ICMP. This means `ping 1.1.1.1` will not receive a reply even though the host can ping that address. Use `http 1.1.1.1` or `tcp PUBLIC_IP 80 hello` to test public connectivity.
+Whether `ping` reaches public addresses depends on the host: QEMU can forward it only if Linux allows your group to send pings (`net.ipv4.ping_group_range`). If pings are lost, test with `curl http://example.com`.
 
 ### Step-by-step networking walkthrough
 
 ```bash
-# 1. Check the NIC was detected
-netinfo
-
-# 2. (Optional) get IP from QEMU's built-in DHCP server
-dhcp
-
-# 3. Verify new IP
-netinfo
-
-# 4. ARP resolve the gateway
-arping 10.0.2.2
-
-# 5. Ping the gateway (works through user-mode NAT)
-ping 10.0.2.2
-
-# 6. Trace route
-traceroute 10.0.2.2
-
-# 7. DNS lookup
+net                           # card and address (DHCP already ran at boot)
+sudo net up                   # ask for an address again
+ping -c 3 10.0.2.2            # without -c it runs until Ctrl+C
+traceroute example.com
 dns example.com
-
-# 8. HTTP to a public server (TCP + HTTP over NAT — works!)
-http 1.1.1.1
-http example.com
+curl -v https://example.com
 ```
+
+### DNS
+
+Names are looked up in `/etc/hosts`, then in a cache, then at the servers in `/etc/resolv.conf`, which DHCP fills in and you can edit. Each question uses a random id and port, answers that do not match it are ignored, a silent server is retried and then the next one is asked, and an answer too long for UDP is fetched over TCP.
+
+```bash
+dns example.com aaaa          # also: mx ns txt soa cname ptr
+dns example.com @1.1.1.1 -v   # ask one server, with details
+dns 1.1.1.1                   # reverse lookup
+dns                           # servers in use, and the cache
+```
+
+Public names go encrypted to 1.1.1.1, 9.9.9.9 or 8.8.8.8, whose certificates are checked. Local names (without a dot, `.local`, `.lan` and similar) go unencrypted to the server from DHCP. `sudo dns encrypt off` sends everything there. In Tor mode questions go over HTTPS inside the Tor circuit.
+
+### Clock
+
+Nothing is asked at boot. The clock is set before the first command that needs it, such as an HTTPS request, and every 6 hours after that. The servers prove who they are (NTS), and two must agree. Times are shown in the zone set with `sudo date zone +1`. If the PC clock runs in local time, the first correction from the network finds the zone by itself. `date source` shows the state, `sudo date sync` runs it now, and `sudo date set` sets the time by hand. In Tor mode the time comes from HTTPS replies through the circuit instead.
+
+### Wi-Fi
+
+```bash
+make wifi-firmware            # once, on Linux: the card needs its maker's own firmware
+make all64                    # or make usb-image
+```
+
+```bash
+wifi scan
+sudo wifi connect "My network"    # asks for the passphrase, then gets an address
+wifi                              # state
+sudo wifi disconnect              # back to the cable
+```
+
+| Card | State |
+|---|---|
+| MediaTek MT7921, MT7922 | Complete driver, 64-bit system only. Tested against a model of the chip, **never on a real card** |
+| Atheros ath9k, Ralink, Realtek rtl81xx | Use the same tested join and encryption code; the chip parts are **untested** |
+| Intel 3160, 3165, 3168, 7260, 7265, 8260, 8265, 9260, 9560, AX200, AX201, AX210, AX211 | Complete driver. Tested with Intel's real firmware files against a model of ten of these chips, **never on a real card** |
+| Broadcom, Intel before 2013, Intel Wi-Fi 7 | Recognised, but scanning and joining are not written |
+
+It joins open and WPA2 (AES) networks at up to 54 Mbit/s. WPA3-only, company logins (802.1X), WEP and TKIP networks are refused with the reason. If the access point drops the connection, run `wifi connect` again; traffic does not move to the cable by itself.
+
+To try an MT7921/MT7922 card of this computer in QEMU: `sudo scripts/try_wifi.sh`. Linux gets the card back afterwards.
+
+Use the 64-bit system for these cards: the 32-bit one cannot reach a card that the firmware placed above 4 GB. While scanning, the Intel driver only listens, so it does not announce itself.
+
+There is no driver that fits every Wi-Fi chip: each maker's chip needs its own. For any other computer, use a phone:
+
+### Browser
+
+```bash
+browser                           # or click the menu; opens in the tab, through Tor
+browser example.com
+browser -d example.com            # without Tor
+browser text example.com          # print a page in the terminal
+```
+
+Keys: Ctrl+L address, Ctrl+F find, Ctrl+R reload, Ctrl+D bookmark, Ctrl+N new identity, Ctrl+Q close, Tab to the next link or field, Ctrl and `+`/`-` size, middle click opens a new tab.
+
+What it does for your privacy:
+
+- **Tor by default**, one circuit per site. If Tor cannot connect, nothing is loaded. The purple button shows the way and gives a new circuit
+- **Scripts** run in an interpreter of our own that makes no machine code. All see the same computer: Windows, English, UTC, two processors, a clock that counts in steps, and drawings that come back empty. The purple button also switches scripts off; Esc ends those that hang
+- **Sound** only after you clicked or typed something in the page
+- Public pages may not reach your own network, and what scripts store is gone on closing
+- **HTTPS first**: an unencrypted page opens only if you agree
+- **Trackers** from a built-in list are never contacted, and marks such as `utm_source` are cut from addresses
+- **Cookies** only for the site you are on. Cookies and history live in memory and are overwritten on closing; bookmarks and downloads are files in memory
+- Sites get no referrer, and the same description as Tor Browser on Windows
+- **New identity** forgets everything and changes all circuits
+
+Video is H.264 with AAC sound, in MP4, also when a page delivers it in pieces.
+
+What it cannot do:
+
+- YouTube finds and plays films, but stops them after about 40 seconds, because it wants proof of a browser it knows. Other sites with such checks may refuse as well
+- VP9, AV1, HEVC, Opus and copy-protected video; WebGL, WebSocket, workers; pages inside pages are shown as links
+- Chinese, Japanese, Korean and Arabic letters, and fonts that pages bring with them
+- Onion sites that need a key
+
+Its TLS looks different from Tor Browser's, so an attentive site can tell that you use MrHakOS. Nobody has audited it: if your safety depends on it, use Tor Browser.
+
+### Phone or USB adapter
+
+Connect an Android phone by cable and switch on **USB tethering**. The system uses it by itself while there is no cable and no Wi-Fi; `net` shows it. The phone may use Wi-Fi or mobile data. USB Ethernet adapters that speak a standard protocol (CDC-ECM or CDC-NCM) work too. iPhones do not: they need Apple's own pairing.
+
+Tested in QEMU with RNDIS and CDC-ECM; NCM only against made-up frames, and none of it on a real phone yet. It needs an xHCI (USB 3) controller.
 
 ### Testing UDP
 
@@ -819,7 +846,7 @@ s.bind(('0.0.0.0',9001)); print('UDP 9001 ready'); print(s.recvfrom(2048))"
 Inside MrHakOS:
 
 ```bash
-udp 10.0.2.2 hello-from-mrhakos
+echo hello-from-mrhakos | nc -u 10.0.2.2 9001
 ```
 
 ### Testing TCP
@@ -838,109 +865,70 @@ s.listen(1); print('TCP 8080 ready'); c,a=s.accept(); print(a,c.recv(2048)); c.c
 Inside MrHakOS:
 
 ```bash
-tcp 10.0.2.2 8080 hello-tcp-from-mrhakos
+echo hello-tcp-from-mrhakos | nc 10.0.2.2 8080
 ```
 
-### SOCKS5 proxy tunnel
+### SOCKS5 proxy
 
-MrHakOS can tunnel a TCP connection through an external SOCKS5 proxy (RFC 1928),
-including the RFC 1929 username/password sub-negotiation. This is the standard way
-to route traffic through Tor (whose client listens on a SOCKS port, default `9050`),
-and it advances the "SOCKS5 transport through an external Tor proxy" roadmap item.
+`curl -x socks5://USER:PASSWORD@HOST:PORT URL` goes through an external proxy (RFC 1928 and 1929). The name is looked up by the proxy, and nothing is sent directly if it fails.
 
-Key properties:
+### Native Tor
 
-- **Fail-closed**: the command refuses to run until the link is up (`dhcp` first), matching the `tor`/`securechat`/`curl` policy.
-- **No local DNS leak**: when the destination is a hostname it is sent to the proxy as a SOCKS5 domain target (ATYP `0x03`) so the *proxy* resolves it. A literal IPv4 destination uses ATYP `0x01`.
-- **Auth**: pass `-u user:pass` to negotiate username/password; otherwise the no-auth method is offered.
-
-Start a proxy on the host (any SOCKS5 server works — Tor, `ssh -D`, or the bundled tester):
-
-```bash
-# Bundled minimal SOCKS5 proxy (no auth)
-python3 scripts/socks5_proxy.py --port 9050
-# …or with username/password auth
-python3 scripts/socks5_proxy.py --port 1080 --user alice --password secret
-# …or point at a real Tor SOCKS port already running on the host (9050)
-```
-
-Inside MrHakOS (QEMU user networking reaches the host gateway at `10.0.2.2`):
-
-```bash
-dhcp                                              # bring the link up first
-socks5 10.0.2.2 9050 example.com 80 http          # tunnel an HTTP GET via the proxy
-socks5 -u alice:secret 10.0.2.2 1080 1.1.1.1 80 http
-socks5 10.0.2.2 9050 example.com 443              # just prove the CONNECT tunnel opens (no payload)
-```
-
-Expected successful result:
+MrHakOS has its own Tor client; no Tor daemon is needed on the host.
 
 ```text
-SOCKS5 proxy tunnel
-  Transport: TCP CONNECT through an external SOCKS5 proxy (RFC 1928 / 1929)
-  Proxy: 10.0.2.2:9050   Auth: none
-  Target: example.com:80  (ATYP domain; resolved at proxy)
-  Proxy TCP: connected
-  Method: no-auth
-  CONNECT: succeeded
-  Tunnel: established via SOCKS5 CONNECT
-  Response (<n> bytes):
-  HTTP/1.0 200 OK
-  ...
+tor on                              # build a 3-hop circuit and enable Tor mode
+tor ip                              # show the exit relay's public IP
+curl http://example.com/            # goes through Tor
+curl https://check.torproject.org/api/ip   # {"IsTor":true,...}
+tor new                             # switch to a new exit = new public IP, as often as you like
+tor rotate each                     # new IP for every request (or: tor rotate 5 = every 5 minutes, off = manual)
+tor status                          # directory, circuit and relays in use
+tor off                             # back to a direct connection
 ```
 
-If negotiation stops early the command prints the SOCKS5 reply name (e.g. `host unreachable`,
-`connection refused`) and the exact phase it stopped at, and it never falls back to a direct
-connection.
+- **Signed relay list**: the consensus is used only if at least 5 of the 9 directory authorities built into Tor signed it (RSA signatures and key certificates are both checked) and it is current.
+- **Relay choice**: guard, middle and exit are picked at random with Tor's bandwidth and position weights, never two from the same /16 or the same declared family. The guard stays the same for the session; each new circuit uses an exit not used recently.
+- **Private path**: only the guard is looked up in the clear. The middle's key is requested from the guard and the exit's from the middle, inside the circuit, so your ISP sees only the guard.
+- **Rotation**: like Tor, a circuit is retired 10 minutes after first use unless `tor rotate` says otherwise.
+- **Fail-closed**: while Tor mode is on, `ping`, `traceroute`, `nc -u`, `wifi connect`, `net up` and `curl -x` are refused, and DNS goes through Tor. If no circuit can be built, `curl` fails instead of going direct. A lost circuit is rebuilt on the next request.
+- **Diagnostics**: `tor consensus`, `tor descriptor`, `tor tls`, `tor link`, `tor circuit`, `tor stream`.
 
-### Tor bootstrap check
+**Limits.** No software gives perfect anonymity, and this is a hobby client that nobody has audited. For anything that matters, use Tor Browser or Tails.
 
-MrHakOS now has a fail-closed `tor` control command. It does **not** claim full Tor anonymity yet. Full Tor requires TLS, Tor cells, relay handshakes, ntor crypto, circuit building, stream multiplexing, guard/consensus validation, and onion service support. The current milestone proves that the native TCP stack can reach a Tor directory authority and fetch the beginning of a consensus document over the Tor directory protocol.
+- Plain `http://` pages can be read and changed by the exit relay. Use `https://`.
+- `.onion` addresses (version 3) work in `browser` and with `tor onion ADDRESS`; those that need a client key do not.
+- The guard is forgotten at reboot, because nothing is stored on disk. Real Tor keeps it for months.
+- No bridges or pluggable transports, traffic padding, congestion control or Conflux. An observer can tell you use Tor, and may recognise this client.
+- Signing in to an account, or anything else that identifies you, does so whatever your IP is.
+
+### HTTPS certificate checks
+
+`curl https://...` sends nothing until the server has proved who it is, both directly and through Tor. The certificate must:
+
+- chain to a trusted root authority, with every signature valid;
+- be within its dates, by the network-set clock;
+- name the site you typed, and be meant for web servers;
+- come from issuers that are allowed to issue certificates, and for that site;
+- not have been revoked. The status comes with the handshake when the server supplies it, otherwise from the authority (OCSP or CRL).
+
+The server must also sign the handshake with the certificate's private key. If a check fails, the request is blocked and the reason is shown. If the revocation status cannot be obtained, the request is blocked too; `curl --ssl-revoke-best-effort` accepts that risk. `curl -k` skips the certificate checks, as on Linux.
+
+**TLS options:** TLS 1.3 and TLS 1.2 with ECDHE, using AES-GCM or ChaCha20-Poly1305. Sites that offer only older CBC ciphers or TLS 1.1 and below are refused.
+
+**Authority list:** 112 roots from Mozilla are built in. When the list is more than 30 days old the system downloads Mozilla's current one while the prompt is idle, checks it, and starts using it. `update-ca-certificates` does this now, and `trust` shows the list's age. The download lives in RAM, so a reboot returns to the built-in list. To refresh that, update your PC's `ca-certificates` and rebuild:
 
 ```bash
-# 1. Configure networking first
-dhcp
-
-# 2. Confirm public TCP/DNS works if needed
-netinfo
-dns example.com
-http example.com
-
-# 3. Prove Tor directory reachability
-tor bootstrap
+python3 scripts/gen_ca_roots.py > src/libc/ca_roots.inc.new && mv src/libc/ca_roots.inc.new src/libc/ca_roots.inc
+make clean all64
 ```
 
-Expected successful result:
-
-```text
-Tor bootstrap control
-  Policy: onion-only; no clearnet fallback for apps
-  Scope now: directory-consensus reachability check
-  Connecting to Tor directory authority moria1 128.31.0.39:9131...
-  Directory: reachable; consensus response started
-  Parsed relay descriptors in sample: <count>
-  Parsed Guard flags in sample: <count>
-  Parsed Exit flags in sample: <count>
-  Tor link: directory bootstrap proof OK
-  Circuits: not implemented yet
-```
-
-`securechat start` intentionally remains blocked after this check. That is correct for a private communication tool: chat traffic must never fall back to direct TCP or direct DNS just because Tor circuits are not ready.
-
-### Expected `netinfo` output (QEMU)
+### Expected `net` output (QEMU)
 
 ```
-NIC: RTL8139
-MAC: 52:54:00:12:34:56
-IP:  10.0.2.15
-GW:  10.0.2.2
-DNS: 10.0.2.3
-Link: UP
-RX: 4 packets
-TX: 6 packets
-ARP: 1 packets
-IPv4: 3 packets
-ICMP: 1 packets
+  Connection    Ethernet (RTL8139), connected
+  Address       10.0.2.15/24, automatic
+  Router        10.0.2.2
 ```
 
 ---
@@ -954,12 +942,13 @@ MrHakOS includes a descriptor-ring driver for RTL8111/RTL8168/RTL8169 chipsets (
 Boot using GRUB Multiboot2 (see below). Then inside MrHakOS:
 
 ```bash
-netinfo   # should show RTL8169, MAC, and link UP
-dhcp
+net       # should show RTL8169, connected, and an address
 ping 192.168.1.1   # your router
 ```
 
-If `netinfo` shows `Unsupported Ethernet device`, the machine uses a NIC family not yet implemented (Intel e1000, Broadcom, etc.).
+RTL8125 and Intel E1000/E1000E cards have drivers too. The RTL8125 driver was only tested against a model of the chip.
+
+If `net` shows `no supported network card`, there is no driver for the card yet.
 
 ### Booting with GRUB (Multiboot2 — for existing Kali/Linux install)
 
@@ -989,7 +978,25 @@ Reboot and select **MrHakOS 32-bit (Multiboot2)** from the GRUB menu.
 
 ### Bootable USB/ISO
 
-For real USB boot on normal PCs, the safest path is the GRUB ISO:
+The simplest way is a stick that starts in both legacy BIOS and UEFI mode. **It erases the stick.**
+
+```bash
+make usb-image                      # needs grub, mtools and dosfstools
+lsblk -o NAME,SIZE,MODEL,TRAN       # find the stick
+sudo python3 scripts/write_usb.py /dev/sdX bin/mrhakos-usb.img
+```
+
+Turn Secure Boot off and choose the stick in the boot menu. There is no menu: it starts by itself.
+
+| Computer | What starts |
+|---|---|
+| UEFI, 64-bit | `src/boot/uefi_loader.cpp`, in the panel's own resolution |
+| Legacy BIOS | GRUB, hidden; it picks the 64-bit or 32-bit kernel for the processor |
+| UEFI, 32-bit | GRUB |
+
+If something goes wrong, press Esc just as it starts (UEFI) or hold Shift (BIOS). That shows a safe start without USB and network.
+
+There is also a GRUB ISO:
 
 ```bash
 # Build + verify + checksum the current real-hardware ISO
@@ -1024,12 +1031,7 @@ Use `scripts/build_iso_usb.sh` for an interactive script with safety checks (ver
 
 ### USB Keyboard on Real Hardware
 
-If the keyboard is unresponsive after GRUB boot, MrHakOS has a fallback polling path. Type `kbd` to check which path is active:
-
-```
-IRQ1 scancodes:  0       ← PS/2 interrupt path (not working)
-Polled scancodes: 42     ← USB legacy fallback (working!)
-```
+If the keyboard is unresponsive after GRUB boot, MrHakOS has a fallback polling path. `sys devices` counts the key events of both paths.
 
 If both are 0, enter your BIOS/UEFI setup and enable **USB Legacy Support**, **Legacy USB Keyboard**, or **CSM/Legacy Boot**.
 
@@ -1045,15 +1047,19 @@ make smoke32          # 32-bit only
 make smoke64          # 64-bit only
 make smoke32-net      # 32-bit + RTL8139 networking
 make smoke64-net      # 64-bit + RTL8139 networking (most comprehensive)
+make smoke32-net-e1000    # Intel E1000 card
+make smoke32-https        # HTTPS with certificate checks
+make smoke32-curl-socks5   # through a SOCKS5 proxy
+make smoke32-tor smoke32-tor-anon smoke32-tor-ip smoke32-tor-curl   # real Tor network
 ```
 
 **What the basic smoke test does:**
 1. Boots the kernel
-2. Types: `help`, `mkdir docs`, `touch hello.hak`, `echo hello > hello.hak`, `cat hello.hak`, `ls`
+2. Types a few file commands and checks the output on the serial port
 3. Saves a screenshot to `bin/smoke32.ppm` / `bin/smoke64.ppm`
 
 **What the network smoke test adds:**
-1. Types: `netinfo`, `dns example.com`, `arping 10.0.2.2`, `ping 10.0.2.2`, `udp 10.0.2.2 hello-from-mrhakos`, `tcp 10.0.2.2 8080 hello-tcp-from-mrhakos`, `netinfo`
+1. Runs `net`, `dns`, `ping` and `nc`
 2. Starts a host TCP listener (`scripts/tcp_smoke_server.py`) and verifies the received payload
 3. Captures COM1 serial output to `bin/serial32-net.log` / `bin/serial64-net.log`
 4. Saves network screenshot to `bin/smoke32-net.ppm` / `bin/smoke64-net.ppm`
@@ -1088,7 +1094,7 @@ Accepts one connection, captures all received bytes, and writes them to the outp
 
 ### `scripts/udp_server.py`
 
-A minimal UDP listener for manual testing of the `udp` terminal command.
+A minimal UDP listener for manual testing of `nc -u`.
 
 ```
 Usage: python3 scripts/udp_server.py
@@ -1099,7 +1105,7 @@ Prints each received datagram with its source address.
 
 ### `scripts/socks5_proxy.py`
 
-A minimal host-side SOCKS5 proxy used to test the `socks5` terminal command. It
+A minimal host-side SOCKS5 proxy used to test `curl -x`. It
 implements the no-auth and username/password (RFC 1929) methods, the `CONNECT`
 command, and IPv4 (`0x01`) and domain-name (`0x03`) targets, relaying each
 connection to the requested host. Useful when you do not have a real Tor daemon
@@ -1109,6 +1115,10 @@ running but still want to exercise the kernel SOCKS5 client end to end.
 Usage: python3 scripts/socks5_proxy.py [--host H] [--port P] [--user U --password W]
        Default: 0.0.0.0:1080, no authentication
 ```
+
+### `scripts/make_usb.py`, `scripts/write_usb.py`, `scripts/try_wifi.sh`
+
+Build the USB image, write it to a stick (USB disks only, read back afterwards), and lend this computer's Wi-Fi card to QEMU.
 
 ### `scripts/build_iso_usb.sh`
 
@@ -1170,7 +1180,7 @@ The entire bootloader must fit within 510 bytes (512 bytes minus the 2-byte MBR 
 
 MrHakOS compiles with `-ffreestanding -nostdlib`. This means:
 - No `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<new>`, or any standard library header is available
-- `operator new` / `operator delete` must be implemented manually (bump allocator in `filesystem.cpp`)
+- `operator new` / `operator delete` must be implemented manually (they use the kernel heap in `heap.cpp`)
 - `memset` / `memcpy` are provided by `string.cpp` (the linker would otherwise emit an undefined symbol for the compiler-generated intrinsic calls)
 - Exceptions and RTTI are disabled (`-fno-exceptions -fno-rtti`) — they require runtime support that does not exist
 
@@ -1206,10 +1216,10 @@ Press `Ctrl+Alt+1` to return to the VGA display.
 | Symptom | Likely Cause | Fix |
 |---|---|---|
 | Black screen after boot | GDT descriptor malformed or 64-bit jump target wrong | Check `dq` vs `dd` in GDT; verify entry point offset |
-| Keyboard types nothing | IRQ1 not firing; USB legacy not enabled | Run `kbd` to check counters; enable USB Legacy in BIOS |
+| Keyboard types nothing | IRQ1 not firing; USB legacy not enabled | Run `sys devices` to check counters; enable USB Legacy in BIOS |
 | Crash on first command | Stack overflow from large local arrays | Change `char buf[N]` to `static char buf[N]` in the crashing function |
-| No network detected | PCI scan returned no RTL NIC | Ensure `make run64-net` is used (not `make run64`); check `netinfo` |
-| `ping` works locally but not public IPs | QEMU SLIRP blocks raw ICMP | Use `http 1.1.1.1` to test public connectivity instead |
+| No network detected | PCI scan returned no RTL NIC | Ensure `make run64-net` is used (not `make run64`); check `net` |
+| `ping` works locally but not public IPs | The host does not let QEMU send pings | Test with `curl http://example.com` instead |
 | GRUB shows blank screen after selecting MrHakOS | Wrong GRUB command (`linux` instead of `multiboot2`) | Use `multiboot2 /mrhakos/kernel.elf` in the GRUB entry |
 
 ---
@@ -1222,10 +1232,9 @@ MrHakOS is intended to behave more like a real Linux/Windows-style operating sys
 
 - Parse the Multiboot2 memory map from GRUB and detect usable/reserved physical RAM instead of assuming fixed low-memory ranges.
 - Add a physical page-frame allocator for all usable RAM, then a virtual memory manager with page tables, guard pages, and kernel/user separation.
-- Replace the current bump allocator with a real kernel heap (`kmalloc`/`kfree`) backed by pages, including coalescing or slab pools for small objects to avoid fragmentation.
 - Keep the filesystem as a tmpfs-style in-memory filesystem: all files, chat state, keys, and logs live in RAM and are lost at reboot unless the user explicitly exports them.
 - Add RAM pressure accounting like Linux/Windows: total/free/used pages, heap stats, per-subsystem pools, and emergency reclaim for caches.
-- Improve boot reliability: early serial logs, clear boot stages, hardware detection summaries, safer fallback paths, and no network auto-DHCP unless the user types `dhcp`.
+- Improve boot reliability: early serial logs, clear boot stages, hardware detection summaries, and safer fallback paths.
 - Add security hardening before real private communication: entropy collection, secure random generator, zeroization of secrets, stack canaries/guard pages, W^X page permissions, and fail-closed networking policy.
 
 ### Feature checklist
@@ -1234,30 +1243,45 @@ MrHakOS is intended to behave more like a real Linux/Windows-style operating sys
 - [ ] Physical page-frame allocator
 - [x] Early x86-64 4 KiB paging permission layer: text RX, rodata R/NX, data/BSS RW/NX, CR0.WP, NX when supported
 - [ ] Full virtual memory manager, guard pages, and kernel/user separation
-- [ ] Real kernel heap with `kmalloc`/`kfree` and small-object pools
-- [ ] RAM-only tmpfs-style filesystem growth beyond the current small file pool
+- [x] Real kernel heap
+- [x] RAM-only filesystem limited only by memory
 - [ ] User mode and ring-3 isolation
 - [ ] System calls (syscall/sysret)
-- [ ] Process scheduling and multitasking
+- [x] Process scheduling and multitasking (cooperative tasks and background jobs)
 - [ ] Disk I/O driver (IDE/AHCI) and persistent filesystem
-- [ ] TCP retransmission, receive buffering, listen/accept sockets
-- [ ] TLS/HTTPS support
+- [x] TCP retransmission and receive buffering, many connections at once
+- [ ] TCP listen/accept sockets
+- [x] TLS 1.3/HTTPS support
+- [x] TLS 1.2, and more TLS 1.3 ciphers and key exchanges
+- [x] Certificate revocation checks (OCSP and CRL)
+- [x] Network time, and an authority list that updates itself
+- [x] Linux-like shell, command set and editor
+- [x] Authenticated network time (NTS)
+- [x] IPv6
 - [x] Tor directory authority bootstrap reachability check (`tor bootstrap`)
-- [ ] Native Tor TLS/cell protocol, ntor handshake, circuits, and streams
+- [x] Native Tor TLS/cell protocol, ntor handshake, circuits, and streams
+- [x] Verify Tor consensus signatures
+- [x] Verify HTTPS certificates
+- [x] Visit v3 onion services
+- [x] Own web browser
+- [x] JavaScript, video and sound
+- [ ] Offer an onion service
 - [ ] Onion service support for secure chat
-- [x] SOCKS5 client transport through an external proxy (RFC 1928/1929: no-auth + username/password, CONNECT, IPv4/domain targets) via the `socks5` command
+- [x] SOCKS5 client transport through an external proxy (RFC 1928/1929: no-auth + username/password, CONNECT, IPv4/domain targets) via `curl -x`
 - [ ] Native onion/Tor transport for anonymous chat
 - [ ] Secure P2P text chat over direct TCP
-- [ ] UEFI bootloader (replacing the BIOS custom bootloader)
-- [ ] Graphics mode (VESA / GOP framebuffer)
+- [x] UEFI bootloader
+- [x] Graphics mode (VESA / GOP framebuffer)
 - [x] RTL8139 Ethernet + ARP + IPv4 + DHCP
 - [x] ICMP ping and traceroute
 - [x] UDP text send
-- [x] DNS A-record lookup
+- [x] DNS: common record types, TCP fallback, cache, and HTTPS through Tor
 - [x] TCP minimal client (SYN/ACK/PSH/FIN)
 - [x] HTTP GET response receive
 - [x] RTL8111/RTL8168/RTL8169 real hardware driver
 - [x] USB legacy keyboard fallback polling
+- [x] USB keyboards (xHCI)
+- [ ] Wi-Fi confirmed on a real card
 - [x] GRUB Multiboot2 boot path
 - [x] Hybrid GRUB ISO boot metadata verified with MBR protective label, GPT, and EFI boot partition (`make boot-report`)
 - [x] `cp` and `mv` filesystem commands

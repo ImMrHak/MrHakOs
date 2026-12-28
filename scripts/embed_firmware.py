@@ -16,10 +16,11 @@ import struct
 
 # Must match FIRMWARE_DIR_SECTOR in src/libc/include/firmware.hpp and stay
 # behind the kernel region (KERNEL_SECTORS in the Makefile).
-FIRMWARE_DIR_SECTOR = 720
+FIRMWARE_DIR_SECTOR = 2064
 SECTOR_SIZE = 512
 MAX_NAME_LEN = 48
-MAX_ENTRIES = 8
+MAX_ENTRIES = 48
+DIR_SECTORS = 6
 
 
 def embed_firmware(disk_image_path, firmware_dir="firmware"):
@@ -45,17 +46,15 @@ def embed_firmware(disk_image_path, firmware_dir="firmware"):
         files = files[:MAX_ENTRIES]
 
     # Calculate offsets
-    # Directory takes 1 sector
-    # Files start at sector 431
-    current_sector = FIRMWARE_DIR_SECTOR + 1
+    current_sector = FIRMWARE_DIR_SECTOR + DIR_SECTORS
     entries = []
     for name, path, size in files:
         sectors = (size + SECTOR_SIZE - 1) // SECTOR_SIZE
         entries.append((name, current_sector, size, path))
         current_sector += sectors
 
-    # Build directory sector
-    dir_data = bytearray(SECTOR_SIZE)
+    # Build the directory
+    dir_data = bytearray(DIR_SECTORS * SECTOR_SIZE)
     # Magic: "MRHKFW\0\0"
     dir_data[0:8] = b"MRHKFW\x00\x00"
     # Version
@@ -81,7 +80,7 @@ def embed_firmware(disk_image_path, firmware_dir="firmware"):
         image.extend(b"\x00" * (total_needed - len(image)))
 
     # Write directory sector
-    image[FIRMWARE_DIR_SECTOR * SECTOR_SIZE:(FIRMWARE_DIR_SECTOR + 1) * SECTOR_SIZE] = dir_data
+    image[FIRMWARE_DIR_SECTOR * SECTOR_SIZE:(FIRMWARE_DIR_SECTOR + DIR_SECTORS) * SECTOR_SIZE] = dir_data
 
     # Write firmware files
     for name, sector, size, path in entries:

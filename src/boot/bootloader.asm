@@ -27,37 +27,46 @@ main:
     jc disk_error
     
     ; --- Step 4: Load the kernel from disk (the main operation) ---
-    ; Read one sector at a time through INT 13h extensions.  This lets the
-    ; same image boot from an IDE hard-disk image, which the kernel can later
-    ; access through ATA PIO for firmware loading.
-    mov ax, 0x1000
-    mov es, ax
-    mov word [LBA], 1
-    mov cx, KERNEL_SECTORS
+    ; Load the kernel through INT 13h extensions, so the same image can boot as an
+    ; IDE hard disk: 64 sectors at a time to 0x10000, from where INT 15h moves them
+    ; to 6 MiB. From the end to the start, so that the first piece stays at 0x10000
+    ; too, where the kernel looks for it (spoof.cpp).
+    mov bx, KERNEL_SECTORS / 64 - 1
 .load_loop:
-    push cx
-    mov ax, [LBA]
+    mov ax, bx
+    shl ax, 6
+    inc ax
     mov [DAP_LBA], ax
-    mov ax, es
-    mov [DAP_SEG], ax
     mov si, DAP
     mov dl, [BOOT_DRIVE]
     mov ah, 0x42
+    push bx
     int 0x13
+    pop bx
     jc disk_error
-    mov ax, es
-    add ax, 0x20        ; advance destination by 512 bytes
-    mov es, ax
-    inc word [LBA]
-    pop cx
-    loop .load_loop
+    mov ax, bx                  ; 0x600000 + bx * 32 KiB
+    shr ax, 1
+    add al, 0x60
+    mov [MOVE_TO + 2], al
+    mov ax, bx
+    shl ax, 15
+    mov [MOVE_TO], ax
+    push ds
+    pop es
+    mov si, MOVE
+    mov cx, 0x4000
+    mov ah, 0x87
+    push bx
+    int 0x15
+    pop bx
+    jc disk_error
+    dec bx
+    jns .load_loop
     mov ax, 0x1000
     mov es, ax
     
 .read_success:
     ; --- Step 5: Verify that the loaded data is a valid kernel ---
-    mov si, MSG_VERIFY
-    call print
     
     mov ax, [es:0] ; Check the signature at the start of the loaded data
     cmp ax, 0x8664
@@ -92,7 +101,7 @@ enter_pm:
 
     ; Set up the final stack and jump to the kernel entry point
     mov esp, 0x9FFFF
-    jmp 0x10000
+    jmp 0x600000
 
 ; --- Procedures & Data ---
 print:
@@ -117,20 +126,22 @@ kernel_error:
     jmp $
 
 BOOT_DRIVE db 0
-LBA dw 0
 
-; INT 13h extended-read disk address packet.  The boot loop updates DAP_SEG
-; and DAP_LBA for each sector.  Offset is always zero because ES is advanced
-; by 512 bytes after each read.
 DAP:
-    db 0x10, 0x00       ; packet size, reserved
-    dw 0x0001           ; sectors to read
-    dw 0x0000           ; destination offset
-DAP_SEG:
-    dw 0x1000           ; destination segment
+    db 0x10, 0x00               ; size of this packet
+    dw 64                       ; sectors
+    dw 0, 0x1000                ; to 1000:0000
 DAP_LBA:
-    dd 0x00000001       ; starting LBA low dword
-    dd 0x00000000       ; starting LBA high dword
+    dq 1
+MOVE:                           ; for INT 15h, function 87h: a GDT with source and target
+    times 16 db 0
+    dw 0xFFFF, 0x0000
+    db 0x01, 0x93, 0, 0
+    dw 0xFFFF
+MOVE_TO:
+    dw 0
+    db 0x60, 0x93, 0, 0
+    times 16 db 0
 
 ; GDT - Using simplified but effective definitions
 gdt_start:
@@ -155,12 +166,11 @@ CODE_SEG equ gdt_code - gdt_start   ; Should be 0x08
 DATA_SEG equ gdt_data - gdt_start   ; Should be 0x10
 
 ; Messages
-MSG_LOADING db 'MRHAKOS BOOTLOADER', 0x0D, 0x0A, 0
-MSG_DISKLOAD db 'Loading kernel...', 0x0D, 0x0A, 0
+MSG_LOADING db 'MRHAKOS', 0x0D, 0x0A, 0
+MSG_DISKLOAD db 'Loading', 0
 MSG_SUCCESS  db ' OK', 0x0D, 0x0A, 0
-MSG_VERIFY   db 'Verifying kernel...', 0
 MSG_ERROR   db 'DISK ERROR!', 0
-MSG_KERNEL_ERROR db 'INVALID KERNEL!', 0
+MSG_KERNEL_ERROR db 'BAD KERNEL!', 0
 
 ; Boot signature
 times 510 - ($ - $$) db 0

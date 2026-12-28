@@ -9,10 +9,21 @@ SRC_DIR   := src
 # to Kali/Debian package names installed by gcc-i686-linux-gnu/g++-i686-linux-gnu.
 I686_PREFIX := $(if $(shell command -v i686-elf-g++ 2>/dev/null),i686-elf,$(if $(shell command -v i686-linux-gnu-g++ 2>/dev/null),i686-linux-gnu,i686-elf))
 
+# With no i686 cross GCC at all (e.g. stock Arch), clang/lld build the 32-bit
+# kernel too, so no extra toolchain is needed.
+ifneq ($(shell command -v $(I686_PREFIX)-g++ 2>/dev/null),)
 CC      = $(I686_PREFIX)-gcc
 CXX     = $(I686_PREFIX)-g++
 LD      = $(I686_PREFIX)-ld
 OBJCOPY = $(I686_PREFIX)-objcopy
+else
+I686_PREFIX := clang
+# The kernel never enables SSE, which clang would otherwise use by default.
+CC      = clang -target i686-elf -march=i686 -mgeneral-regs-only
+CXX     = clang++ -target i686-elf -march=i686 -mgeneral-regs-only -Wno-new-returns-null
+LD      = ld.lld
+OBJCOPY = llvm-objcopy
+endif
 AS      = nasm
 
 X64_CXX     = clang++
@@ -22,9 +33,9 @@ X64_OBJCOPY = llvm-objcopy
 QEMU32 = qemu-system-i386
 QEMU64 = qemu-system-x86_64
 QEMU_SENDKEYS := scripts/qemu_sendkeys.py
-SMOKE_COMMANDS := help\nmkdir docs\ntouch hello.hak\necho hello > hello.hak\ncat hello.hak\nls\n
-# Wait long enough for the 10-second secure boot animation to hand off to the terminal.
-BOOT_READY_WAIT := 11
+SMOKE_COMMANDS := help\nmkdir docs\ntouch hello.hak\necho hello > hello.hak\ncat hello.hak | tee /dev/ttyS0\nls\n
+# Smoke tests follow the serial log instead of sleeping: $(WAIT_LOG) FILE REGEX SECONDS
+WAIT_LOG := python3 scripts/wait_log.py
 
 # Object sources live in src/kernel and src/libc. The consolidated pattern
 # rules near the bottom resolve a bare basename (the pattern stem) to its source
@@ -36,6 +47,8 @@ LONGBOOT_ASM := $(SRC_DIR)/kernel/longmode_boot.asm
 BOOT_BIN      := $(BUILD_DIR)/boot.bin
 KERNEL_ELF    := $(BUILD_DIR)/kernel.elf
 KERNEL_BIN    := $(BUILD_DIR)/kernel.bin
+KERNEL_PACK   := $(BUILD_DIR)/kernel.pack
+KERNEL64_PACK := $(BUILD_DIR)/kernel64.pack
 IMAGE_FILE    := $(BUILD_DIR)/mrhakos.img
 BOOTABLE_BIN  := $(BUILD_DIR)/mrhakos-bootable.bin
 BOOT64_BIN    := $(BUILD_DIR)/boot64.bin
@@ -46,6 +59,7 @@ GRUB_ISO      := $(BUILD_DIR)/mrhakos-grub.iso
 GRUB_ISO_SHA  := $(GRUB_ISO).sha256
 GRUB_SECUREBOOT_EFI := $(BUILD_DIR)/secureboot/efi-signed.img
 LONGBOOT_ELF  := $(BUILD_DIR)/mrhakos-longmode.elf
+UEFI_LOADER   := $(BUILD_DIR)/BOOTX64.EFI
 LONGBOOT_OBJ  := $(BUILD_DIR)/longmode_boot.o
 LONGBOOT_LD   := $(SRC_DIR)/kernel/longmode_boot.ld
 # Staging directory for assembling the GRUB ISO tree. A previous "sudo make iso"
@@ -59,16 +73,13 @@ SECUREBOOT_SIGN_SCRIPT := scripts/sign_secureboot_iso.sh
 OVMF_PATHS    := /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd /usr/share/qemu/OVMF.fd
 OVMF_FD      := $(firstword $(wildcard $(OVMF_PATHS)))
 
-DISK_IMAGE_SIZE_BYTES := 16777216
+DISK_IMAGE_SIZE_BYTES := 33554432
 SECTOR_SIZE       := 512
-# Bumped to fit the native TLS/Tor crypto stack plus the 802.11 data-path
-# bridge and per-vendor Wi-Fi firmware opmode. The image is now a 16 MB IDE
-# disk (not a floppy), so the only real constraint is that the kernel must end
-# before the firmware directory sector (FIRMWARE_DIR_SECTOR = 720, see
-# firmware.hpp / scripts/embed_firmware.py). The bootloader loads the kernel at
-# 0x10000; 700 sectors ends near physical 0x67800, well clear of the stack.
-KERNEL_SECTORS_32 := 700
-KERNEL_SECTORS_64 := 700
+# The boot sector reads the packed kernel in pieces of 64 sectors and has the BIOS move
+# them to 6 MiB. On the disk it ends before the firmware directory (FIRMWARE_DIR_SECTOR =
+# 2064, see firmware.hpp / scripts/embed_firmware.py). It unpacks to 1 MiB.
+KERNEL_SECTORS_32 := 2048
+KERNEL_SECTORS_64 := 2048
 
 KERNEL_MAX_32     := $(shell expr $(KERNEL_SECTORS_32) \* $(SECTOR_SIZE))
 KERNEL_MAX_64     := $(shell expr $(KERNEL_SECTORS_64) \* $(SECTOR_SIZE))
@@ -79,6 +90,13 @@ OBJS := \
 	$(BUILD_DIR)/string.o \
 	$(BUILD_DIR)/vga.o \
 	$(BUILD_DIR)/terminal.o \
+	$(BUILD_DIR)/system.o \
+	$(BUILD_DIR)/splash.o \
+	$(BUILD_DIR)/desktop.o \
+	$(BUILD_DIR)/top.o \
+	$(BUILD_DIR)/cpu.o \
+	$(BUILD_DIR)/fault.o \
+	$(BUILD_DIR)/acpi.o \
 	$(BUILD_DIR)/interrupts.o \
 	$(BUILD_DIR)/idt.o \
 	$(BUILD_DIR)/filesystem.o \
@@ -89,15 +107,68 @@ OBJS := \
 	$(BUILD_DIR)/crypto.o \
 	$(BUILD_DIR)/tls.o \
 	$(BUILD_DIR)/tor.o \
+	$(BUILD_DIR)/tor_verify.o \
+	$(BUILD_DIR)/clock.o \
+	$(BUILD_DIR)/pubkey.o \
+	$(BUILD_DIR)/x509.o \
+	$(BUILD_DIR)/aead.o \
+	$(BUILD_DIR)/editor.o \
+	$(BUILD_DIR)/nettools.o \
+	$(BUILD_DIR)/procfs.o \
+	$(BUILD_DIR)/coreutils.o \
+	$(BUILD_DIR)/browser.o \
+	$(BUILD_DIR)/onion.o \
+	$(BUILD_DIR)/ed25519.o \
+	$(BUILD_DIR)/dom.o \
+	$(BUILD_DIR)/js_parse.o \
+	$(BUILD_DIR)/js_compile.o \
+	$(BUILD_DIR)/js_vm.o \
+	$(BUILD_DIR)/js_num.o \
+	$(BUILD_DIR)/js_lib.o \
+	$(BUILD_DIR)/js_regex.o \
+	$(BUILD_DIR)/js_text.o \
+	$(BUILD_DIR)/js_async.o \
+	$(BUILD_DIR)/js_data.o \
+	$(BUILD_DIR)/html.o \
+	$(BUILD_DIR)/css.o \
+	$(BUILD_DIR)/layout.o \
+	$(BUILD_DIR)/paint.o \
+	$(BUILD_DIR)/image.o \
+	$(BUILD_DIR)/svg.o \
+	$(BUILD_DIR)/h264.o \
+	$(BUILD_DIR)/aac.o \
+	$(BUILD_DIR)/player.o \
+	$(BUILD_DIR)/sound.o \
+	$(BUILD_DIR)/play.o \
+	$(BUILD_DIR)/webp.o \
+	$(BUILD_DIR)/privacy.o \
+	$(BUILD_DIR)/shell.o \
+	$(BUILD_DIR)/roots.o \
+	$(BUILD_DIR)/revocation.o \
+	$(BUILD_DIR)/web.o \
+	$(BUILD_DIR)/ntp.o \
+	$(BUILD_DIR)/task.o \
+	$(BUILD_DIR)/inet.o \
+	$(BUILD_DIR)/users.o \
+	$(BUILD_DIR)/usb.o \
+	$(BUILD_DIR)/rtl8125.o \
+	$(BUILD_DIR)/tormode.o \
+	$(BUILD_DIR)/torcmd.o \
+	$(BUILD_DIR)/dns.o \
+	$(BUILD_DIR)/heap_setup.o \
+	$(BUILD_DIR)/heap.o \
+	$(BUILD_DIR)/text.o \
 	$(BUILD_DIR)/spoof.o \
 	$(BUILD_DIR)/pci.o \
 	$(BUILD_DIR)/network.o \
 	$(BUILD_DIR)/wifi_link.o \
+	$(BUILD_DIR)/wifi_sta.o \
+	$(BUILD_DIR)/mt7922.o \
+	$(BUILD_DIR)/iwlwifi.o \
+	$(BUILD_DIR)/unlzma.o \
 	$(BUILD_DIR)/wireless.o \
 	$(BUILD_DIR)/wireless_ath9k.o \
-	$(BUILD_DIR)/wireless_iwlwifi.o \
 	$(BUILD_DIR)/wireless_rtlwifi.o \
-	$(BUILD_DIR)/wireless_brcm.o \
 	$(BUILD_DIR)/wireless_ralink.o \
 	$(BUILD_DIR)/isr.o
 
@@ -107,6 +178,13 @@ X64_OBJS := \
 	$(BUILD_DIR)/string64.o \
 	$(BUILD_DIR)/vga64.o \
 	$(BUILD_DIR)/terminal64.o \
+	$(BUILD_DIR)/system64.o \
+	$(BUILD_DIR)/splash64.o \
+	$(BUILD_DIR)/desktop64.o \
+	$(BUILD_DIR)/top64.o \
+	$(BUILD_DIR)/cpu64.o \
+	$(BUILD_DIR)/fault64.o \
+	$(BUILD_DIR)/acpi64.o \
 	$(BUILD_DIR)/interrupts64.o \
 	$(BUILD_DIR)/filesystem64.o \
 	$(BUILD_DIR)/disk64.o \
@@ -116,15 +194,68 @@ X64_OBJS := \
 	$(BUILD_DIR)/crypto64.o \
 	$(BUILD_DIR)/tls64.o \
 	$(BUILD_DIR)/tor64.o \
+	$(BUILD_DIR)/tor_verify64.o \
+	$(BUILD_DIR)/clock64.o \
+	$(BUILD_DIR)/pubkey64.o \
+	$(BUILD_DIR)/x50964.o \
+	$(BUILD_DIR)/aead64.o \
+	$(BUILD_DIR)/editor64.o \
+	$(BUILD_DIR)/nettools64.o \
+	$(BUILD_DIR)/procfs64.o \
+	$(BUILD_DIR)/coreutils64.o \
+	$(BUILD_DIR)/browser64.o \
+	$(BUILD_DIR)/onion64.o \
+	$(BUILD_DIR)/ed2551964.o \
+	$(BUILD_DIR)/dom64.o \
+	$(BUILD_DIR)/js_parse64.o \
+	$(BUILD_DIR)/js_compile64.o \
+	$(BUILD_DIR)/js_vm64.o \
+	$(BUILD_DIR)/js_num64.o \
+	$(BUILD_DIR)/js_lib64.o \
+	$(BUILD_DIR)/js_regex64.o \
+	$(BUILD_DIR)/js_text64.o \
+	$(BUILD_DIR)/js_async64.o \
+	$(BUILD_DIR)/js_data64.o \
+	$(BUILD_DIR)/html64.o \
+	$(BUILD_DIR)/css64.o \
+	$(BUILD_DIR)/layout64.o \
+	$(BUILD_DIR)/paint64.o \
+	$(BUILD_DIR)/image64.o \
+	$(BUILD_DIR)/svg64.o \
+	$(BUILD_DIR)/h26464.o \
+	$(BUILD_DIR)/aac64.o \
+	$(BUILD_DIR)/player64.o \
+	$(BUILD_DIR)/sound64.o \
+	$(BUILD_DIR)/play64.o \
+	$(BUILD_DIR)/webp64.o \
+	$(BUILD_DIR)/privacy64.o \
+	$(BUILD_DIR)/shell64.o \
+	$(BUILD_DIR)/roots64.o \
+	$(BUILD_DIR)/revocation64.o \
+	$(BUILD_DIR)/web64.o \
+	$(BUILD_DIR)/ntp64.o \
+	$(BUILD_DIR)/task64.o \
+	$(BUILD_DIR)/inet64.o \
+	$(BUILD_DIR)/users64.o \
+	$(BUILD_DIR)/usb64.o \
+	$(BUILD_DIR)/rtl812564.o \
+	$(BUILD_DIR)/tormode64.o \
+	$(BUILD_DIR)/torcmd64.o \
+	$(BUILD_DIR)/dns64.o \
+	$(BUILD_DIR)/heap_setup64.o \
+	$(BUILD_DIR)/heap64.o \
+	$(BUILD_DIR)/text64.o \
 	$(BUILD_DIR)/spoof64.o \
 	$(BUILD_DIR)/pci64.o \
 	$(BUILD_DIR)/network64.o \
 	$(BUILD_DIR)/wifi_link64.o \
+	$(BUILD_DIR)/wifi_sta64.o \
+	$(BUILD_DIR)/mt792264.o \
+	$(BUILD_DIR)/iwlwifi64.o \
+	$(BUILD_DIR)/unlzma64.o \
 	$(BUILD_DIR)/wireless64.o \
 	$(BUILD_DIR)/wireless_ath9k64.o \
-	$(BUILD_DIR)/wireless_iwlwifi64.o \
 	$(BUILD_DIR)/wireless_rtlwifi64.o \
-	$(BUILD_DIR)/wireless_brcm64.o \
 	$(BUILD_DIR)/wireless_ralink64.o \
 	$(BUILD_DIR)/isr64.o
 
@@ -135,10 +266,34 @@ INCLUDES := -I$(SRC_DIR)/libc/include
 # mismatched struct layout -> stack corruption -> black screen. Rebuilds are
 # cheap here, so depend coarsely on all headers rather than tracking each.
 HEADERS := $(wildcard $(SRC_DIR)/libc/include/*.hpp) $(wildcard $(SRC_DIR)/libc/include/*.h)
-COMMON_CXXFLAGS := -ffreestanding -Os -nostdlib -fno-exceptions -fno-rtti -fcheck-new -Wall -Wextra $(INCLUDES)
+COMMON_CXXFLAGS := -ffreestanding -Os -nostdlib -fno-exceptions -fno-rtti -fcheck-new -Wall -Wextra -Wno-unused-const-variable $(INCLUDES)
 CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
+# What mostly waits for people or the network is built for size only.
+SMALL := play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+$(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
+
+# Scripts of web pages count with floating point; nothing else may use those registers.
+DRAWS := svg
+$(DRAWS:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS := $(filter-out -mgeneral-regs-only,$(X64_CXXFLAGS)) -Os -fno-math-errno
+$(DRAWS:%=$(BUILD_DIR)/%.o): CXX := $(filter-out -mgeneral-regs-only,$(CXX)) -msse2
+$(DRAWS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Os -fno-math-errno
+FILMS := h264 aac
+$(FILMS:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS := $(filter-out -mgeneral-regs-only,$(X64_CXXFLAGS)) -O2 -fno-math-errno
+$(FILMS:%=$(BUILD_DIR)/%.o): CXX := $(filter-out -mgeneral-regs-only,$(CXX)) -msse2
+$(FILMS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2 -fno-math-errno
+SCRIPTS := dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data
+$(SCRIPTS:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS := $(filter-out -mgeneral-regs-only,$(X64_CXXFLAGS)) -Oz
+$(SCRIPTS:%=$(BUILD_DIR)/%.o): CXX := $(filter-out -mgeneral-regs-only,$(CXX)) -msse2
+$(SCRIPTS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Oz
+$(SCRIPTS:%=$(BUILD_DIR)/%.o) $(SCRIPTS:%=$(BUILD_DIR)/%64.o): $(wildcard $(SRC_DIR)/libc/dom/*.js) $(wildcard $(SRC_DIR)/libc/js_*.hpp)
+
+# What a page keeps busy.
+QUICK := css layout js_vm js_text js_regex
+$(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
+$(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
+
 LDFLAGS  := -T $(SRC_DIR)/kernel/linker.ld -nostdlib
 X64_LDFLAGS := -T $(SRC_DIR)/kernel/linker64.ld -nostdlib
 
@@ -146,7 +301,15 @@ X64_LDFLAGS := -T $(SRC_DIR)/kernel/linker64.ld -nostdlib
 # prerequisites so any header edit forces a recompile. Prevents stale objects.
 $(OBJS) $(X64_OBJS): $(HEADERS)
 
-.PHONY: all all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
+# Sizes and flags live in this file: a stale boot sector would load only part of
+# a grown kernel. ca_roots.inc is included by one source file.
+$(OBJS) $(X64_OBJS) $(BOOT_BIN) $(BOOT64_BIN): Makefile
+$(BUILD_DIR)/x509.o $(BUILD_DIR)/x50964.o: $(SRC_DIR)/libc/ca_roots.inc
+$(BUILD_DIR)/vga.o $(BUILD_DIR)/vga64.o $(BUILD_DIR)/splash.o $(BUILD_DIR)/splash64.o: $(SRC_DIR)/libc/font.inc
+$(BUILD_DIR)/paint.o $(BUILD_DIR)/paint64.o: $(SRC_DIR)/libc/font_web.inc
+$(BUILD_DIR)/desktop.o $(BUILD_DIR)/desktop64.o: $(SRC_DIR)/libc/font_ui.inc
+
+.PHONY: all wifi-firmware usb-image all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
 
 all: all32
 
@@ -157,7 +320,7 @@ all64: $(IMAGE_FILE_64)
 check-tools:
 	@echo "=> Toolchain selection"
 	@echo "   I686_PREFIX = $(I686_PREFIX)"
-	@for tool in $(AS) $(CC) $(CXX) $(LD) $(OBJCOPY) $(X64_CXX) $(X64_LD) $(X64_OBJCOPY) $(QEMU32) $(QEMU64); do \
+	@for tool in $(AS) $(firstword $(CC)) $(firstword $(CXX)) $(LD) $(OBJCOPY) $(X64_CXX) $(X64_LD) $(X64_OBJCOPY) $(QEMU32) $(QEMU64); do \
 		if ! command -v $$tool >/dev/null 2>&1; then \
 			echo "Missing required tool: $$tool"; \
 			echo ""; \
@@ -244,150 +407,138 @@ smoke: smoke32 smoke64
 
 smoke32: all32
 	@echo "=> Interactive boot smoke test: 32-bit"
-	@(sleep $(BOOT_READY_WAIT); printf '$(SMOKE_COMMANDS)' | $(QEMU_SENDKEYS); sleep 2; echo 'screendump $(BUILD_DIR)/smoke32.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@rm -f $(BUILD_DIR)/smoke32.ppm $(BUILD_DIR)/serial32.log
+	@($(WAIT_LOG) $(BUILD_DIR)/serial32.log 'entering terminal' 30; printf '$(SMOKE_COMMANDS)' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32.log '^hello\r?$$' 15; echo 'screendump $(BUILD_DIR)/smoke32.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -serial file:$(BUILD_DIR)/serial32.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32.ppm
+	@grep -aq '^hello' $(BUILD_DIR)/serial32.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke32.ppm"
 
 smoke64: all64
 	@echo "=> Interactive boot smoke test: 64-bit"
-	@(sleep $(BOOT_READY_WAIT); printf '$(SMOKE_COMMANDS)' | $(QEMU_SENDKEYS); sleep 2; echo 'screendump $(BUILD_DIR)/smoke64.ppm'; echo quit) | $(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=ide -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@rm -f $(BUILD_DIR)/smoke64.ppm $(BUILD_DIR)/serial64.log
+	@($(WAIT_LOG) $(BUILD_DIR)/serial64.log 'entering terminal' 30; printf '$(SMOKE_COMMANDS)' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial64.log '^hello\r?$$' 15; echo 'screendump $(BUILD_DIR)/smoke64.ppm'; echo quit) | $(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=ide -serial file:$(BUILD_DIR)/serial64.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke64.ppm
+	@grep -aq '^hello' $(BUILD_DIR)/serial64.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke64.ppm"
 
 smoke32-net: all32
 	@echo "=> Network boot smoke test: 32-bit RTL8139 + COM1"
-	@rm -f $(BUILD_DIR)/tcp32-received.log
+	@rm -f $(BUILD_DIR)/tcp32-received.log $(BUILD_DIR)/serial32-net.log
 	@python3 scripts/tcp_smoke_server.py $(BUILD_DIR)/tcp32-received.log 8080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 1; printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'dns example.com\n' | $(QEMU_SENDKEYS); sleep 3; printf 'arping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 1; printf 'ping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 2; printf 'udp 10.0.2.2 hello-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 1; printf 'tcp 10.0.2.2 8080 hello-tcp-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 4; printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke32-net.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	($(WAIT_LOG) $(BUILD_DIR)/serial32-net.log 'entering terminal' 30; printf 'net\n' | $(QEMU_SENDKEYS); sleep 1; printf 'sudo net up\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-net.log 'DHCPACK received' 15; sleep 2; printf 'dns example.com | tee /dev/ttyS0\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-net.log '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' 15; printf 'net neighbors\n' | $(QEMU_SENDKEYS); sleep 1; printf 'ping -c 2 10.0.2.2 | tee /dev/ttyS0\n' | $(QEMU_SENDKEYS); sleep 3; printf 'echo hello-tcp-from-mrhakos | nc 10.0.2.2 8080\n' | $(QEMU_SENDKEYS); sleep 4; printf 'net\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke32-net.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
 	wait $$server
 	@test -s $(BUILD_DIR)/smoke32-net.ppm
 	@test -s $(BUILD_DIR)/serial32-net.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-net.log
-	@grep -q 'DNS A reply received' $(BUILD_DIR)/serial32-net.log
-	@grep -q 'ICMP echo reply received' $(BUILD_DIR)/serial32-net.log
-	@grep -q 'TCP SYN-ACK received' $(BUILD_DIR)/serial32-net.log
-	@grep -q 'hello-tcp-from-mrhakos' $(BUILD_DIR)/tcp32-received.log
+	@grep -aq 'DHCPACK received' $(BUILD_DIR)/serial32-net.log
+	@grep -aqE '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' $(BUILD_DIR)/serial32-net.log
+	@grep -aq 'bytes from 10.0.2.2: icmp_seq=' $(BUILD_DIR)/serial32-net.log
+	@grep -aq 'hello-tcp-from-mrhakos' $(BUILD_DIR)/tcp32-received.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke32-net.ppm and $(BUILD_DIR)/serial32-net.log"
 
 smoke32-net-e1000: all32
 	@echo "=> Network boot smoke test: 32-bit Intel E1000 + COM1"
-	@rm -f $(BUILD_DIR)/tcp32-e1000-received.log
+	@rm -f $(BUILD_DIR)/tcp32-e1000-received.log $(BUILD_DIR)/serial32-e1000-net.log
 	@python3 scripts/tcp_smoke_server.py $(BUILD_DIR)/tcp32-e1000-received.log 8080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 1; printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'dns example.com\n' | $(QEMU_SENDKEYS); sleep 3; printf 'ping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 2; printf 'tcp 10.0.2.2 8080 hello-e1000-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 4; printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke32-e1000-net.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device e1000,netdev=net0 -serial file:$(BUILD_DIR)/serial32-e1000-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	($(WAIT_LOG) $(BUILD_DIR)/serial32-e1000-net.log 'entering terminal' 30; printf 'net\n' | $(QEMU_SENDKEYS); sleep 1; printf 'sudo net up\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-e1000-net.log 'DHCPACK received' 15; sleep 2; printf 'dns example.com | tee /dev/ttyS0\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-e1000-net.log '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' 15; printf 'ping -c 2 10.0.2.2 | tee /dev/ttyS0\n' | $(QEMU_SENDKEYS); sleep 3; printf 'echo hello-e1000-from-mrhakos | nc 10.0.2.2 8080\n' | $(QEMU_SENDKEYS); sleep 4; printf 'net\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke32-e1000-net.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device e1000,netdev=net0 -serial file:$(BUILD_DIR)/serial32-e1000-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
 	wait $$server
 	@test -s $(BUILD_DIR)/smoke32-e1000-net.ppm
 	@test -s $(BUILD_DIR)/serial32-e1000-net.log
-	@grep -q 'Intel E1000 detected' $(BUILD_DIR)/serial32-e1000-net.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-e1000-net.log
-	@grep -q 'DNS A reply received' $(BUILD_DIR)/serial32-e1000-net.log
-	@grep -q 'ICMP echo reply received' $(BUILD_DIR)/serial32-e1000-net.log
-	@grep -q 'TCP SYN-ACK received' $(BUILD_DIR)/serial32-e1000-net.log
-	@grep -q 'hello-e1000-from-mrhakos' $(BUILD_DIR)/tcp32-e1000-received.log
+	@grep -aq 'Intel E1000 detected' $(BUILD_DIR)/serial32-e1000-net.log
+	@grep -aq 'DHCPACK received' $(BUILD_DIR)/serial32-e1000-net.log
+	@grep -aqE '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' $(BUILD_DIR)/serial32-e1000-net.log
+	@grep -aq 'bytes from 10.0.2.2: icmp_seq=' $(BUILD_DIR)/serial32-e1000-net.log
+	@grep -aq 'hello-e1000-from-mrhakos' $(BUILD_DIR)/tcp32-e1000-received.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke32-e1000-net.ppm and $(BUILD_DIR)/serial32-e1000-net.log"
 
 smoke32-tor: all32
 	@echo "=> Native Tor smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor.ppm $(BUILD_DIR)/serial32-tor.log
-	@(sleep $(BOOT_READY_WAIT); printf 'tor stream\n' | $(QEMU_SENDKEYS); sleep 110; echo 'screendump $(BUILD_DIR)/smoke32-tor.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@($(WAIT_LOG) $(BUILD_DIR)/serial32-tor.log 'entering terminal' 30; printf 'tor stream\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-tor.log 'RELAY stream data received' 110; echo 'screendump $(BUILD_DIR)/smoke32-tor.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor.ppm
 	@test -s $(BUILD_DIR)/serial32-tor.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor.log
-	@grep -q 'TLS 1.3 handshake established' $(BUILD_DIR)/serial32-tor.log
-	@grep -q 'ntor circuit established (guard)' $(BUILD_DIR)/serial32-tor.log
-	@grep -q 'RELAY stream data received' $(BUILD_DIR)/serial32-tor.log
+	@grep -aq 'DHCPACK received' $(BUILD_DIR)/serial32-tor.log
+	@grep -aq 'TLSv1.3 handshake established' $(BUILD_DIR)/serial32-tor.log
+	@grep -aq 'ntor circuit established (guard)' $(BUILD_DIR)/serial32-tor.log
+	@grep -aq 'RELAY stream data received' $(BUILD_DIR)/serial32-tor.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke32-tor.ppm and $(BUILD_DIR)/serial32-tor.log"
 
 smoke32-tor-anon: all32
 	@echo "=> Native Tor 3-hop smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor-anon.ppm $(BUILD_DIR)/serial32-tor-anon.log
-	@(sleep $(BOOT_READY_WAIT); printf 'tor anon example.com /\n' | $(QEMU_SENDKEYS); sleep 195; echo 'screendump $(BUILD_DIR)/smoke32-tor-anon.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-anon.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@($(WAIT_LOG) $(BUILD_DIR)/serial32-tor-anon.log 'entering terminal' 30; printf 'tor anon example.com /\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-tor-anon.log 'exit stream data received' 195; echo 'screendump $(BUILD_DIR)/smoke32-tor-anon.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-anon.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor-anon.ppm
 	@test -s $(BUILD_DIR)/serial32-tor-anon.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor-anon.log
-	@grep -q 'TLS 1.3 handshake established' $(BUILD_DIR)/serial32-tor-anon.log
-	@grep -q 'ntor circuit established (guard)' $(BUILD_DIR)/serial32-tor-anon.log
-	@grep -q 'EXTEND2 middle hop established' $(BUILD_DIR)/serial32-tor-anon.log
-	@grep -q 'EXTEND2 exit hop established' $(BUILD_DIR)/serial32-tor-anon.log
-	@grep -q '3-hop circuit established' $(BUILD_DIR)/serial32-tor-anon.log
-	@grep -q 'exit stream data received' $(BUILD_DIR)/serial32-tor-anon.log
+	@grep -aq 'DHCPACK received' $(BUILD_DIR)/serial32-tor-anon.log
+	@grep -aq 'TLSv1.3 handshake established' $(BUILD_DIR)/serial32-tor-anon.log
+	@grep -aq 'ntor circuit established (guard)' $(BUILD_DIR)/serial32-tor-anon.log
+	@grep -aq 'EXTEND2 middle hop established' $(BUILD_DIR)/serial32-tor-anon.log
+	@grep -aq 'EXTEND2 exit hop established' $(BUILD_DIR)/serial32-tor-anon.log
+	@grep -aq '3-hop circuit established' $(BUILD_DIR)/serial32-tor-anon.log
+	@grep -aq 'exit stream data received' $(BUILD_DIR)/serial32-tor-anon.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke32-tor-anon.ppm and $(BUILD_DIR)/serial32-tor-anon.log"
 
 smoke32-tor-ip: all32
 	@echo "=> Native Tor 3-hop public-IP smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor-ip.ppm $(BUILD_DIR)/serial32-tor-ip.log
-	@(sleep $(BOOT_READY_WAIT); printf 'tor ip\n' | $(QEMU_SENDKEYS); sleep 210; echo 'screendump $(BUILD_DIR)/smoke32-tor-ip.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-ip.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@($(WAIT_LOG) $(BUILD_DIR)/serial32-tor-ip.log 'entering terminal' 30; printf 'tor ip\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-tor-ip.log 'public IP over Tor exit:' 210; echo 'screendump $(BUILD_DIR)/smoke32-tor-ip.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-ip.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor-ip.ppm
 	@test -s $(BUILD_DIR)/serial32-tor-ip.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor-ip.log
-	@grep -q 'TLS 1.3 handshake established' $(BUILD_DIR)/serial32-tor-ip.log
-	@grep -q '3-hop circuit established' $(BUILD_DIR)/serial32-tor-ip.log
-	@grep -q 'public IP over Tor exit:' $(BUILD_DIR)/serial32-tor-ip.log
+	@grep -aq 'DHCPACK received' $(BUILD_DIR)/serial32-tor-ip.log
+	@grep -aq 'TLSv1.3 handshake established' $(BUILD_DIR)/serial32-tor-ip.log
+	@grep -aq '3-hop circuit established' $(BUILD_DIR)/serial32-tor-ip.log
+	@grep -aq 'public IP over Tor exit:' $(BUILD_DIR)/serial32-tor-ip.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke32-tor-ip.ppm and $(BUILD_DIR)/serial32-tor-ip.log"
 
 smoke32-https: all32
 	@echo "=> HTTPS smoke test: 32-bit RTL8139 + TLS 1.3 curl"
 	@rm -f $(BUILD_DIR)/smoke32-https.ppm $(BUILD_DIR)/serial32-https.log
-	@(sleep $(BOOT_READY_WAIT); printf 'curl https://example.com/\n' | $(QEMU_SENDKEYS); sleep 45; echo 'screendump $(BUILD_DIR)/smoke32-https.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-https.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@($(WAIT_LOG) $(BUILD_DIR)/serial32-https.log 'entering terminal' 30; printf 'curl https://example.com/ | tee /dev/ttyS0\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-https.log '</html>' 45; echo 'screendump $(BUILD_DIR)/smoke32-https.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-https.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-https.ppm
 	@test -s $(BUILD_DIR)/serial32-https.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-https.log
-	@grep -q 'TLS 1.3 handshake established' $(BUILD_DIR)/serial32-https.log
+	@grep -aq 'DHCPACK received' $(BUILD_DIR)/serial32-https.log
+	@grep -aq 'certificate verified' $(BUILD_DIR)/serial32-https.log
+	@grep -aq 'TLSv1.3 handshake established' $(BUILD_DIR)/serial32-https.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke32-https.ppm and $(BUILD_DIR)/serial32-https.log"
-
-smoke32-socks5: all32
-	@echo "=> SOCKS5 smoke test: 32-bit RTL8139 + external SOCKS5 proxy"
-	@rm -f $(BUILD_DIR)/smoke32-socks5.ppm $(BUILD_DIR)/serial32-socks5.log $(BUILD_DIR)/socks5-received.log
-	@python3 scripts/socks5_smoke_server.py $(BUILD_DIR)/socks5-received.log 1080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'socks5 10.0.2.2 1080 example.com 80 http\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-socks5.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-socks5.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
-	wait $$server
-	@test -s $(BUILD_DIR)/smoke32-socks5.ppm
-	@test -s $(BUILD_DIR)/serial32-socks5.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-socks5.log
-	@grep -q 'SOCKS5 tunnel established' $(BUILD_DIR)/serial32-socks5.log
-	@grep -q 'GET / HTTP/1.0' $(BUILD_DIR)/socks5-received.log
-	@grep -q 'dest=example.com:80' $(BUILD_DIR)/socks5-received.log
-	@echo "=> Wrote $(BUILD_DIR)/smoke32-socks5.ppm and $(BUILD_DIR)/serial32-socks5.log"
 
 smoke32-curl-socks5: all32
 	@echo "=> curl over SOCKS5 smoke test: 32-bit RTL8139 + external SOCKS5 proxy"
 	@rm -f $(BUILD_DIR)/smoke32-curl-socks5.ppm $(BUILD_DIR)/serial32-curl-socks5.log $(BUILD_DIR)/curl-socks5-received.log
 	@python3 scripts/socks5_smoke_server.py $(BUILD_DIR)/curl-socks5-received.log 1080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'curl -x socks5://10.0.2.2:1080 http://example.com/\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-curl-socks5.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-curl-socks5.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	($(WAIT_LOG) $(BUILD_DIR)/serial32-curl-socks5.log 'entering terminal' 30; printf 'curl -x socks5://10.0.2.2:1080 http://example.com/ | tee /dev/ttyS0\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-curl-socks5.log 'hello-through-socks5' 25; echo 'screendump $(BUILD_DIR)/smoke32-curl-socks5.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-curl-socks5.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
 	wait $$server
 	@test -s $(BUILD_DIR)/smoke32-curl-socks5.ppm
 	@test -s $(BUILD_DIR)/serial32-curl-socks5.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-curl-socks5.log
-	@grep -q 'hello-through-socks5' $(BUILD_DIR)/serial32-curl-socks5.log
-	@grep -q 'GET / HTTP/1.0' $(BUILD_DIR)/curl-socks5-received.log
-	@grep -q 'dest=example.com:80' $(BUILD_DIR)/curl-socks5-received.log
+	@grep -aq 'DHCPACK received' $(BUILD_DIR)/serial32-curl-socks5.log
+	@grep -aq 'hello-through-socks5' $(BUILD_DIR)/serial32-curl-socks5.log
+	@grep -aq 'GET / HTTP/1.1' $(BUILD_DIR)/curl-socks5-received.log
+	@grep -aq 'dest=example.com:80' $(BUILD_DIR)/curl-socks5-received.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke32-curl-socks5.ppm and $(BUILD_DIR)/serial32-curl-socks5.log"
 
 smoke32-tor-curl: all32
 	@echo "=> Persistent Tor + curl smoke test: 32-bit RTL8139 + COM1"
 	@rm -f $(BUILD_DIR)/smoke32-tor-curl.ppm $(BUILD_DIR)/serial32-tor-curl.log
-	@(sleep $(BOOT_READY_WAIT); printf 'tor on\n' | $(QEMU_SENDKEYS); sleep 245; printf 'curl http://api.ipify.org/\n' | $(QEMU_SENDKEYS); sleep 25; echo 'screendump $(BUILD_DIR)/smoke32-tor-curl.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-curl.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
+	@($(WAIT_LOG) $(BUILD_DIR)/serial32-tor-curl.log 'entering terminal' 30; printf 'tor on\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-tor-curl.log 'persistent Tor mode ON' 245; printf 'curl http://api.ipify.org/ | tee /dev/ttyS0\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial32-tor-curl.log '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' 60; echo 'screendump $(BUILD_DIR)/smoke32-tor-curl.ppm'; echo quit) | $(QEMU32) -drive file=$(IMAGE_FILE),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial32-tor-curl.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null
 	@test -s $(BUILD_DIR)/smoke32-tor-curl.ppm
 	@test -s $(BUILD_DIR)/serial32-tor-curl.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial32-tor-curl.log
-	@grep -q 'persistent Tor mode ON' $(BUILD_DIR)/serial32-tor-curl.log
-	@grep -q '3-hop circuit established' $(BUILD_DIR)/serial32-tor-curl.log
-	@grep -q '\[curl\] public IP over Tor exit:' $(BUILD_DIR)/serial32-tor-curl.log
+	@grep -aq 'DHCPACK received' $(BUILD_DIR)/serial32-tor-curl.log
+	@grep -aq 'persistent Tor mode ON' $(BUILD_DIR)/serial32-tor-curl.log
+	@grep -aq '3-hop circuit established' $(BUILD_DIR)/serial32-tor-curl.log
+	@grep -aqE '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' $(BUILD_DIR)/serial32-tor-curl.log
 	@echo "=> Persistent Tor + curl smoke PASSED"
 	@echo "=> Wrote $(BUILD_DIR)/smoke32-tor-curl.ppm and $(BUILD_DIR)/serial32-tor-curl.log"
 
 smoke64-net: all64
 	@echo "=> Network boot smoke test: 64-bit RTL8139 + COM1"
-	@rm -f $(BUILD_DIR)/tcp64-received.log
+	@rm -f $(BUILD_DIR)/tcp64-received.log $(BUILD_DIR)/serial64-net.log
 	@python3 scripts/tcp_smoke_server.py $(BUILD_DIR)/tcp64-received.log 8080 & server=$$!; \
-	(sleep $(BOOT_READY_WAIT); printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 1; printf 'dhcp\n' | $(QEMU_SENDKEYS); sleep 12; printf 'dns example.com\n' | $(QEMU_SENDKEYS); sleep 3; printf 'arping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 1; printf 'ping 10.0.2.2\n' | $(QEMU_SENDKEYS); sleep 2; printf 'udp 10.0.2.2 hello-from-mrhakos\n' | $(QEMU_SENDKEYS); sleep 1; printf 'tcp 10.0.2.2 8080 hello-tcp-from-mrhakos64\n' | $(QEMU_SENDKEYS); sleep 4; printf 'netinfo\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke64-net.ppm'; echo quit) | $(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial64-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
+	($(WAIT_LOG) $(BUILD_DIR)/serial64-net.log 'entering terminal' 30; printf 'net\n' | $(QEMU_SENDKEYS); sleep 1; printf 'sudo net up\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial64-net.log 'DHCPACK received' 15; sleep 2; printf 'dns example.com | tee /dev/ttyS0\n' | $(QEMU_SENDKEYS); $(WAIT_LOG) $(BUILD_DIR)/serial64-net.log '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' 15; printf 'net neighbors\n' | $(QEMU_SENDKEYS); sleep 1; printf 'ping -c 2 10.0.2.2 | tee /dev/ttyS0\n' | $(QEMU_SENDKEYS); sleep 3; printf 'echo hello-tcp-from-mrhakos64 | nc 10.0.2.2 8080\n' | $(QEMU_SENDKEYS); sleep 4; printf 'net\n' | $(QEMU_SENDKEYS); sleep 3; echo 'screendump $(BUILD_DIR)/smoke64-net.ppm'; echo quit) | $(QEMU64) -drive file=$(IMAGE_FILE_64),format=raw,if=ide -netdev user,id=net0 -device rtl8139,netdev=net0 -serial file:$(BUILD_DIR)/serial64-net.log -monitor stdio -display none -no-reboot -no-shutdown >/dev/null; \
 	wait $$server
 	@test -s $(BUILD_DIR)/smoke64-net.ppm
 	@test -s $(BUILD_DIR)/serial64-net.log
-	@grep -q 'DHCPACK received' $(BUILD_DIR)/serial64-net.log
-	@grep -q 'DNS A reply received' $(BUILD_DIR)/serial64-net.log
-	@grep -q 'ICMP echo reply received' $(BUILD_DIR)/serial64-net.log
-	@grep -q 'TCP SYN-ACK received' $(BUILD_DIR)/serial64-net.log
-	@grep -q 'hello-tcp-from-mrhakos64' $(BUILD_DIR)/tcp64-received.log
+	@grep -aq 'DHCPACK received' $(BUILD_DIR)/serial64-net.log
+	@grep -aqE '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+' $(BUILD_DIR)/serial64-net.log
+	@grep -aq 'bytes from 10.0.2.2: icmp_seq=' $(BUILD_DIR)/serial64-net.log
+	@grep -aq 'hello-tcp-from-mrhakos64' $(BUILD_DIR)/tcp64-received.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke64-net.ppm and $(BUILD_DIR)/serial64-net.log"
 
 # Build a GRUB-bootable ISO for real hardware/USB testing. GRUB loads the
@@ -396,6 +547,10 @@ smoke64-net: all64
 iso: boot-report iso-checksum
 	@echo "=> Real-hardware ISO ready: $(GRUB_ISO)"
 	@echo "=> SHA256: $$(cut -d' ' -f1 $(GRUB_ISO_SHA))"
+
+# A stick that starts in legacy BIOS and in UEFI mode.
+usb-image: $(KERNEL_ELF) $(LONGBOOT_ELF) $(UEFI_LOADER)
+	@python3 scripts/make_usb.py $(BUILD_DIR)/mrhakos-usb.img $(LONGBOOT_ELF) $(KERNEL_ELF) $(UEFI_LOADER)
 
 grubiso: $(KERNEL_ELF) $(KERNEL64_BIN) $(LONGBOOT_ELF) check-grub-tools
 	@echo "=> Checking Multiboot2 headers in $(KERNEL_ELF) and $(LONGBOOT_ELF)"
@@ -407,53 +562,22 @@ grubiso: $(KERNEL_ELF) $(KERNEL64_BIN) $(LONGBOOT_ELF) check-grub-tools
 	@cp $(LONGBOOT_ELF) $(GRUB_ISODIR)/boot/mrhakos-longmode.elf
 	@cp $(KERNEL64_BIN) $(GRUB_ISODIR)/boot/mrhakos-kernel64.bin
 	@printf '%s\n' \
-		'insmod all_video' \
-		'insmod efi_gop' \
-		'insmod video_bochs' \
-		'insmod video_cirrus' \
-		'insmod gfxterm' \
+		'if [ "$$grub_platform" = efi ]; then insmod efi_gop; else insmod vbe; insmod keystatus; fi' \
+		'insmod cpuid' \
 		'insmod multiboot2' \
-		'terminal_output gfxterm' \
 		'set default=0' \
-		'set timeout=8' \
-		'' \
-		'menuentry "MrHakOS 64-bit LONG MODE (Secure Boot / modern UEFI default)" {' \
-		'    set gfxpayload=800x600x32' \
-		'    multiboot2 /boot/mrhakos-longmode.elf' \
-		'    module2 /boot/mrhakos-kernel64.bin kernel64' \
+		'set timeout_style=hidden' \
+		'set timeout=0' \
+		'if keystatus --shift; then set timeout_style=menu; set timeout=-1; fi' \
+		'if cpuid -l; then set kernel=mrhakos-longmode; else set kernel=mrhakos-kernel; fi' \
+		'menuentry "MrHakOS" {' \
+		'    multiboot2 /boot/$$kernel.elf' \
+		'    set gfxpayload=auto' \
 		'    boot' \
 		'}' \
-		'' \
-		'menuentry "MrHakOS 64-bit LONG MODE (NVIDIA fallback 1024x768)" {' \
-		'    set gfxpayload=1024x768x32' \
-		'    multiboot2 /boot/mrhakos-longmode.elf' \
-		'    module2 /boot/mrhakos-kernel64.bin kernel64' \
-		'    boot' \
-		'}' \
-		'' \
-		'menuentry "MrHakOS 64-bit LONG MODE (lowest graphics 640x480)" {' \
-		'    set gfxpayload=640x480x32' \
-		'    multiboot2 /boot/mrhakos-longmode.elf' \
-		'    module2 /boot/mrhakos-kernel64.bin kernel64' \
-		'    boot' \
-		'}' \
-		'' \
-		'menuentry "MrHakOS 64-bit LONG MODE (safe: no boot animation, 800x600)" {' \
-		'    set gfxpayload=800x600x32' \
-		'    multiboot2 /boot/mrhakos-longmode.elf mrhakos.noanim' \
-		'    module2 /boot/mrhakos-kernel64.bin kernel64' \
-		'    boot' \
-		'}' \
-		'' \
-		'menuentry "MrHakOS 32-bit fallback (forced 800x600)" {' \
-		'    set gfxpayload=800x600x32' \
-		'    multiboot2 /boot/mrhakos-kernel.elf' \
-		'    boot' \
-		'}' \
-		'' \
-		'menuentry "MrHakOS 32-bit plain VGA text fallback (BIOS/CSM only, no animation)" {' \
-		'    set gfxpayload=text' \
-		'    multiboot2 /boot/mrhakos-kernel.elf mrhakos.noanim mrhakos.nofb' \
+		'menuentry "MrHakOS, safe start (no USB, no network, simple screen)" {' \
+		'    multiboot2 /boot/$$kernel.elf mrhakos.nousb mrhakos.nonet' \
+		'    set gfxpayload=1024x768x32,auto' \
 		'    boot' \
 		'}' > $(GRUB_ISODIR)/boot/grub/grub.cfg
 	@grub-mkrescue -o $(GRUB_ISO) $(GRUB_ISODIR) >/dev/null
@@ -470,10 +594,10 @@ boot-report: grubiso
 	@rm -f $(BUILD_DIR)/efi.img
 	@xorriso -osirrox on -indev $(GRUB_ISO) -extract /efi.img $(BUILD_DIR)/efi.img >/dev/null 2>&1
 	@mdir -i $(BUILD_DIR)/efi.img ::/EFI/BOOT | tee $(BUILD_DIR)/efi-boot-files.txt
-	@grep -q 'MBR' $(BUILD_DIR)/boot-report.txt
-	@grep -q 'GPT' $(BUILD_DIR)/boot-report.txt
-	@grep -q 'BIOS' $(BUILD_DIR)/eltorito-report.txt
-	@grep -q 'UEFI' $(BUILD_DIR)/eltorito-report.txt
+	@grep -aq 'MBR' $(BUILD_DIR)/boot-report.txt
+	@grep -aq 'GPT' $(BUILD_DIR)/boot-report.txt
+	@grep -aq 'BIOS' $(BUILD_DIR)/eltorito-report.txt
+	@grep -aq 'UEFI' $(BUILD_DIR)/eltorito-report.txt
 	@grep -qi 'bootx64' $(BUILD_DIR)/efi-boot-files.txt
 	@grep -qi 'bootia32' $(BUILD_DIR)/efi-boot-files.txt
 	@echo "=> Boot report wrote $(BUILD_DIR)/boot-report.txt, $(BUILD_DIR)/eltorito-report.txt, and $(BUILD_DIR)/efi-boot-files.txt"
@@ -512,11 +636,11 @@ grub-assets: $(KERNEL_ELF) grub-menu-config
 	@echo "   Kernel: $(KERNEL_ELF)"
 	@echo "   Kali GRUB snippet: $(GRUB_MENU_CFG)"
 
-$(IMAGE_FILE): $(BOOT_BIN) $(KERNEL_BIN) check-sizes32 $(wildcard firmware/*)
+$(IMAGE_FILE): $(BOOT_BIN) $(KERNEL_PACK) check-sizes32 $(wildcard firmware/*)
 	@echo "=> Creating final disk image: $@"
 	@truncate -s $(DISK_IMAGE_SIZE_BYTES) $@
 	@dd if=$(BOOT_BIN) of=$@ bs=$(SECTOR_SIZE) count=1 conv=notrunc status=none
-	@dd if=$(KERNEL_BIN) of=$@ bs=$(SECTOR_SIZE) seek=1 conv=notrunc status=none
+	@dd if=$(KERNEL_PACK) of=$@ bs=$(SECTOR_SIZE) seek=1 conv=notrunc status=none
 	@if [ -d firmware ] && [ "$$(ls -A firmware 2>/dev/null)" ]; then \
 		python3 scripts/embed_firmware.py $@ firmware; \
 	fi
@@ -528,18 +652,18 @@ $(BOOTABLE_BIN): $(IMAGE_FILE)
 	@cp $< $@
 	@echo "=> Wrote bootable raw image alias: $@"
 
-$(IMAGE_FILE_64): $(BOOT64_BIN) $(KERNEL64_BIN) check-sizes64 $(wildcard firmware/*)
+$(IMAGE_FILE_64): $(BOOT64_BIN) $(KERNEL64_PACK) check-sizes64 $(wildcard firmware/*)
 	@echo "=> Creating 64-bit disk image: $@"
 	@truncate -s $(DISK_IMAGE_SIZE_BYTES) $@
 	@dd if=$(BOOT64_BIN) of=$@ bs=$(SECTOR_SIZE) count=1 conv=notrunc status=none
-	@dd if=$(KERNEL64_BIN) of=$@ bs=$(SECTOR_SIZE) seek=1 conv=notrunc status=none
+	@dd if=$(KERNEL64_PACK) of=$@ bs=$(SECTOR_SIZE) seek=1 conv=notrunc status=none
 	@if [ -d firmware ] && [ "$$(ls -A firmware 2>/dev/null)" ]; then \
 		python3 scripts/embed_firmware.py $@ firmware; \
 	fi
 
-check-sizes32: $(BOOT_BIN) $(KERNEL_BIN)
+check-sizes32: $(BOOT_BIN) $(KERNEL_PACK)
 	@boot_size=$$(wc -c < $(BOOT_BIN)); \
-	kernel_size=$$(wc -c < $(KERNEL_BIN)); \
+	kernel_size=$$(wc -c < $(KERNEL_PACK)); \
 	if [ $$boot_size -gt $(SECTOR_SIZE) ]; then \
 		echo "ERROR: 32-bit bootloader is $$boot_size bytes; max is $(SECTOR_SIZE)"; \
 		exit 1; \
@@ -548,11 +672,11 @@ check-sizes32: $(BOOT_BIN) $(KERNEL_BIN)
 		echo "ERROR: 32-bit kernel is $$kernel_size bytes; bootloader reads only $(KERNEL_SECTORS_32) sectors ($(KERNEL_MAX_32) bytes)"; \
 		exit 1; \
 	fi; \
-	echo "=> Size check 32-bit: boot=$$boot_size bytes, kernel=$$kernel_size/$(KERNEL_MAX_32) bytes"
+	echo "=> Size check 32-bit: boot=$$boot_size bytes, packed kernel=$$kernel_size/$(KERNEL_MAX_32) bytes"
 
-check-sizes64: $(BOOT64_BIN) $(KERNEL64_BIN)
+check-sizes64: $(BOOT64_BIN) $(KERNEL64_PACK)
 	@boot_size=$$(wc -c < $(BOOT64_BIN)); \
-	kernel_size=$$(wc -c < $(KERNEL64_BIN)); \
+	kernel_size=$$(wc -c < $(KERNEL64_PACK)); \
 	if [ $$boot_size -gt $(SECTOR_SIZE) ]; then \
 		echo "ERROR: 64-bit bootloader is $$boot_size bytes; max is $(SECTOR_SIZE)"; \
 		exit 1; \
@@ -561,7 +685,7 @@ check-sizes64: $(BOOT64_BIN) $(KERNEL64_BIN)
 		echo "ERROR: 64-bit kernel is $$kernel_size bytes; bootloader reads only $(KERNEL_SECTORS_64) sectors ($(KERNEL_MAX_64) bytes)"; \
 		exit 1; \
 	fi; \
-	echo "=> Size check 64-bit: boot=$$boot_size bytes, kernel=$$kernel_size/$(KERNEL_MAX_64) bytes"
+	echo "=> Size check 64-bit: boot=$$boot_size bytes, packed kernel=$$kernel_size/$(KERNEL_MAX_64) bytes"
 
 $(KERNEL_ELF): $(OBJS)
 	@echo "=> Linking kernel ELF: $@"
@@ -570,6 +694,14 @@ $(KERNEL_ELF): $(OBJS)
 $(KERNEL_BIN): $(KERNEL_ELF)
 	@echo "=> Converting to flat binary: $@"
 	@$(OBJCOPY) -O binary $< $@
+
+$(KERNEL_PACK): $(KERNEL_BIN) scripts/pack_kernel.py $(SRC_DIR)/boot/unpack.asm $(SRC_DIR)/boot/unlzma.cpp
+	@echo "=> Packing: $@"
+	@python3 scripts/pack_kernel.py $(KERNEL_ELF) $(KERNEL_BIN) $@ 32
+
+$(KERNEL64_PACK): $(KERNEL64_BIN) scripts/pack_kernel.py $(SRC_DIR)/boot/unpack.asm $(SRC_DIR)/boot/unlzma.cpp
+	@echo "=> Packing: $@"
+	@python3 scripts/pack_kernel.py $(KERNEL64_ELF) $(KERNEL64_BIN) $@ 64
 
 $(KERNEL64_ELF): $(X64_OBJS)
 	@echo "=> Linking 64-bit kernel ELF: $@"
@@ -596,7 +728,7 @@ $(KERNEL64_BIN): $(KERNEL64_ELF)
 # string64.o -> string.cpp via the x64 C++ rule, while string.o -> string.cpp
 # via the i686 C++ rule; entry64.o -> entry64.asm via the x64 asm rule.
 # ---------------------------------------------------------------------------
-vpath %.cpp $(SRC_DIR)/kernel $(SRC_DIR)/libc
+vpath %.cpp $(SRC_DIR)/kernel $(SRC_DIR)/libc $(SRC_DIR)/boot
 vpath %.asm $(SRC_DIR)/kernel $(SRC_DIR)/libc
 
 # --- 64-bit objects (clang/lld x86_64) -------------------------------------
@@ -624,10 +756,38 @@ $(BUILD_DIR)/%.o: %.asm
 # The bootstrap embeds the 64-bit kernel via `incbin "bin/kernel64.bin"`, so it
 # must be (re)assembled whenever that flat binary changes and only after it is
 # built. The incbin path is relative to the make working directory (repo root).
-$(LONGBOOT_OBJ): $(LONGBOOT_ASM) $(KERNEL64_BIN)
+WIFI_FIRMWARE := $(wildcard firmware/WIFI_*.bin firmware/iwlwifi-*-*.ucode firmware/iwlwifi-*.pnvm)
+WIFI_FIRMWARE := $(filter-out firmware/iwlwifi-1000-5.ucode,$(WIFI_FIRMWARE))
+$(LONGBOOT_OBJ): $(LONGBOOT_ASM) $(KERNEL64_BIN) $(WIFI_FIRMWARE) scripts/pack_wifi.py
 	@mkdir -p $(BUILD_DIR)
 	@echo "=> Assembling Multiboot2 long-mode bootstrap (embeds $(KERNEL64_BIN)): $<"
-	@$(AS) -f elf32 $< -o $@
+	@python3 scripts/pack_wifi.py $(BUILD_DIR)/wifi-pack.bin $(WIFI_FIRMWARE)
+	@$(AS) -DKERNEL64_BIN='"$(KERNEL64_BIN)"' -DWIFI_PACK='"$(BUILD_DIR)/wifi-pack.bin"' -f elf32 $< -o $@
+
+# The UEFI loader is a Windows-style program that contains the same two files.
+$(UEFI_LOADER): $(SRC_DIR)/boot/uefi_loader.cpp $(LONGBOOT_OBJ)
+	@echo "=> Building the UEFI loader: $<"
+	@clang++ -target x86_64-unknown-windows -std=c++17 -Os -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -mno-red-zone -mgeneral-regs-only -Wall -Wextra \
+		-DKERNEL64_BIN='"$(KERNEL64_BIN)"' -DWIFI_PACK='"$(BUILD_DIR)/wifi-pack.bin"' -c $< -o $(BUILD_DIR)/uefi_loader.o
+	@lld-link /nologo /subsystem:efi_application /entry:efi_main /out:$@ $(BUILD_DIR)/uefi_loader.o
+
+# Copy the firmware of MediaTek MT7921/MT7922 and Intel cards from this computer.
+# It belongs to MediaTek and Intel and is not part of this project. Files that are
+# already in firmware/ stay as they are.
+WIFI_FIRMWARE_DIR ?= /lib/firmware
+INTEL_NAMES := 3160-17 7260-17 7265-17 7265D-29 3168-29 8000C-36 8265-36 9000-pu-b0-jf-b0-46 9260-th-b0-jf-b0-46 cc-a0-77 \
+	Qu-b0-hr-b0-77 Qu-b0-jf-b0-77 Qu-c0-hr-b0-77 Qu-c0-jf-b0-77 QuZ-a0-hr-b0-77 QuZ-a0-jf-b0-77 \
+	so-a0-gf-a0-77 so-a0-gf4-a0-77 so-a0-hr-b0-77 so-a0-jf-b0-77 ty-a0-gf-a0-77
+WIFI_NAMES := $(addprefix mediatek/,WIFI_MT7922_patch_mcu_1_1_hdr.bin WIFI_RAM_CODE_MT7922_1.bin WIFI_MT7961_patch_mcu_1_2_hdr.bin WIFI_RAM_CODE_MT7961_1.bin) \
+	$(INTEL_NAMES:%=intel/iwlwifi/iwlwifi-%.ucode) $(patsubst %,intel/iwlwifi/iwlwifi-%.pnvm,so-a0-gf-a0 so-a0-gf4-a0 ty-a0-gf-a0)
+wifi-firmware:
+	@mkdir -p firmware; for f in $(WIFI_NAMES); do n=$${f##*/}; p=$(WIFI_FIRMWARE_DIR)/$$f; [ -s firmware/$$n ] && continue; \
+		[ -f $$p ] || [ -f $$p.zst ] || [ -f $$p.xz ] || p=$(WIFI_FIRMWARE_DIR)/$$n; \
+		if [ -f $$p ]; then cp $$p firmware/$$n; \
+		elif [ -f $$p.zst ]; then zstd -dqf $$p.zst -o firmware/$$n; \
+		elif [ -f $$p.xz ]; then xz -dc $$p.xz > firmware/$$n; \
+		else echo "   $$n is not in $(WIFI_FIRMWARE_DIR); get the linux-firmware package"; continue; fi; \
+		echo "=> firmware/$$n"; done
 
 $(BOOT_BIN): $(BOOT_SRC)
 	@mkdir -p $(BUILD_DIR)

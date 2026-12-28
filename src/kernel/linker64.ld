@@ -3,30 +3,30 @@ ENTRY(_start)
 OUTPUT_FORMAT(elf64-x86-64)
 
 SECTIONS {
-    /* Load at 64KB (0x10000) to match bootloader */
-    . = 0x10000;
+    /* From 1 MiB up to the copy of the boot information at 5 MiB. */
+    . = 0x100000;
 
+    /* The signature shares the first code page, so count it as text: that page
+       must be mapped read-only + executable like the rest of the code. */
+    __text_start = .;
     .signature : {
         *(.signature)
     }
 
-    __text_start = .;
     .text : ALIGN(8) {
         *(.text*)
     }
+    . = ALIGN(4096);
     __text_end = .;
 
-    . = ALIGN(4096);
     __rodata_start = .;
     .rodata : ALIGN(8) {
         *(.rodata*)
     }
+    /* Page-align .data so no page mixes read-only and writable contents. */
+    . = ALIGN(4096);
     __rodata_end = .;
 
-    /* Keep the 64-bit flat binary inside the 128-sector BIOS loader window.
-       The early 64-bit path does not install page permissions yet, so page-aligning
-       .data here only pads the boot image without improving protection. */
-    . = ALIGN(8);
     __data_start = .;
     .data : ALIGN(8) {
         *(.init_array*)
@@ -34,13 +34,16 @@ SECTIONS {
     }
     __data_end = .;
 
+    /* Zeroed by entry64.asm. */
     . = ALIGN(4096);
     __bss_start = .;
     .bss : ALIGN(8) {
         *(COMMON)
         *(.bss*)
     }
+    . = ALIGN(4096);
     __bss_end = .;
+    ASSERT(__bss_end <= 0x4F0000, "the kernel reaches the boot information at 5 MiB")
 
     /DISCARD/ : {
         *(.note*)

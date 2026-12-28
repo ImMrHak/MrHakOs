@@ -1,0 +1,157 @@
+#include <acpi.hpp>
+#include <io.hpp>
+#include <interrupts.hpp>
+#include <serial.hpp>
+#include <string.hpp>
+
+// References: ACPI 6.5 chapters 4, 5 and 16; Intel SDM volume 3 chapter 11.
+
+static const uint8_t* g_fadt = nullptr;
+
+static uint32_t get32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t get64(const uint8_t* p) { uint64_t v; memcpy(&v, p, 8); return v; }
+// Tables lie below 4 GiB in practice, which every boot path maps.
+static const uint8_t* at(uint64_t address) { return address && address < 0xFFFFF000u ? reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(address)) : nullptr; }
+
+static const uint8_t* findRoot(uintptr_t mbi) {
+    if (mbi) { // GRUB and the UEFI loader hand over a copy
+        const uint8_t* best = nullptr;
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(mbi);
+        const uint8_t* end = p + get32(p);
+        for (p += 8; p + 8 <= end && get32(p) && get32(p + 4) >= 8; p += (get32(p + 4) + 7) & ~7u)
+            if (get32(p) == 15 || (get32(p) == 14 && !best)) best = p + 8;
+        if (best) return best;
+    }
+    for (uintptr_t a = 0xE0000; a < 0x100000; a += 16) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(a);
+        uint8_t sum = 0;
+        if (memcmp(p, "RSD PTR ", 8)) continue;
+        for (int i = 0; i < 20; i++) sum = static_cast<uint8_t>(sum + p[i]);
+        if (!sum) return p;
+    }
+    return nullptr;
+}
+void acpiInit(uintptr_t mbi) {
+    const uint8_t* root = findRoot(mbi);
+    if (!root || memcmp(root, "RSD PTR ", 8)) { Serial::writeString("[acpi] no tables\n"); return; }
+    bool wide = root[15] >= 2 && get64(root + 24);
+    const uint8_t* list = at(wide ? get64(root + 24) : get32(root + 16));
+    if (!list || get32(list + 4) > 4096) return;
+    for (uint32_t i = 36, step = wide ? 8 : 4; i + step <= get32(list + 4); i += step) {
+        const uint8_t* t = at(wide ? get64(list + i) : get32(list + i));
+        if (t && !memcmp(t, "FACP", 4)) g_fadt = t;
+    }
+    Serial::writeString(g_fadt ? "[acpi] tables found\n" : "[acpi] no fixed table\n");
+}
+
+// A register described by a "generic address": in I/O space or in memory.
+static bool writeRegister(const uint8_t* gas, uint8_t value) {
+    uint64_t address = get64(gas + 4);
+    if (!address) return false;
+    if (gas[0] == 1) outb(static_cast<uint16_t>(address), value);
+    else if (gas[0] == 0 && address < 0xFFFFFFFFu) *reinterpret_cast<volatile uint8_t*>(static_cast<uintptr_t>(address)) = value;
+    else return false;
+    return true;
+}
+static void settle() { for (volatile int i = 0; i < 30000000; i = i + 1) {} }
+
+void acpiPowerOff() {
+    if (!g_fadt) return;
+    uint32_t len = get32(g_fadt + 4);
+    const uint8_t* dsdt = len >= 148 && get64(g_fadt + 140) ? at(get64(g_fadt + 140)) : at(get32(g_fadt + 40));
+    if (!dsdt) return;
+    // Name(_S5_, Package { typeA, typeB, ... }) says what to write.
+    uint32_t size = get32(dsdt + 4), value[2] = {};
+    bool found = false;
+    for (uint32_t i = 36; i + 16 < size && !found; i++) {
+        if (memcmp(dsdt + i, "_S5_\x12", 5)) continue;
+        const uint8_t* p = dsdt + i + 5;
+        p += (*p >> 6) + 2;         // length, number of elements
+        for (uint32_t& v : value) {
+            if (*p == 0x0A) { v = p[1]; p += 2; }
+            else v = *p++ & 1;      // the constants 0 and 1
+        }
+        found = true;
+    }
+    if (!found) return;
+    if (len >= 256 && get32(g_fadt + 112) & 1u << 20) { // "hardware-reduced": one sleep register
+        writeRegister(g_fadt + 244, static_cast<uint8_t>(value[0] << 2 | 0x20));
+        settle();
+        return;
+    }
+    uint16_t a = static_cast<uint16_t>(get32(g_fadt + 64)), b = static_cast<uint16_t>(get32(g_fadt + 68)), smi = static_cast<uint16_t>(get32(g_fadt + 48));
+    if (!a) return;
+    asm volatile("cli"); // from here on ACPI events could interrupt without end
+    if (!(inw(a) & 1) && smi && g_fadt[52]) { // still in the firmware's own mode
+        outb(smi, g_fadt[52]);
+        for (int i = 0; i < 1000000 && !(inw(a) & 1); i++) io_wait(); // about a second
+    }
+    outw(a, static_cast<uint16_t>((inw(a) & 0xC3FF) | value[0] << 10 | 1u << 13));
+    if (b) outw(b, static_cast<uint16_t>((inw(b) & 0xC3FF) | value[1] << 10 | 1u << 13));
+    settle();
+}
+void acpiReset() {
+    if (g_fadt && get32(g_fadt + 4) >= 129 && get32(g_fadt + 112) & 1u << 10 && writeRegister(g_fadt + 116, g_fadt[128])) settle();
+}
+
+// ---------------------------------------------------------------------------
+// The timer in the CPU (local APIC)
+// ---------------------------------------------------------------------------
+static bool g_apic = false, g_x2 = false;
+static uintptr_t g_apicBase = 0;
+static uint32_t readApic(uint32_t reg) {
+    if (!g_x2) return *reinterpret_cast<volatile uint32_t*>(g_apicBase + reg);
+    uint32_t lo, hi;
+    asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x800 + reg / 16));
+    return lo;
+}
+static void writeApic(uint32_t reg, uint32_t v) {
+    if (g_x2) asm volatile("wrmsr" :: "c"(0x800 + reg / 16), "a"(v), "d"(0));
+    else *reinterpret_cast<volatile uint32_t*>(g_apicBase + reg) = v;
+}
+void cpuTimerDone() { if (g_apic) writeApic(0xB0, 0); }
+
+// Wait about 20 ms by a clock that needs no interrupts.
+static bool wait20ms() {
+    uint16_t port = g_fadt ? static_cast<uint16_t>(get32(g_fadt + 76)) : 0;
+    if (port) { // the ACPI timer: 3.579545 MHz, at least 24 bits
+        uint32_t start = inl(port), spins = 0;
+        while (((inl(port) - start) & 0xFFFFFF) < 71591) if (++spins > 50000000) return false;
+        return spins > 10;
+    }
+    // Else the CPU must know its own speed.
+    uint32_t a = 0, b, c, d, lo, hi;
+    asm volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+    if (a < 0x16) return false;
+    a = 0x16; c = 0;
+    asm volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    uint32_t cycles = (a & 0xFFFF) * 20000u;
+    if (!cycles) return false;
+    asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    for (uint32_t start = lo; lo - start < cycles;) asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return true;
+}
+bool cpuTimerStart() {
+    uint32_t a = 1, b, c, d, lo, hi;
+    asm volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+    if (!(d & 1u << 9)) return false;
+    asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x1B));
+    if (hi || !(lo & 1u << 11)) return false; // moved out of reach, or off
+    g_x2 = lo & 1u << 10;
+    g_apicBase = lo & 0xFFFFF000u;
+    writeApic(0xF0, 0x1FF);         // on; stray interrupts go to 0xFF
+    writeApic(0x3E0, 3);            // count at 1/16 of the bus speed
+    writeApic(0x320, 1u << 16 | 0x20);
+    writeApic(0x380, 0xFFFFFFFF);
+    if (!wait20ms()) return false;
+    uint32_t perMs = (0xFFFFFFFF - readApic(0x390)) / 20;
+    if (perMs < 10) return false;
+    g_apic = true;
+    writeApic(0x320, 1u << 17 | 0x20); // periodic, the PIT's interrupt number
+    writeApic(0x380, perMs);
+    uint32_t before = timerTicks();
+    wait20ms();
+    bool ok = timerTicks() - before > 5;
+    Serial::writeString(ok ? "[timer] no PIT; using the timer of the CPU\n" : "[timer] neither the PIT nor the CPU timer works\n");
+    return ok;
+}

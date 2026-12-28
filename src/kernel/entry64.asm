@@ -29,8 +29,24 @@ _start:
     out 0x21, al                 ; mask all IRQs on the master PIC
     out 0xA1, al                 ; mask all IRQs on the slave PIC
 
-    ; Setup a stack in case the loader did not.
-    mov rsp, 0x9F000
+    ; Own stack in .bss: the loader's sits just above the boot page tables.
+    ; Nothing is pushed before .bss is cleared below.
+    mov rsp, kernel_stack_top
+
+    ; The flat binary carries no .bss, so zero it before any C++ runs. RDI/RSI
+    ; hold the Multiboot arguments; keep them in registers, not on the stack.
+    extern __bss_start
+    extern __bss_end
+    mov r8, rdi
+    mov r9, rsi
+    mov rdi, __bss_start
+    mov rcx, __bss_end
+    sub rcx, rdi
+    shr rcx, 3
+    xor eax, eax
+    rep stosq
+    mov rdi, r8
+    mov rsi, r9
 
     ; Call kernel_main(mb_magic, mb_info).
     ; 64-bit SysV ABI: first arg in RDI, second in RSI (already set).
@@ -40,3 +56,7 @@ _start:
 halt_loop:
     hlt
     jmp halt_loop
+
+section .bss align=16
+    resb 65536
+kernel_stack_top:

@@ -3,26 +3,20 @@
 ; GRUB starts Multiboot2 kernels in 32-bit protected mode. This loader brings up
 ; long mode with a broad identity map and jumps to the 64-bit kernel.
 ;
-; Design note (why the 64-bit kernel is embedded instead of a GRUB module):
-; The 64-bit kernel is linked to RUN at 0x10000. Earlier this loader asked GRUB
-; to load kernel64.bin as a module and copied it from wherever GRUB put it down
-; to 0x10000. That works under legacy BIOS (GRUB loads the module high, e.g.
-; ~0x11C000) but is broken under UEFI: GRUB packs the module into low memory
-; (observed at 0x3000), which OVERLAPS the 0x10000 destination, so the forward
-; copy clobbers its own source. GRUB also reported a bogus module end there.
-; To be firmware-independent we now embed kernel64.bin directly in this loader
-; (incbin) so its source always lives high alongside this code, and we relocate
-; GRUB's Multiboot info to a safe high address before overwriting 0x10000.
+; The 64-bit kernel runs at 1 MiB. It is embedded here, above 6 MiB, instead of
+; being a GRUB module: GRUB may put a module anywhere, also where the kernel goes.
+; GRUB's Multiboot information is moved out of the way first.
 
 [bits 32]
 
 MULTIBOOT2_MAGIC equ 0xE85250D6
-KERNEL64_BASE    equ 0x10000
-KERNEL64_ENTRY   equ 0x10010
-; GRUB's Multiboot info can sit in low memory (near 0x10000 under UEFI). Copy it
+KERNEL64_BASE    equ 0x100000
+KERNEL64_ENTRY   equ 0x100010
+; GRUB's Multiboot info can sit anywhere in low memory. Copy it
 ; here, well above this loader, its embedded kernel, and the page tables, so the
-; kernel can still read the framebuffer/cmdline tags after we stomp 0x10000.
-MBI_SCRATCH      equ 0x00300000
+; kernel can still read the framebuffer/cmdline tags afterwards.
+MBI_SCRATCH      equ 0x00500000
+WIFI_POINTER     equ MBI_SCRATCH - 16
 
 section .multiboot align=8
 multiboot2_header_start:
@@ -52,6 +46,7 @@ fb_tag_end:
 multiboot2_header_end:
 
 section .text align=16
+extern image_end
 global _start
 _start:
     cli
@@ -60,7 +55,7 @@ _start:
     mov [mb_magic_saved], eax
 
     ; Relocate GRUB's Multiboot info (ebx) to MBI_SCRATCH. The first dword of the
-    ; info block is its total size. Done first, before we overwrite 0x10000.
+    ; info block is its total size. Done first, before the kernel is copied.
     test ebx, ebx
     jz .skip_mbi
     mov esi, ebx
@@ -69,12 +64,17 @@ _start:
     rep movsb
 .skip_mbi:
 
-    ; Copy the embedded 64-bit kernel down to its link/run address 0x10000.
-    ; Source (this loader's .rodata, ~0x101000+) never overlaps the destination.
+    ; Copy the embedded 64-bit kernel down to its link/run address.
+    ; Source (this loader's .rodata, above 6 MiB) never overlaps the destination.
     mov esi, kernel64_blob
     mov edi, KERNEL64_BASE
     mov ecx, kernel64_blob_end - kernel64_blob
     rep movsb
+
+    ; Tell the kernel where the Wi-Fi firmware is (firmware.cpp reads this).
+    mov dword [WIFI_POINTER], 0x4B505746  ; "FWPK"
+    mov dword [WIFI_POINTER + 4], wifi_pack
+    mov dword [WIFI_POINTER + 8], image_end ; that and the page tables stay in use
 
     call setup_page_tables
 
@@ -177,8 +177,21 @@ gdt64_ptr:
 align 16
 global kernel64_blob
 kernel64_blob:
-    incbin "bin/kernel64.bin"
+%ifndef KERNEL64_BIN
+%define KERNEL64_BIN "bin/kernel64.bin"
+%endif
+    incbin KERNEL64_BIN
 kernel64_blob_end:
+
+; Firmware for the Wi-Fi card, made by scripts/pack_wifi.py. Empty unless
+; `make wifi-firmware` was run.
+align 16
+wifi_pack:
+%ifdef WIFI_PACK
+    incbin WIFI_PACK
+%else
+    times 64 db 0
+%endif
 
 section .bss align=4096
 pml4:  resb 4096

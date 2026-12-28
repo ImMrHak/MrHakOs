@@ -1,409 +1,442 @@
 #include <vga.hpp>
+#include <heap.hpp>
 #include <io.hpp>
+#include <string.hpp>
+#include "font.inc"
 
-// Do not change these to a pixel resolution. 0xB8000 VGA text mode is a fixed
-// 80x25 character grid; using values like 800x600 makes the text-mode path write
-// far past VGA memory and can crash during early boot. Higher pixel resolutions
-// are requested from GRUB through the Multiboot2 framebuffer tag instead.
-const int VGA_WIDTH = 80;
-const int VGA_HEIGHT = 25;
-const int VGA_DEFAULT_COLOR = 0x0F;
+static const int GLYPHS = sizeof(FONT_CODES) / sizeof(FONT_CODES[0]);
+struct FontSize { int w, h, scale; };
+static const FontSize FONTS[] = {{9, 18, 1}, {12, 24, 1}, {9, 18, 2}, {12, 24, 2}, {12, 24, 3}};
+static const int FONT_COUNT = 5;
 
-// Standard VGA 8×8 bitmap font, printable ASCII 0x20–0x7E (95 glyphs).
-// Each byte is one pixel row, MSB = leftmost pixel.
-static const unsigned char fb_font[95][8] = {
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, // 0x20 space
-    {0x18,0x18,0x18,0x18,0x18,0x00,0x18,0x00}, // 0x21 !
-    {0x66,0x66,0x00,0x00,0x00,0x00,0x00,0x00}, // 0x22 "
-    {0x66,0xFF,0x66,0x66,0xFF,0x66,0x00,0x00}, // 0x23 #
-    {0x18,0x7E,0xC0,0x7C,0x06,0xFC,0x18,0x00}, // 0x24 $
-    {0xC6,0xCC,0x18,0x30,0x66,0xC6,0x00,0x00}, // 0x25 %
-    {0x38,0x6C,0x38,0x76,0xCC,0x76,0x00,0x00}, // 0x26 &
-    {0x18,0x18,0x30,0x00,0x00,0x00,0x00,0x00}, // 0x27 '
-    {0x0C,0x18,0x30,0x30,0x30,0x18,0x0C,0x00}, // 0x28 (
-    {0x30,0x18,0x0C,0x0C,0x0C,0x18,0x30,0x00}, // 0x29 )
-    {0x00,0x66,0x3C,0xFF,0x3C,0x66,0x00,0x00}, // 0x2A *
-    {0x00,0x18,0x18,0x7E,0x18,0x18,0x00,0x00}, // 0x2B +
-    {0x00,0x00,0x00,0x00,0x18,0x18,0x30,0x00}, // 0x2C ,
-    {0x00,0x00,0x00,0x7E,0x00,0x00,0x00,0x00}, // 0x2D -
-    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00}, // 0x2E .
-    {0x06,0x0C,0x18,0x30,0x60,0xC0,0x00,0x00}, // 0x2F /
-    {0x7C,0xC6,0xCE,0xD6,0xE6,0xC6,0x7C,0x00}, // 0x30 0
-    {0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00}, // 0x31 1
-    {0x7C,0xC6,0x06,0x3C,0x60,0xC6,0xFE,0x00}, // 0x32 2
-    {0xFC,0x06,0x3C,0x06,0x06,0xC6,0x7C,0x00}, // 0x33 3
-    {0x0C,0x1C,0x3C,0x6C,0xFE,0x0C,0x0C,0x00}, // 0x34 4
-    {0xFE,0xC0,0xFC,0x06,0x06,0xC6,0x7C,0x00}, // 0x35 5
-    {0x3C,0x60,0xC0,0xFC,0xC6,0xC6,0x7C,0x00}, // 0x36 6
-    {0xFE,0xC6,0x0C,0x18,0x30,0x30,0x30,0x00}, // 0x37 7
-    {0x7C,0xC6,0xC6,0x7C,0xC6,0xC6,0x7C,0x00}, // 0x38 8
-    {0x7C,0xC6,0xC6,0x7E,0x06,0x0C,0x78,0x00}, // 0x39 9
-    {0x00,0x18,0x18,0x00,0x18,0x18,0x00,0x00}, // 0x3A :
-    {0x00,0x18,0x18,0x00,0x18,0x18,0x30,0x00}, // 0x3B ;
-    {0x0C,0x18,0x30,0x60,0x30,0x18,0x0C,0x00}, // 0x3C <
-    {0x00,0x00,0x7E,0x00,0x7E,0x00,0x00,0x00}, // 0x3D =
-    {0x60,0x30,0x18,0x0C,0x18,0x30,0x60,0x00}, // 0x3E >
-    {0x7C,0xC6,0x0C,0x18,0x18,0x00,0x18,0x00}, // 0x3F ?
-    {0x7C,0xC6,0xDE,0xDE,0xDC,0xC0,0x7C,0x00}, // 0x40 @
-    {0x10,0x38,0x6C,0xC6,0xFE,0xC6,0xC6,0x00}, // 0x41 A
-    {0xFC,0xC6,0xC6,0xFC,0xC6,0xC6,0xFC,0x00}, // 0x42 B
-    {0x7C,0xC6,0xC0,0xC0,0xC0,0xC6,0x7C,0x00}, // 0x43 C
-    {0xF8,0xCC,0xC6,0xC6,0xC6,0xCC,0xF8,0x00}, // 0x44 D
-    {0xFE,0xC0,0xC0,0xFC,0xC0,0xC0,0xFE,0x00}, // 0x45 E
-    {0xFE,0xC0,0xC0,0xFC,0xC0,0xC0,0xC0,0x00}, // 0x46 F
-    {0x7C,0xC6,0xC0,0xDE,0xC6,0xC6,0x7E,0x00}, // 0x47 G
-    {0xC6,0xC6,0xC6,0xFE,0xC6,0xC6,0xC6,0x00}, // 0x48 H
-    {0x7E,0x18,0x18,0x18,0x18,0x18,0x7E,0x00}, // 0x49 I
-    {0x1E,0x06,0x06,0x06,0xC6,0xC6,0x7C,0x00}, // 0x4A J
-    {0xC6,0xCC,0xD8,0xF0,0xD8,0xCC,0xC6,0x00}, // 0x4B K
-    {0xC0,0xC0,0xC0,0xC0,0xC0,0xC0,0xFE,0x00}, // 0x4C L
-    {0xC6,0xEE,0xFE,0xFE,0xD6,0xC6,0xC6,0x00}, // 0x4D M
-    {0xC6,0xE6,0xF6,0xDE,0xCE,0xC6,0xC6,0x00}, // 0x4E N
-    {0x7C,0xC6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00}, // 0x4F O
-    {0xFC,0xC6,0xC6,0xFC,0xC0,0xC0,0xC0,0x00}, // 0x50 P
-    {0x7C,0xC6,0xC6,0xC6,0xD6,0xCE,0x7C,0x06}, // 0x51 Q
-    {0xFC,0xC6,0xC6,0xFC,0xD8,0xCC,0xC6,0x00}, // 0x52 R
-    {0x7C,0xC6,0xC0,0x7C,0x06,0xC6,0x7C,0x00}, // 0x53 S
-    {0x7E,0x18,0x18,0x18,0x18,0x18,0x18,0x00}, // 0x54 T
-    {0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00}, // 0x55 U
-    {0xC6,0xC6,0xC6,0xC6,0xC6,0x6C,0x38,0x00}, // 0x56 V
-    {0xC6,0xC6,0xC6,0xD6,0xFE,0xEE,0xC6,0x00}, // 0x57 W
-    {0xC6,0xC6,0x6C,0x38,0x6C,0xC6,0xC6,0x00}, // 0x58 X
-    {0xC6,0xC6,0x6C,0x38,0x18,0x18,0x18,0x00}, // 0x59 Y
-    {0xFE,0x06,0x0C,0x18,0x30,0x60,0xFE,0x00}, // 0x5A Z
-    {0x3C,0x30,0x30,0x30,0x30,0x30,0x3C,0x00}, // 0x5B [
-    {0xC0,0x60,0x30,0x18,0x0C,0x06,0x00,0x00}, // 0x5C backslash
-    {0x3C,0x0C,0x0C,0x0C,0x0C,0x0C,0x3C,0x00}, // 0x5D ]
-    {0x10,0x38,0x6C,0xC6,0x00,0x00,0x00,0x00}, // 0x5E ^
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFF}, // 0x5F _
-    {0x18,0x18,0x0C,0x00,0x00,0x00,0x00,0x00}, // 0x60 `
-    {0x00,0x00,0x7C,0x06,0x7E,0xC6,0x7E,0x00}, // 0x61 a
-    {0xC0,0xC0,0xFC,0xC6,0xC6,0xC6,0xFC,0x00}, // 0x62 b
-    {0x00,0x00,0x7C,0xC6,0xC0,0xC0,0x7C,0x00}, // 0x63 c
-    {0x06,0x06,0x7E,0xC6,0xC6,0xC6,0x7E,0x00}, // 0x64 d
-    {0x00,0x00,0x7C,0xC6,0xFE,0xC0,0x7C,0x00}, // 0x65 e
-    {0x1C,0x30,0x30,0x7C,0x30,0x30,0x30,0x00}, // 0x66 f
-    {0x00,0x00,0x7E,0xC6,0xC6,0x7E,0x06,0x7C}, // 0x67 g
-    {0xC0,0xC0,0xFC,0xC6,0xC6,0xC6,0xC6,0x00}, // 0x68 h
-    {0x18,0x00,0x18,0x18,0x18,0x18,0x0C,0x00}, // 0x69 i
-    {0x06,0x00,0x0E,0x06,0x06,0x06,0xC6,0x7C}, // 0x6A j
-    {0xC0,0xC0,0xC6,0xCC,0xF8,0xCC,0xC6,0x00}, // 0x6B k
-    {0x38,0x18,0x18,0x18,0x18,0x18,0x0E,0x00}, // 0x6C l
-    {0x00,0x00,0xCC,0xFE,0xFE,0xD6,0xC6,0x00}, // 0x6D m
-    {0x00,0x00,0xDC,0xC6,0xC6,0xC6,0xC6,0x00}, // 0x6E n
-    {0x00,0x00,0x7C,0xC6,0xC6,0xC6,0x7C,0x00}, // 0x6F o
-    {0x00,0x00,0xFC,0xC6,0xC6,0xFC,0xC0,0xC0}, // 0x70 p
-    {0x00,0x00,0x7E,0xC6,0xC6,0x7E,0x06,0x06}, // 0x71 q
-    {0x00,0x00,0xDC,0xE6,0xC0,0xC0,0xC0,0x00}, // 0x72 r
-    {0x00,0x00,0x7E,0xC0,0x7C,0x06,0xFC,0x00}, // 0x73 s
-    {0x30,0x30,0xFC,0x30,0x30,0x30,0x1E,0x00}, // 0x74 t
-    {0x00,0x00,0xC6,0xC6,0xC6,0xC6,0x7E,0x00}, // 0x75 u
-    {0x00,0x00,0xC6,0xC6,0xC6,0x6C,0x38,0x00}, // 0x76 v
-    {0x00,0x00,0xC6,0xD6,0xFE,0xFE,0x6C,0x00}, // 0x77 w
-    {0x00,0x00,0xC6,0x6C,0x38,0x6C,0xC6,0x00}, // 0x78 x
-    {0x00,0x00,0xC6,0xC6,0x7E,0x06,0x7C,0x00}, // 0x79 y
-    {0x00,0x00,0xFE,0x0C,0x18,0x30,0xFE,0x00}, // 0x7A z
-    {0x0E,0x18,0x18,0x70,0x18,0x18,0x0E,0x00}, // 0x7B {
-    {0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x00}, // 0x7C |
-    {0x70,0x18,0x18,0x0E,0x18,0x18,0x70,0x00}, // 0x7D }
-    {0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00}, // 0x7E ~
+static uint8_t* g_glyphs = nullptr;     // coverage 0-15, one byte per pixel
+static uint32_t g_textLive[80 * 25], g_textShown[80 * 25]; // needs no heap
+
+// The first 16 colours; the rest of the 256 are computed.
+static const uint32_t PALETTE[16] = {
+    0x0E1218, 0xE5616B, 0x7FCB7A, 0xE3B65C, 0x5DA4F0, 0xBF83E8, 0x4FC4CF, 0xCBD3DE,
+    0x66707F, 0xFF7F88, 0x9BE896, 0xFFD27A, 0x86C0FF, 0xD9A5FF, 0x79E3EC, 0xFFFFFF,
 };
-
-// CGA/VGA 16-color palette as 24-bit RGB values.
-static const unsigned int vga_palette[16] = {
-    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA,
-    0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
-    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF,
-    0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
-};
-
-// RAM mirror of the text grid (character + attribute per cell). In framebuffer
-// mode this is the source of truth so scroll() can repaint with writes only and
-// never read back from slow uncached MMIO. Lives in .bss to keep the
-// stack-allocated Vga object small.
-static unsigned short fb_cells[VGA_HEIGHT][VGA_WIDTH];
-
-enum VgaColor {
-    VGA_COLOR_BLACK = 0,
-    VGA_COLOR_BLUE = 1,
-    VGA_COLOR_GREEN = 2,
-    VGA_COLOR_CYAN = 3,
-    VGA_COLOR_RED = 4,
-    VGA_COLOR_MAGENTA = 5,
-    VGA_COLOR_BROWN = 6,
-    VGA_COLOR_LIGHT_GREY = 7,
-    VGA_COLOR_DARK_GREY = 8,
-    VGA_COLOR_LIGHT_BLUE = 9,
-    VGA_COLOR_LIGHT_GREEN = 10,
-    VGA_COLOR_LIGHT_CYAN = 11,
-    VGA_COLOR_LIGHT_RED = 12,
-    VGA_COLOR_LIGHT_MAGENTA = 13,
-    VGA_COLOR_LIGHT_BROWN = 14,
-    VGA_COLOR_WHITE = 15,
-};
-
-
-// Constructor
-Vga::Vga() {
-    x = 0;
-    y = 0;
-    color = VGA_DEFAULT_COLOR;
-    cursor_enabled = true;
-    clear();
+static uint32_t colour(uint8_t n) {
+    if (n < 16) return PALETTE[n];
+    if (n >= 232) { uint32_t v = 8 + (n - 232) * 10u; return v << 16 | v << 8 | v; }
+    auto level = [](uint32_t v) { return v ? 55 + v * 40 : 0; };
+    n = static_cast<uint8_t>(n - 16);
+    return level(n / 36) << 16 | level(n / 6 % 6) << 8 | level(n % 6);
+}
+// The nearest of the 16 colours of VGA text mode.
+static uint8_t textColour(uint8_t n) {
+    static const uint8_t PC[8] = {0, 4, 2, 6, 1, 5, 3, 7};
+    if (n < 16) return static_cast<uint8_t>(PC[n & 7] | (n & 8));
+    uint32_t c = colour(n), r = c >> 16, g = c >> 8 & 255, b = c & 255, top = r > g ? r : g;
+    if (b > top) top = b;
+    if (top < 60) return 0;
+    uint8_t v = static_cast<uint8_t>((r * 2 > top ? 4 : 0) | (g * 2 > top ? 2 : 0) | (b * 2 > top ? 1 : 0));
+    return top > 190 ? v | 8 : v;
+}
+static uint8_t textCharacter(uint32_t c) {
+    static const struct { uint16_t code; uint8_t pc; } MAP[] = {
+        {0x2500, 0xC4}, {0x2502, 0xB3}, {0x250C, 0xDA}, {0x2510, 0xBF}, {0x2514, 0xC0}, {0x2518, 0xD9}, {0x256D, 0xDA}, {0x256E, 0xBF}, {0x2570, 0xC0}, {0x256F, 0xD9},
+        {0x251C, 0xC3}, {0x2524, 0xB4}, {0x252C, 0xC2}, {0x2534, 0xC1}, {0x253C, 0xC5}, {0x2588, 0xDB}, {0x2584, 0xDC}, {0x2580, 0xDF}, {0x258C, 0xDD}, {0x2590, 0xDE},
+        {0x2591, 0xB0}, {0x2592, 0xB1}, {0x2593, 0xB2}, {0x25CF, 7}, {0x25CB, 9}, {0x2022, 7}, {0x276F, '>'}, {0x2013, '-'}, {0x2014, '-'}, {0x2018, '\''}, {0x2019, '\''},
+        {0x201C, '"'}, {0x201D, '"'}, {0x2190, 0x1B}, {0x2191, 0x18}, {0x2192, 0x1A}, {0x2193, 0x19}, {0x2713, 0xFB}, {0x2717, 'x'}, {0x2026, 0xFA},
+        {0xE9, 0x82}, {0xE8, 0x8A}, {0xE0, 0x85}, {0xE7, 0x87}, {0xEA, 0x88}, {0xF4, 0x93}, {0xEE, 0x8C}, {0xFB, 0x96}, {0xF9, 0x97}, {0xFC, 0x81}, {0xE4, 0x84}, {0xF6, 0x94},
+        {0xF1, 0xA4}, {0xDF, 0xE1}, {0xB0, 0xF8}, {0xB1, 0xF1}, {0xB5, 0xE6}, {0xA3, 0x9C}, {0xD7, 'x'}, {0xE1, 0xA0}, {0xED, 0xA1}, {0xF3, 0xA2}, {0xFA, 0xA3}};
+    if (c >= 0x20 && c < 0x7F) return static_cast<uint8_t>(c);
+    for (auto& m : MAP) if (m.code == c) return m.pc;
+    return '?';
 }
 
-// Switch to linear framebuffer mode; clears the screen using the new buffer.
-void Vga::init_fb(unsigned long addr, unsigned int pitch,
-                  unsigned int width, unsigned int height, unsigned char bpp) {
-    fb_base   = (volatile unsigned char*)addr;
-    fb_pitch  = pitch;
-    fb_width  = width;
-    fb_height = height;
-    fb_bpp    = bpp;
-    use_fb    = true;
-    cursor_enabled = false;   // hardware cursor I/O doesn't apply to framebuffer
-
-    // Stretch the 80x25 text grid across the whole detected framebuffer.
-    // The firmware/GRUB chooses the real pixel resolution; we adapt every text
-    // cell to that framebuffer so there are no black side/top margins. This is
-    // intentionally non-square on wide panels: it behaves like "stretch to full
-    // screen" rather than preserving the old 4:3 VGA aspect ratio.
-    fb_scale = 1;
-    fb_origin_x = 0;
-    fb_origin_y = 0;
-
-    x = 0; y = 0;
+Vga::Vga(Grid* first) {
+    base = nullptr;
+    width = height = pitch = 0;
+    bytes = 0;
+    redShift = 16; blueShift = 0;
+    cols = 80; rows = 25;
+    fontIndex = 0;
+    cellW = 8; cellH = 16; scale = 1; originX = originY = 0;
+    area = hole[0] = hole[1] = clip = {0, 0, 0, 0};
+    for (Grid*& q : grids) q = nullptr;
+    grids[0] = g = front = first;
+    memset(first, 0, sizeof(Grid));
+    first->live = g_textLive; shown = g_textShown;
+    pointerOn = pointerDrawn = false;
+    pointerX = pointerY = 0;
+    set_color(7, 0);
     clear();
+    repaint();
 }
 
-// Fill a rectangle with one color. Uses 32-bit stores on the common 32bpp GOP
-// format so the CPU's write-combining buffers coalesce; byte stores for 24bpp.
-void Vga::fb_fill_rect(int px, int py, int w, int h, unsigned int rgb) {
-    if (px < 0) { w += px; px = 0; }
-    if (py < 0) { h += py; py = 0; }
-    if (px + w > (int)fb_width)  w = (int)fb_width  - px;
-    if (py + h > (int)fb_height) h = (int)fb_height - py;
-    if (w <= 0 || h <= 0) return;
-
-    if (fb_bpp == 32) {
-        for (int yy = 0; yy < h; yy++) {
-            volatile unsigned int* row = (volatile unsigned int*)
-                (fb_base + (unsigned int)(py + yy) * fb_pitch + (unsigned int)px * 4);
-            for (int xx = 0; xx < w; xx++) row[xx] = rgb;
+// ---------------------------------------------------------------------------
+// Sizes
+// ---------------------------------------------------------------------------
+int Vga::usualFont() const {
+    // The largest letters that leave room for 130 columns, as on a big desktop
+    // terminal window; small screens get the small ones.
+    int best = 0;
+    for (int i = 1; i < FONT_COUNT; i++) if (area.w / (FONTS[i].w * FONTS[i].scale) >= 130) best = i;
+    return best;
+}
+void Vga::init_fb(uintptr_t addr, uint32_t p, uint32_t w, uint32_t h, uint8_t bpp, uint8_t redAt, uint8_t blueAt) {
+    base = reinterpret_cast<volatile uint8_t*>(addr);
+    pitch = p; width = w; height = h;
+    bytes = static_cast<uint8_t>(bpp / 8);
+    redShift = redAt; blueShift = blueAt;
+    clip = area = {0, 0, static_cast<int>(w), static_cast<int>(h)};
+    fontIndex = -1;
+    useFont(usualFont());
+    if (!g_glyphs || shown == g_textShown) base = nullptr; // no memory
+}
+void Vga::useFont(int index) {
+    const FontSize& f = FONTS[index];
+    if (fontIndex < 0 || FONTS[fontIndex].h != f.h || !g_glyphs) {
+        uint32_t total = static_cast<uint32_t>(GLYPHS * f.w * f.h), at = 0;
+        uint8_t* g = static_cast<uint8_t*>(kmalloc(total));
+        if (!g) return;
+        const uint8_t* p = f.h == 18 ? FONT_18 : FONT_24;
+        for (uint32_t n = 0; at < total;) { // see scripts/gen_font.py
+            auto next = [&]() { uint8_t b = p[n / 2]; return static_cast<uint8_t>(n++ & 1 ? b >> 4 : b & 15); };
+            uint8_t v = next(), more = v == 0 || v == 15 ? next() : 0;
+            for (int i = 0; i <= more && at < total; i++) g[at++] = v;
         }
-    } else {
-        unsigned int bpp = fb_bpp / 8;
-        for (int yy = 0; yy < h; yy++) {
-            volatile unsigned char* row = fb_base + (unsigned int)(py + yy) * fb_pitch
-                                          + (unsigned int)px * bpp;
-            for (int xx = 0; xx < w; xx++) {
-                volatile unsigned char* p = row + (unsigned int)xx * bpp;
-                p[0] = rgb & 0xFF; p[1] = (rgb >> 8) & 0xFF; p[2] = (rgb >> 16) & 0xFF;
+        kfree(g_glyphs);
+        g_glyphs = g;
+    }
+    int across = f.w * f.scale, down = f.h * f.scale, c = area.w / across, r = area.h / down;
+    if (!resize(c, r)) return;
+    fontIndex = index;
+    scale = f.scale;
+    cellW = across;
+    cellH = down;
+    originX = area.x + (area.w - c * cellW) / 2;
+    originY = area.y + (area.h - r * cellH) / 2;
+    lift();
+    fill(area.x, area.y, area.w, area.h, PALETTE[0]);
+    repaint();
+}
+void Vga::setArea(const Rect& r) {
+    // Another area may want other letters, unless somebody chose a size.
+    bool usual = fontIndex == usualFont();
+    area = r;
+    useFont(usual ? usualFont() : fontIndex);
+}
+static uint32_t* blank(size_t n) {
+    uint32_t* p = static_cast<uint32_t*>(kmallocAny(n * 4));
+    for (size_t i = 0; p && i < n; i++) p[i] = ' ' | 7u << 16;
+    return p;
+}
+// Every grid gets another size. What was in it stays, up to the new width.
+bool Vga::resize(int c, int r) {
+    if (c == cols && r == rows && shown != g_textShown) return true;
+    if (c < 20 || r < 5) return false;
+    size_t n = static_cast<size_t>(c) * static_cast<size_t>(r);
+    uint32_t *fresh[8] = {}, *glass = blank(n);
+    bool ok = glass != nullptr;
+    for (int i = 0; i < 8; i++) if (grids[i] && !(fresh[i] = blank(n))) ok = false;
+    if (!ok) { kfree(glass); for (uint32_t* f : fresh) kfree(f); return false; }
+    uint32_t keep = static_cast<uint32_t>(heapStats().total / 32 / (static_cast<uint32_t>(c) * 4));
+    if (keep > 5000) keep = 5000;
+    for (int k = 0; k < 8; k++) if (Grid* q = grids[k]) {
+        uint32_t* l = fresh[k];
+        uint32_t* h = static_cast<uint32_t*>(kmallocAny(static_cast<size_t>(keep) * static_cast<size_t>(c) * 4));
+        int newY = q->y < r ? q->y : r - 1;
+        auto copy = [&](uint32_t* to, int row) { // row: as for lineAt
+            const uint32_t* from = row >= rows || row < -q->historyCount ? nullptr : lineAt(q, row);
+            for (int i = 0; i < c; i++) to[i] = from && i < cols ? from[i] : (' ' | 7u << 16);
+        };
+        q->viewBack = 0;
+        q->marked = false;
+        for (int i = 0; i < r; i++) copy(l + i * c, q->y - newY + i);
+        int count = 0;
+        if (h) {
+            count = q->historyCount + q->y - newY;
+            if (count < 0) count = 0;
+            if (count > static_cast<int>(keep)) count = static_cast<int>(keep);
+            for (int i = 0; i < count; i++) copy(h + i * c, q->y - newY - count + i);
+        }
+        if (q->live != g_textLive) kfree(q->live);
+        kfree(q->history);
+        q->live = l; q->history = h;
+        q->historyLines = h ? static_cast<int>(keep) : 0;
+        q->historyCount = count;
+        q->historyNext = q->historyLines ? count % q->historyLines : 0;
+        q->y = newY;
+        if (q->x > c) q->x = c;
+    }
+    if (shown != g_textShown) kfree(shown);
+    shown = glass;
+    cols = c; rows = r;
+    return true;
+}
+bool Vga::addGrid(Grid* q) {
+    memset(q, 0, sizeof(*q));
+    q->attribute = 7u << 16;
+    q->cursor = true;
+    q->live = blank(static_cast<size_t>(cols) * static_cast<size_t>(rows));
+    if (!q->live) return false;
+    uint32_t keep = static_cast<uint32_t>(heapStats().total / 32 / (static_cast<uint32_t>(cols) * 4));
+    if (keep > 5000) keep = 5000;
+    q->history = static_cast<uint32_t*>(kmallocAny(static_cast<size_t>(keep) * static_cast<size_t>(cols) * 4));
+    q->historyLines = q->history ? static_cast<int>(keep) : 0;
+    for (Grid*& at : grids) if (!at) { at = q; return true; }
+    removeGrid(q);
+    return false;
+}
+void Vga::removeGrid(Grid* q) {
+    for (Grid*& at : grids) if (at == q) at = nullptr;
+    if (front == q) front = nullptr;
+    if (q->live != g_textLive) kfree(q->live);
+    kfree(q->history);
+    q->live = q->history = nullptr;
+    q->historyLines = q->historyCount = q->historyNext = 0;
+}
+bool Vga::zoom(int step) {
+    if (!base) return false;
+    int i = step ? fontIndex + step : usualFont();
+    if (i < 0 || i >= FONT_COUNT || i == fontIndex || area.w / (FONTS[i].w * FONTS[i].scale) < 60) return false;
+    useFont(i);
+    return fontIndex == i;
+}
+
+// ---------------------------------------------------------------------------
+// The grid
+// ---------------------------------------------------------------------------
+const uint32_t* Vga::lineAt(const Grid* q, int row) const {
+    return row >= 0 ? q->live + row * cols : q->history + ((q->historyNext + row + q->historyLines) % q->historyLines) * cols;
+}
+void Vga::erase(int fromX, int fromY, int toX, int toY) {
+    for (int i = fromY * cols + fromX; i < toY * cols + toX && i < rows * cols; i++) g->live[i] = ' ' | g->attribute;
+    if (g == front) dirty = true;
+}
+void Vga::clear() { erase(0, 0, 0, rows); g->x = g->y = 0; }
+void Vga::set_xy(int newX, int newY) {
+    if (newX >= 0 && newX < cols && newY >= 0 && newY < rows) { g->x = newX; g->y = newY; }
+    dirty = true;
+}
+void Vga::scroll() {
+    if (g->historyLines) {
+        memcpy(g->history + g->historyNext * cols, g->live, static_cast<size_t>(cols) * 4);
+        g->historyNext = (g->historyNext + 1) % g->historyLines;
+        if (g->historyCount < g->historyLines) g->historyCount++;
+    }
+    g->scrolled++;
+    memmove(g->live, g->live + cols, static_cast<size_t>(cols * (rows - 1)) * 4);
+    g->y = rows - 1;
+    erase(0, g->y, 0, rows);
+}
+void Vga::putChar(uint32_t c) {
+    if (g == front) { endView(); dirty = true; }
+    if (c == '\r') { g->x = 0; return; }
+    if (c == '\b') { if (g->x > 0) g->x--; return; }
+    if (c == '\t') { do putChar(' '); while (g->x % 8 && g->x < cols); return; }
+    if (c == '\n') { g->x = 0; if (++g->y >= rows) scroll(); return; }
+    if (c < 0x20 || c == 0x7F) return;
+    if (c > 0xFFFF) c = '?';
+    if (g->x >= cols) { g->x = 0; g->y++; }
+    if (g->y >= rows) scroll();
+    g->live[g->y * cols + g->x++] = c | g->attribute;
+}
+void Vga::view(int n) {
+    if (!front) return;
+    Grid* g = front;
+    g->viewBack += n;
+    if (g->viewBack > g->historyCount) g->viewBack = g->historyCount;
+    if (g->viewBack < 0) g->viewBack = 0;
+    dirty = true;
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+uint32_t Vga::device(uint32_t rgb) const {
+    return (rgb >> 16 & 255) << redShift | (rgb >> 8 & 255) << 8 | (rgb & 255) << blueShift;
+}
+void Vga::pixel(int px, int py, uint32_t rgb) {
+    if (px < clip.x || py < clip.y || px >= clip.x + clip.w || py >= clip.y + clip.h) return;
+    volatile uint8_t* p = base + static_cast<uint32_t>(py) * pitch + static_cast<uint32_t>(px) * bytes;
+    uint32_t v = device(rgb);
+    if (bytes == 4) *reinterpret_cast<volatile uint32_t*>(p) = v;
+    else { p[0] = static_cast<uint8_t>(v); p[1] = static_cast<uint8_t>(v >> 8); p[2] = static_cast<uint8_t>(v >> 16); }
+}
+void Vga::fill(int px, int py, int w, int h, uint32_t rgb) {
+    int x1 = px + w < clip.x + clip.w ? px + w : clip.x + clip.w, y1 = py + h < clip.y + clip.h ? py + h : clip.y + clip.h;
+    for (int j = py > clip.y ? py : clip.y; j < y1; j++) for (int i = px > clip.x ? px : clip.x; i < x1; i++) pixel(i, j, rgb);
+}
+void Vga::blit(int px, int py, int w, int h, const uint32_t* from, int stride) {
+    int x0 = px > clip.x ? px : clip.x, x1 = px + w < clip.x + clip.w ? px + w : clip.x + clip.w, y1 = py + h < clip.y + clip.h ? py + h : clip.y + clip.h;
+    for (int y = py > clip.y ? py : clip.y; y < y1; y++) {
+        const uint32_t* s = from + static_cast<size_t>(y - py) * static_cast<size_t>(stride) + (x0 - px);
+        if (bytes == 4 && redShift == 16) {
+            volatile uint32_t* d = reinterpret_cast<volatile uint32_t*>(base + static_cast<uint32_t>(y) * pitch) + x0;
+            for (int x = x0; x < x1; x++) *d++ = *s++;
+        } else for (int x = x0; x < x1; x++) pixel(x, y, *s++);
+    }
+}
+// Slow on real hardware: only for edges and letters.
+uint32_t Vga::read(int px, int py) const {
+    const volatile uint8_t* p = base + static_cast<uint32_t>(py) * pitch + static_cast<uint32_t>(px) * bytes;
+    uint32_t v = bytes == 4 ? *reinterpret_cast<const volatile uint32_t*>(p) : static_cast<uint32_t>(p[0] | p[1] << 8 | p[2] << 16);
+    return (v >> redShift & 255) << 16 | (v & 0xFF00) | (v >> blueShift & 255);
+}
+void Vga::blend(int px, int py, uint32_t rgb, int alpha) {
+    if (alpha <= 0 || px < clip.x || py < clip.y || px >= clip.x + clip.w || py >= clip.y + clip.h) return;
+    if (alpha < 255) {
+        uint32_t under = read(px, py), v = 0;
+        for (int s = 0; s < 24; s += 8) v |= ((under >> s & 255) * static_cast<uint32_t>(255 - alpha) + (rgb >> s & 255) * static_cast<uint32_t>(alpha)) / 255 << s;
+        rgb = v;
+    }
+    pixel(px, py, rgb);
+}
+
+// An arrow: X edge, . inside.
+static const char* const ARROW[19] = {
+    "X", "XX", "X.X", "X..X", "X...X", "X....X", "X.....X", "X......X", "X.......X", "X........X",
+    "X.........X", "X......XXXXX", "X...X..X", "X..XX..X", "X.X  X..X", "XX   X..X", "X     X..X", "      X..X", "       XX"};
+static int pointerScale(uint32_t height) { return height >= 1500 ? 2 : 1; }
+void Vga::lift() {
+    if (!pointerDrawn) return;
+    pointerDrawn = false;
+    Rect was = clip;
+    clip = {0, 0, static_cast<int>(width), static_cast<int>(height)};
+    int k = pointerScale(height), n = 0;
+    for (int j = 0; j < 19 * k; j++) for (int i = 0; i < 12 * k; i++) pixel(pointerX + i, pointerY + j, under[n++]);
+    clip = was;
+}
+void Vga::drop() {
+    if (pointerDrawn || !pointerOn || !base) return;
+    pointerDrawn = true;
+    Rect was = clip;
+    clip = {0, 0, static_cast<int>(width), static_cast<int>(height)};
+    int k = pointerScale(height), n = 0;
+    for (int j = 0; j < 19 * k; j++) for (int i = 0; i < 12 * k; i++) {
+        int px = pointerX + i, py = pointerY + j;
+        under[n++] = px < clip.w && py < clip.h ? read(px, py) : 0;
+    }
+    for (int j = 0; j < 19 * k; j++) for (int i = 0; ARROW[j / k][i / k]; i++) if (ARROW[j / k][i / k] != ' ') pixel(pointerX + i, pointerY + j, ARROW[j / k][i / k] == 'X' ? 0x10141B : 0xFFFFFF);
+    clip = was;
+}
+void Vga::movePointer(int px, int py) {
+    if (px == pointerX && py == pointerY && pointerOn == pointerDrawn) return;
+    lift();
+    pointerX = px; pointerY = py;
+    drop();
+}
+bool Vga::cellAt(int px, int py, int* col, int* row) const {
+    int c = (px - originX) / cellW, r = (py - originY) / cellH;
+    bool in = px >= area.x && py >= area.y && px < area.x + area.w && py < area.y + area.h;
+    *col = px < originX || c < 0 ? 0 : c >= cols ? cols - 1 : c;
+    *row = py < originY || r < 0 ? 0 : r >= rows ? rows - 1 : r;
+    return in;
+}
+uint32_t Vga::markedCell(int64_t mark) const {
+    int row = static_cast<int>((mark >> 10) - front->scrolled), col = static_cast<int>(mark & 1023);
+    return row >= rows || row < -front->historyCount || col >= cols ? 0 : lineAt(front, row)[col];
+}
+void Vga::touch(const Rect& r) {
+    for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) {
+        int px = originX + i * cellW, py = originY + j * cellH;
+        if (px < r.x + r.w && px + cellW > r.x && py < r.y + r.h && py + cellH > r.y) shown[j * cols + i] = 0xFFFFFFFF;
+    }
+    dirty = true;
+}
+void Vga::repaint() {
+    for (int i = 0; i < cols * rows; i++) shown[i] = 0xFFFFFFFF;
+    dirty = true;
+}
+
+static int glyphOf(uint32_t c) {
+    if (c < 0x7F) return static_cast<int>(c - 0x20);
+    int lo = 0, hi = GLYPHS - 1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (FONT_CODES[m] == c) return m; if (FONT_CODES[m] < c) lo = m + 1; else hi = m - 1; }
+    return -1;
+}
+// Lines and blocks are drawn to the edges of the cell so that they join up.
+// Returns coverage, or -1 if the character is not one of them.
+static int shape(uint32_t c, int px, int py, int w, int h) {
+    if (c >= 0x2580 && c <= 0x2593) {
+        if (c == 0x2580) return py < h / 2 ? 15 : 0;
+        if (c <= 0x2588) return py >= h - static_cast<int>(c - 0x2580) * h / 8 ? 15 : 0;
+        if (c <= 0x258F) return px < static_cast<int>(0x2590 - c) * w / 8 ? 15 : 0;
+        if (c == 0x2590) return px >= w / 2 ? 15 : 0;
+        return c == 0x2591 ? 4 : c == 0x2592 ? 8 : 12;
+    }
+    static const struct { uint16_t code; uint8_t arms; } LINES[] = { // up 1, down 2, left 4, right 8
+        {0x2500, 12}, {0x2502, 3}, {0x250C, 10}, {0x2510, 6}, {0x2514, 9}, {0x2518, 5}, {0x251C, 11}, {0x2524, 7}, {0x252C, 14}, {0x2534, 13}, {0x253C, 15},
+        {0x256D, 10}, {0x256E, 6}, {0x256F, 5}, {0x2570, 9}};
+    for (auto& l : LINES) if (l.code == c) {
+        int t = h / 16 ? h / 16 : 1, mx = (w - t) / 2, my = (h - t) / 2;
+        bool inX = px >= mx && px < mx + t, inY = py >= my && py < my + t;
+        bool on = (inX && ((l.arms & 1 && py < my + t) || (l.arms & 2 && py >= my))) || (inY && ((l.arms & 4 && px < mx + t) || (l.arms & 8 && px >= mx)));
+        return on ? 15 : 0;
+    }
+    return -1;
+}
+void Vga::draw(int col, int row, uint32_t cell) {
+    static uint32_t ramp[16], rampOf = 0xFFFFFFFF;
+    if (rampOf != cell >> 16) {
+        rampOf = cell >> 16;
+        uint32_t f = colour(cell >> 16 & 255), b = colour(static_cast<uint8_t>(cell >> 24));
+        for (uint32_t i = 0; i < 16; i++) {
+            uint32_t v = 0;
+            for (int s = 0; s < 24; s += 8) v |= ((f >> s & 255) * i + (b >> s & 255) * (15 - i)) / 15 << s;
+            ramp[i] = device(v);
+        }
+    }
+    uint32_t c = cell & 0xFFFF;
+    int gw = cellW / scale, gh = cellH / scale, g = glyphOf(c);
+    bool drawn = c >= 0x2500 && c < 0x25A0 && shape(c, 0, 0, gw, gh) >= 0;
+    if (g < 0 && !drawn) g = glyphOf('?');
+    const uint8_t* bits = g_glyphs + (drawn ? 0 : g) * gw * gh;
+    for (int py = 0; py < gh; py++) {
+        uint32_t line[12];
+        for (int px = 0; px < gw; px++) line[px] = ramp[drawn ? shape(c, px, py, gw, gh) : bits[py * gw + px]];
+        for (int s = 0; s < scale; s++) {
+            volatile uint8_t* p = base + static_cast<uint32_t>(originY + row * cellH + py * scale + s) * pitch + static_cast<uint32_t>(originX + col * cellW) * bytes;
+            if (bytes == 4) {
+                volatile uint32_t* q = reinterpret_cast<volatile uint32_t*>(p);
+                for (int px = 0; px < gw; px++) for (int k = 0; k < scale; k++) *q++ = line[px];
+            } else for (int px = 0; px < gw; px++) for (int k = 0; k < scale; k++, p += 3) {
+                p[0] = static_cast<uint8_t>(line[px]); p[1] = static_cast<uint8_t>(line[px] >> 8); p[2] = static_cast<uint8_t>(line[px] >> 16);
             }
         }
     }
 }
-
-// Render one glyph at text cell (col,row), stretched to the detected panel.
-void Vga::fb_draw_char(char c, int col, int row) {
-    unsigned int fg = vga_palette[color & 0x0F];
-    unsigned int bg = vga_palette[(color >> 4) & 0x0F];
-    int idx = (unsigned char)c >= 0x20 && (unsigned char)c <= 0x7E
-              ? (unsigned char)c - 0x20 : 0;
-
-    // Map the fixed 80x25 character grid onto the full framebuffer using
-    // integer edge interpolation. This works for any detected width/height and
-    // consumes every pixel column/row, including widescreen modes.
-    int cell_l = ((col + 0) * (int)fb_width)  / VGA_WIDTH;
-    int cell_r = ((col + 1) * (int)fb_width)  / VGA_WIDTH;
-    int cell_t = ((row + 0) * (int)fb_height) / VGA_HEIGHT;
-    int cell_b = ((row + 1) * (int)fb_height) / VGA_HEIGHT;
-    int cell_w = cell_r - cell_l;
-    int cell_h = cell_b - cell_t;
-    if (cell_w <= 0 || cell_h <= 0) return;
-
-    for (int gy = 0; gy < 8; gy++) {
-        unsigned char bits = fb_font[idx][gy];
-        int py0 = cell_t + (gy * cell_h) / 8;
-        int py1 = cell_t + ((gy + 1) * cell_h) / 8;
-        if (py1 <= py0) py1 = py0 + 1;
-        for (int gx = 0; gx < 8; gx++) {
-            int px0 = cell_l + (gx * cell_w) / 8;
-            int px1 = cell_l + ((gx + 1) * cell_w) / 8;
-            if (px1 <= px0) px1 = px0 + 1;
-            unsigned int rgb = ((bits >> (7 - gx)) & 1) ? fg : bg;
-            fb_fill_rect(px0, py0, px1 - px0, py1 - py0, rgb);
+void Vga::flush() {
+    if (!dirty) return;
+    dirty = false;
+    const Grid* q = front;
+    if (!q || !q->live) return;
+    int cx = q->x < cols ? q->x : cols - 1, k = pointerScale(height);
+    int64_t from = q->markFrom < q->markTo ? q->markFrom : q->markTo, to = q->markFrom < q->markTo ? q->markTo : q->markFrom;
+    for (int r = 0; r < rows; r++) {
+        const uint32_t* line = lineAt(q, r - q->viewBack);
+        uint32_t* old = shown + r * cols;
+        int64_t mark = (q->scrolled + r - q->viewBack) * 1024;
+        for (int c = 0; c < cols; c++) {
+            uint32_t v = line[c];
+            if (q->marked && mark + c >= from && mark + c <= to) v = (v & 0xFFFF) | 15u << 16 | 24u << 24;
+            if (base && q->cursor && !q->viewBack && r == q->y && c == cx) v = (v & 0xFFFF) | 7u << 24; // a light block, dark letter
+            if (old[c] == v) continue;
+            if (base) {
+                int px = originX + c * cellW, py = originY + r * cellH;
+                bool covered = false;
+                for (const Rect& k : hole) if (k.w && px < k.x + k.w && px + cellW > k.x && py < k.y + k.h && py + cellH > k.y) covered = true;
+                if (covered) continue;
+                if (pointerDrawn && px < pointerX + 12 * k && px + cellW > pointerX && py < pointerY + 19 * k && py + cellH > pointerY) lift();
+                old[c] = v;
+                draw(c, r, v);
+                continue;
+            }
+            old[c] = v;
+            reinterpret_cast<volatile uint16_t*>(0xB8000)[r * cols + c] =
+                static_cast<uint16_t>(textCharacter(v & 0xFFFF) | (textColour(static_cast<uint8_t>(v >> 24)) & 7) << 12 | textColour(static_cast<uint8_t>(v >> 16)) << 8);
         }
     }
-}
-
-// Repaint the whole grid from the RAM mirror: one background fill, then only the
-// non-blank glyphs. Writes only, so scroll() never reads back from slow MMIO.
-void Vga::fb_render_all() {
-    int savedColor = color;
-    unsigned int bg = vga_palette[(savedColor >> 4) & 0x0F];
-    fb_fill_rect(0, 0, (int)fb_width, (int)fb_height, bg);
-    for (int r = 0; r < VGA_HEIGHT; r++) {
-        for (int cI = 0; cI < VGA_WIDTH; cI++) {
-            unsigned short cell = fb_cells[r][cI];
-            char ch = (char)(cell & 0xFF);
-            if (ch == ' ' || ch == 0) continue;   // background already painted
-            color = (cell >> 8) & 0xFF;
-            fb_draw_char(ch, cI, r);
-        }
-    }
-    color = savedColor;
-}
-
-// Clear the screen
-void Vga::clear() {
-    if (use_fb) {
-        unsigned short blank = (unsigned short)(' ' | (color << 8));
-        for (int r = 0; r < VGA_HEIGHT; r++)
-            for (int cI = 0; cI < VGA_WIDTH; cI++)
-                fb_cells[r][cI] = blank;
-        // Paint the entire panel (including the centering margins) in one pass.
-        fb_fill_rect(0, 0, (int)fb_width, (int)fb_height,
-                     vga_palette[(color >> 4) & 0x0F]);
-        x = 0; y = 0;
-        return;
-    }
-    for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT; ++i) {
-        vga_buffer[i] = (unsigned short)(' ' | (color << 8));
-    }
-    x = 0;
-    y = 0;
-}
-
-// Put a character at the current position
-void Vga::putChar(char c) {
-    if (c == '\n') {
-        x = 0;
-        y++;
-        if (y >= VGA_HEIGHT) scroll();
-        if (cursor_enabled) update_cursor();
-        return;
-    }
-    if (c == '\0') return;
-    if (x >= VGA_WIDTH) { x = 0; y++; }
-    if (y >= VGA_HEIGHT) scroll();
-
-    if (use_fb) {
-        fb_cells[y][x] = (unsigned short)(c | (color << 8));
-        fb_draw_char(c, x, y);
-    } else {
-        vga_buffer[y * VGA_WIDTH + x] = (unsigned short)(c | (color << 8));
-    }
-    x++;
-    if (cursor_enabled) update_cursor();
-}
-
-// Put a char at x, y on screen
-void Vga::putCharAt(char c, int px, int py) {
-    if (c == '\0') c = ' ';
-    if (px < 0) px = 0;
-    if (py < 0) py = 0;
-    if (px >= VGA_WIDTH)  px = VGA_WIDTH  - 1;
-    if (py >= VGA_HEIGHT) py = VGA_HEIGHT - 1;
-
-    if (use_fb) {
-        fb_cells[py][px] = (unsigned short)(c | (color << 8));
-        fb_draw_char(c, px, py);
-    } else {
-        vga_buffer[py * VGA_WIDTH + px] = (unsigned short)(c | (color << 8));
-    }
-    if (cursor_enabled) update_cursor();
-}
-
-// Get current X position
-int Vga::get_x() {
-    return x;
-}
-
-// Get current Y position
-int Vga::get_y() {
-    return y;
-}
-
-// Set cursor position
-void Vga::set_xy(int new_x, int new_y) {
-    // Enforce bounds
-    if (new_x >= 0 && new_x < VGA_WIDTH && new_y >= 0 && new_y < VGA_HEIGHT) {
-        x = new_x;
-        y = new_y;
-    }
-    if (cursor_enabled) update_cursor();
-}
-
-// Scroll the screen up one line
-void Vga::scroll() {
-    if (use_fb) {
-        // Shift the RAM grid up one row, blank the last row, then repaint from
-        // the grid. This avoids reading back from the framebuffer, which is the
-        // operation that made scrolling crawl on real hardware.
-        for (int r = 0; r < VGA_HEIGHT - 1; r++)
-            for (int cI = 0; cI < VGA_WIDTH; cI++)
-                fb_cells[r][cI] = fb_cells[r + 1][cI];
-        unsigned short blank = (unsigned short)(' ' | (color << 8));
-        for (int cI = 0; cI < VGA_WIDTH; cI++)
-            fb_cells[VGA_HEIGHT - 1][cI] = blank;
-        fb_render_all();
-        x = 0; y = VGA_HEIGHT - 1;
-        return;
-    }
-    for (int row = 0; row < VGA_HEIGHT - 1; ++row) {
-        for (int col = 0; col < VGA_WIDTH; ++col) {
-            vga_buffer[row * VGA_WIDTH + col] = vga_buffer[(row + 1) * VGA_WIDTH + col];
-        }
-    }
-    int last = (VGA_HEIGHT - 1) * VGA_WIDTH;
-    for (int col = 0; col < VGA_WIDTH; ++col) {
-        vga_buffer[last + col] = (unsigned short)(' ' | (color << 8));
-    }
-    x = 0;
-    y = VGA_HEIGHT - 1;
-}
-
-// Set text color
-void Vga::set_color(int new_color) {
-    color = new_color;
-}
-
-// Update cursor follow inputs
-void Vga::update_cursor() {
-    if (!cursor_enabled || use_fb) return;
-    unsigned short pos = y * 80 + x;
-    outb(0x3D4, 0x0F);
-    outb(0x3D5, (unsigned char)(pos & 0xFF));
-    outb(0x3D4, 0x0E);
-    outb(0x3D5, (unsigned char)((pos >> 8) & 0xFF));
-}
-
-void Vga::set_cursor_enabled(bool enabled) {
-    cursor_enabled = enabled;
-    if (use_fb) return;
-    if (!enabled) {
-        // VGA hardware cursor disable: set bit 5 in cursor-start register.
-        outb(0x3D4, 0x0A);
-        outb(0x3D5, 0x20);
-    } else {
-        // Restore a normal text-mode cursor shape, then move it to x/y.
-        outb(0x3D4, 0x0A);
-        outb(0x3D5, 0x0E);
-        outb(0x3D4, 0x0B);
-        outb(0x3D5, 0x0F);
-        update_cursor();
-    }
-}
-
-void Vga::force_update_cursor() {
-    bool prev = cursor_enabled;
-    cursor_enabled = true;
-    // Directly update cursor position
-    unsigned short pos = y * 80 + x;
-    outb(0x3D4, 0x0F);
-    outb(0x3D5, (unsigned char)(pos & 0xFF));
-    outb(0x3D4, 0x0E);
-    outb(0x3D5, (unsigned char)((pos >> 8) & 0xFF));
-    cursor_enabled = prev;
+    drop();
+    if (base) return;
+    uint32_t at = q->cursor && !q->viewBack ? static_cast<uint32_t>(q->y * cols + cx) : 0xFFFF; // hardware cursor
+    outb(0x3D4, 0x0A); outb(0x3D5, 0x0E);
+    outb(0x3D4, 0x0B); outb(0x3D5, 0x0F);
+    outb(0x3D4, 0x0F); outb(0x3D5, static_cast<uint8_t>(at));
+    outb(0x3D4, 0x0E); outb(0x3D5, static_cast<uint8_t>(at >> 8));
 }

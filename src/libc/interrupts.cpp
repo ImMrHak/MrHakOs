@@ -1,8 +1,19 @@
+#include <sound.hpp>
+#include <shell.hpp>
+#include <console.hpp>
+#include <desktop.hpp>
+#include <task.hpp>
+#include <usb.hpp>
 #include <interrupts.hpp>
+#include <acpi.hpp>
+#include <cpu.hpp>
+#include <shell.hpp>
 #include <stdint.h>
 #include <io.hpp>
 #include <serial.hpp>
 #include <memory.hpp>
+#include <heap.hpp>
+#include <pci.hpp>
 
 #if defined(__x86_64__)
 // 64-bit IDT entry format
@@ -21,7 +32,8 @@ struct IDTDesc64 {
     uint64_t base;
 } __attribute__((packed));
 
-static IDTEntry64 idt64[256];
+// Page-aligned and exactly one page long, so it can be sealed read-only alone.
+static IDTEntry64 idt64[256] __attribute__((aligned(4096)));
 static IDTDesc64 idtDesc64;
 #else
 // 32-bit IDT entry format
@@ -38,16 +50,19 @@ struct IDTDesc32 {
     uint32_t base;
 } __attribute__((packed));
 
-static IDTEntry32 idt32[256];
+// Page-aligned and padded to a full page, so it can be sealed read-only alone.
+static IDTEntry32 idt32[512] __attribute__((aligned(4096)));
 static IDTDesc32 idtDesc32;
 #endif
 
 // Keyboard character queue and state. The queue prevents quick USB legacy
 // bursts from overwriting the single previous key before the terminal loop runs.
-static volatile char key_queue[64];
-static volatile uint8_t key_head = 0;
-static volatile uint8_t key_tail = 0;
+// There is one queue for each terminal; see console.hpp.
+static volatile bool alt_pressed = false;
 volatile bool shift_pressed = false;
+static volatile bool ctrl_pressed = false;
+static volatile bool caps_lock = false;
+static bool g_background = false;
 static volatile bool extended_scancode = false;
 static volatile uint32_t g_keyboard_irq_scancodes = 0;
 static volatile uint32_t g_keyboard_polled_scancodes = 0;
@@ -58,7 +73,7 @@ static volatile bool g_keyboard_irq_seen = false;
 
 // Keyboard scan code mapping (US layout) - Regular keys
 const char scancode_to_ascii[128] = {
-    0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
+    0, 27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
     '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
     0, 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`',
     0, '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0,
@@ -68,7 +83,7 @@ const char scancode_to_ascii[128] = {
 
 // Keyboard scan code mapping (US layout) - Shifted keys
 const char scancode_to_ascii_shifted[128] = {
-    0, 0, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b',
+    0, 27, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b',
     '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n',
     0, 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~',
     0, '|', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0,
@@ -82,7 +97,8 @@ extern "C" void isr_keyboard();
 
 // Handlers array and APIs (shared interface)
 typedef void (*handler_t)(void);
-handler_t irq_handlers[16] = { 0 };
+// Padded to its own page so seal() can make it read-only with the IDT.
+handler_t irq_handlers[4096 / sizeof(handler_t)] __attribute__((aligned(4096))) = { 0 };
 static volatile uint32_t g_timer_ticks = 0;
 // Set true once we have observed the PIT IRQ0 advance g_timer_ticks. Until then
 // idle paths must busy-wait instead of HLT, because a machine that never raises
@@ -131,7 +147,7 @@ void Interrupts::setupIDT() {
     for (int i = 0; i < 256; i++) {
         setIDTEntry32(i, 0, 0);
     }
-    idtDesc32.limit = sizeof(idt32) - 1;
+    idtDesc32.limit = 256 * sizeof(IDTEntry32) - 1;
     idtDesc32.base  = (uint32_t)&idt32;
 #endif
 }
@@ -165,6 +181,20 @@ void Interrupts::registerHandler(uint8_t irq, void (*handler)(void)) {
     irq_handlers[irq] = handler;
 }
 
+bool Interrupts::seal() {
+#if defined(__x86_64__)
+    uintptr_t idt = reinterpret_cast<uintptr_t>(idt64);
+#else
+    uintptr_t idt = reinterpret_cast<uintptr_t>(idt32);
+#endif
+    uintptr_t table = reinterpret_cast<uintptr_t>(irq_handlers);
+    bool ok = sealKernelPages(idt, idt + 4096) && sealKernelPages(table, table + 4096);
+    if (ok) markIdtSealed();
+    Serial::writeString(ok ? "[kernel] IDT and IRQ table sealed read-only\n"
+                           : "[kernel] WARNING: could not seal IDT\n");
+    return ok;
+}
+
 static void initPIT() {
     uint32_t divisor = 1193182u / PIT_HZ;
     outb(0x43, 0x36); // channel 0, low/high byte, mode 3 square wave
@@ -172,18 +202,86 @@ static void initPIT() {
     outb(0x40, static_cast<uint8_t>((divisor >> 8) & 0xFF));
 }
 
-static void enqueueKey(char key) {
-    if (key == 0) {
-        return;
-    }
-    uint8_t next = static_cast<uint8_t>((key_head + 1) & 63);
-    if (next == key_tail) {
-        // Queue full: drop the newest key rather than corrupting the buffer.
-        return;
-    }
-    key_queue[key_head] = key;
-    key_head = next;
+void consolePush(Console* c, char key) {
+    if (key == 0) return;
+    uint8_t next = static_cast<uint8_t>(c->head + 1);
+    if (next == c->tail) return; // full: drop the newest key
+    c->keys[c->head] = key;
+    c->head = next;
 }
+static void enqueueKey(char key) { consolePush(g_front, key); }
+
+// Control characters 1-26 as key codes. Some already have a meaning as editing
+// keys; the rest move up to KEY_CTRL so they never collide with SpecialKey.
+static char controlKey(char c) {
+    switch (c) {
+        case 1: return KEY_HOME;          // ^A
+        case 5: return KEY_END;           // ^E
+        case 8: return '\b';
+        case 9: return '\t';
+        case 10: case 13: return '\n';
+        default: return static_cast<char>(KEY_CTRL + c);
+    }
+}
+
+void allowSuspend(bool on) { Console* c = console(); if (taskCurrent() == c->foreground) { c->maySuspend = on; c->suspend = false; } }
+// Only where the task holds nothing that others need.
+static void suspendIfAsked() {
+    Task* t = taskCurrent();
+    Console* c = console();
+    if (!c->suspend || t != c->foreground || t->held || g_noSwitch) return;
+    c->suspend = false;
+    shellSuspend();
+}
+
+void pushKey(char key) {
+    if (key == static_cast<char>(KEY_CTRL + 26) && g_front->maySuspend) { g_front->suspend = true; return; }
+    if (key == static_cast<char>(KEY_CTRL + 3)) g_front->interrupted = true;
+    enqueueKey(key);
+}
+void serialKey(char c) {
+    // Terminals send ESC [ A for arrows and so on.
+    static uint8_t state = 0;
+    static char number = 0;
+    if (state == 1) { state = (c == '[' || c == 'O') ? 2 : 0; number = 0; if (state) return; }
+    if (state == 2) {
+        if (c >= '0' && c <= '9') { number = c; return; }
+        state = 0;
+        switch (c) {
+            case 'A': pushKey(KEY_UP); return;
+            case 'B': pushKey(KEY_DOWN); return;
+            case 'C': pushKey(KEY_RIGHT); return;
+            case 'D': pushKey(KEY_LEFT); return;
+            case 'H': pushKey(KEY_HOME); return;
+            case 'F': pushKey(KEY_END); return;
+            case '~': if (number == '3') pushKey(KEY_DEL); if (number == '5') pushKey(KEY_PGUP); if (number == '6') pushKey(KEY_PGDN); return;
+            default: return;
+        }
+    }
+    if (c & 0x80) return; // not ASCII; would collide with KEY_CTRL codes
+    if (c == 27) { state = 1; return; }
+    if (c == 127) pushKey('\b');
+    else if (c > 0 && c < 32) pushKey(controlKey(c));
+    else pushKey(c);
+}
+
+static void mousePut(uint8_t b);
+static void mousePoll();
+bool interruptRequested() {
+    termTick();
+    pollKeyboard();
+    Serial::pollConsole();
+    if (g_timer_live) taskSlice();
+    suspendIfAsked();
+    Task* t = taskCurrent();
+    if (t && t->killed) return true;
+    Console* c = console();
+    if (t != c->foreground) return false; // background jobs do not own the keyboard
+    return c->interrupted || c->closing || (g_background && keyWaiting());
+}
+void clearInterruptRequest() { console()->interrupted = false; }
+void setBackgroundWork(bool on) { g_background = on; }
+bool keyWaiting() { const Console* c = console(); return c->head != c->tail; }
 
 static bool processKeyboardScancode(uint8_t scancode) {
     if (scancode == 0xE0 || scancode == 0xE1) {
@@ -195,6 +293,10 @@ static bool processKeyboardScancode(uint8_t scancode) {
     // Map the make codes to special sentinels; ignore the 0x80 release variants.
     if (extended_scancode) {
         extended_scancode = false;
+        if (scancode == 0x1D || scancode == 0x9D) ctrl_pressed = scancode == 0x1D; // right Ctrl
+        if (scancode == 0x5B || scancode == 0x5C) { deskKey(DESK_MENU); return false; }
+        if (scancode == 0x49 && shift_pressed) { deskKey(DESK_BACK); return false; }
+        if (scancode == 0x51 && shift_pressed) { deskKey(DESK_FORWARD); return false; }
         if (scancode & 0x80) {
             return false;
         }
@@ -202,13 +304,18 @@ static bool processKeyboardScancode(uint8_t scancode) {
         switch (scancode) {
             case 0x48: special = KEY_UP;    break;
             case 0x50: special = KEY_DOWN;  break;
-            case 0x4B: special = KEY_LEFT;  break;
-            case 0x4D: special = KEY_RIGHT; break;
+            case 0x4B: special = alt_pressed ? static_cast<char>(KEY_BACK) : ctrl_pressed ? static_cast<char>(KEY_WORD_LEFT) : static_cast<char>(KEY_LEFT);   break;
+            case 0x4D: special = alt_pressed ? static_cast<char>(KEY_FORWARD) : ctrl_pressed ? static_cast<char>(KEY_WORD_RIGHT) : static_cast<char>(KEY_RIGHT); break;
             case 0x47: special = KEY_HOME;  break;
             case 0x4F: special = KEY_END;   break;
             case 0x49: special = KEY_PGUP;  break;
             case 0x51: special = KEY_PGDN;  break;
             case 0x53: special = KEY_DEL;   break;
+            case 0x1C: special = '\n';      break; // keypad Enter
+            case 0x35: special = '/';       break;
+            case 0x30: soundVolume(g_volume + 5, false); return false; // the keys for loudness
+            case 0x2E: soundVolume(g_volume - 5, g_mute); return false;
+            case 0x20: soundVolume(g_volume, !g_mute); return false;
             default:   return false;
         }
         enqueueKey(special);
@@ -223,12 +330,35 @@ static bool processKeyboardScancode(uint8_t scancode) {
         shift_pressed = false;
         return false;
     }
+    if (scancode == 0x1D || scancode == 0x9D) {
+        ctrl_pressed = scancode == 0x1D;
+        return false;
+    }
+    if (scancode == 0x38 || scancode == 0xB8) { alt_pressed = scancode == 0x38; return false; }
+    if (scancode == 0x57) { deskKey(DESK_FULL); return false; }                       // F11
+    if (ctrl_pressed && shift_pressed && scancode == 0x01 && deskKey(DESK_TASKS)) return false; // Ctrl+Shift+Esc
+    if (ctrl_pressed && scancode == 0x0F && deskKey(shift_pressed ? DESK_BEFORE : DESK_NEXT)) return false; // Ctrl+Tab
+    if (ctrl_pressed && scancode == 0x14 && deskKey(DESK_NEW)) return false;          // Ctrl+T
+    if (ctrl_pressed && alt_pressed && scancode == 0x26 && deskKey(DESK_LOCK)) return false; // Ctrl+Alt+L
+    if (alt_pressed && !ctrl_pressed && scancode >= 0x02 && scancode < 0x02 + CONSOLES && deskKey(DESK_TAB + scancode - 0x02)) return false;
+    if (scancode == 0x3A) caps_lock = !caps_lock;
     if (scancode & 0x80) {
         return false;
     }
 
     char key = shift_pressed ? scancode_to_ascii_shifted[scancode]
                              : scancode_to_ascii[scancode];
+    if (ctrl_pressed && (scancode == 0x0D || scancode == 0x4E)) key = static_cast<char>(KEY_BIGGER);
+    if (ctrl_pressed && (scancode == 0x0C || scancode == 0x4A)) key = static_cast<char>(KEY_SMALLER);
+    if (ctrl_pressed && scancode == 0x0B) key = static_cast<char>(KEY_USUAL);
+    char lower = static_cast<char>(key | 0x20);
+    if (lower >= 'a' && lower <= 'z') {
+        if (ctrl_pressed) {
+            pushKey(controlKey(static_cast<char>(lower & 0x1F)));
+            return true;
+        }
+        if (caps_lock) key = static_cast<char>(key ^ 0x20);
+    }
     enqueueKey(key);
     return key != 0;
 }
@@ -238,9 +368,12 @@ void Interrupts::init() {
     setupIDT();
     remapPIC();
 #if defined(__x86_64__)
+    bool own = faultStack();
+    for (int i = 0; i < 32; i++) if (void* at = faultEntry(i)) { setIDTEntry64(i, at, 0x8E); if (own) idt64[i].ist = 1; }
     setIDTEntry64(0x20, (void*)isr_timer, 0x8E);
     setIDTEntry64(0x21, (void*)isr_keyboard, 0x8E);
 #else
+    for (int i = 0; i < 32; i++) if (void* at = faultEntry(i)) setIDTEntry32(i, (uint32_t)at, 0x8E);
     setIDTEntry32(0x20, (uint32_t)isr_timer, 0x8E);
     setIDTEntry32(0x21, (uint32_t)isr_keyboard, 0x8E);
 #endif
@@ -258,6 +391,8 @@ extern "C" void isr_timer_handler() {
         rearmKernelMemoryProtection();
     }
     if (irq_handlers[0]) irq_handlers[0]();
+    soundTimer();
+    cpuTimerDone();
     outb(0x20, 0x20);
 }
 
@@ -266,23 +401,36 @@ extern "C" void isr_keyboard_handler() {
     // All echoing/editing happens later in the main loop when it drains the
     // queue. Doing slow VGA/serial work here previously allowed reentrancy and
     // produced duplicate characters.
-    uint8_t scancode = inb(0x60);
-    g_keyboard_irq_scancodes++;
-    g_keyboard_irq_seen = true;
-    processKeyboardScancode(scancode);
+    uint8_t status = inb(0x64), scancode = inb(0x60);
+    if (status != 0xFF && (status & 0x21) == 0x21) mousePut(scancode); // the mouse was faster than the key
+    else {
+        g_keyboard_irq_scancodes++;
+        g_keyboard_irq_seen = true;
+        processKeyboardScancode(scancode);
+    }
     outb(0x20, 0x20);
 }
 
 char getLastKey() {
-    if (key_head == key_tail) {
-        return 0;
+    Console* c = console();
+    if (c->head != c->tail) {
+        char k = c->keys[c->tail];
+        c->tail = static_cast<uint8_t>(c->tail + 1);
+        return k;
     }
-    char k = key_queue[key_tail];
-    key_tail = static_cast<uint8_t>((key_tail + 1) & 63);
-    return k;
+    if (c->paste) {
+        if (char k = c->paste[c->pasteAt]) { c->pasteAt++; return k; }
+        kfree(c->paste);
+        c->paste = nullptr;
+    }
+    return 0;
 }
 
+void keyboardScancode(uint8_t code) { processKeyboardScancode(code); }
+
 bool pollKeyboard() {
+    usbPoll();
+    mousePoll();
     // Once IRQ1 works, the ISR owns the data port; polling would double-read.
     if (g_keyboard_irq_seen) {
         return false;
@@ -296,9 +444,9 @@ bool pollKeyboard() {
         if ((status & 0x01) == 0) {
             break;
         }
-        // If AUX is set, this byte belongs to a PS/2 mouse; ignore it.
+        // If AUX is set, this byte belongs to a PS/2 mouse.
         if (status & 0x20) {
-            (void)inb(0x60);
+            mousePut(inb(0x60));
             continue;
         }
         uint8_t scancode = inb(0x60);
@@ -309,6 +457,166 @@ bool pollKeyboard() {
     }
     // The main loop drains the queue; do not process here.
     return handled;
+}
+
+// ---------------------------------------------------------------------------
+// PS/2 mouse or touchpad. Its bytes are fetched by polling: there is always
+// somebody waiting for keys, and the interrupt line stays off. Whoever reads the
+// port puts them into g_mouseIn. A touchpad can be slow, busy with a finger or
+// asleep when we first ask, so a task keeps asking until it answers.
+// ---------------------------------------------------------------------------
+static volatile bool g_mouse = false, g_mouseAsked = false; // it works; the task waits for answers
+static bool g_mouseWheel = false;
+static volatile uint8_t g_mouseIn[64], g_mouseHead = 0, g_mouseTail = 0;
+static uint8_t g_mousePart[4], g_mouseParts = 0;
+static uint32_t g_mouseMs = 0;
+static void taskSleep(uint32_t ms) { for (uint32_t t = timerMillis(); timerMillis() - t < ms;) cpuRelax(); }
+static uintptr_t keysOff() {
+    uintptr_t flags;
+    asm volatile("pushf; pop %0; cli" : "=r"(flags) : : "memory"); // the key interrupt reads the same port
+    return flags;
+}
+static void keysOn(uintptr_t flags) { if (flags & 0x200) asm volatile("sti" : : : "memory"); }
+static void mousePut(uint8_t b) {
+    uintptr_t flags = keysOff();
+    uint8_t next = (g_mouseHead + 1) & 63;
+    if (next != g_mouseTail) { g_mouseIn[g_mouseHead] = b; g_mouseHead = next; }
+    keysOn(flags);
+}
+static int mouseTake() {
+    uintptr_t flags = keysOff();
+    int b = -1;
+    if (g_mouseTail != g_mouseHead) { b = g_mouseIn[g_mouseTail]; g_mouseTail = (g_mouseTail + 1) & 63; }
+    keysOn(flags);
+    return b;
+}
+static void mouseByte(uint8_t b) {
+    if (timerMillis() - g_mouseMs > 100) g_mouseParts = 0; // out of step: start again
+    g_mouseMs = timerMillis();
+    if (!g_mouseParts && !(b & 8)) return;
+    g_mousePart[g_mouseParts++] = b;
+    if (g_mouseParts < (g_mouseWheel ? 4 : 3)) return;
+    g_mouseParts = 0;
+    const uint8_t* p = g_mousePart;
+    if (p[0] & 0xC0) return; // overflow
+    int wheel = g_mouseWheel ? static_cast<int8_t>(static_cast<uint8_t>(p[3] << 4)) >> 4 : 0;
+    deskMouse(p[1] - (p[0] & 0x10 ? 256 : 0), (p[0] & 0x20 ? 256 : 0) - p[2], p[0] & 7, -wheel);
+}
+static void mousePoll() {
+    for (int i = 0; i < 16 && g_keyboard_irq_seen; i++) { // else pollKeyboard() does it
+        uintptr_t flags = keysOff();
+        uint8_t status = inb(0x64);
+        bool mine = status != 0xFF && (status & 0x21) == 0x21;
+        if (mine) mousePut(inb(0x60));
+        keysOn(flags);
+        if (!mine) break;
+    }
+    if (g_mouseAsked) return;
+    for (int b; (b = mouseTake()) >= 0;) if (g_mouse) mouseByte(static_cast<uint8_t>(b));
+}
+// The next byte from the mouse, or -1.
+static int mouseHear(uint32_t ms) {
+    for (uint32_t t = timerMillis();;) {
+        pollKeyboard();
+        int b = mouseTake();
+        if (b >= 0) return b;
+        if (timerMillis() - t >= ms) return -1;
+        taskSleep(1);
+    }
+}
+static bool portFree() { // it takes a byte within some 20 ms
+    for (int i = 0; i < 20000; i++) if (!(inb(0x64) & 2)) return true;
+    return false;
+}
+// Movements that were still on their way may come before the answer.
+static bool mouseTell(uint8_t b) {
+    for (int tries = 0; tries < 3; tries++) {
+        while (mouseTake() >= 0) {}
+        uintptr_t flags = keysOff();
+        bool sent = portFree();
+        if (sent) { outb(0x64, 0xD4); sent = portFree(); }
+        if (sent) outb(0x60, b);
+        keysOn(flags);
+        if (!sent) return false;
+        int a = -1;
+        for (int i = 0; i < 40 && (a = mouseHear(250)) >= 0 && a != 0xFA && a != 0xFE; i++) {}
+        if (a == 0xFA) return true;
+        if (a < 0) return false;
+    }
+    return false;
+}
+// Switches the second port and its clock on.
+static void mousePort() {
+    uintptr_t flags = keysOff();
+    if (portFree()) outb(0x64, 0xA8);
+    int setup = -1;
+    if (portFree() && !(inb(0x64) & 1)) { // a key that waits there would be taken for the answer
+        outb(0x64, 0x20);
+        for (int i = 0; i < 20000 && setup < 0; i++) {
+            uint8_t s = inb(0x64);
+            if (!(s & 1)) continue;
+            uint8_t b = inb(0x60);
+            if (s & 0x20) mousePut(b); else setup = b;
+        }
+    }
+    if (setup >= 0 && setup & 0x20 && portFree()) {
+        outb(0x64, 0x60);
+        if (portFree()) outb(0x60, static_cast<uint8_t>(setup & ~0x20));
+    }
+    keysOn(flags);
+}
+static bool mouseSetup(bool reset) {
+    mousePort();
+    if (reset) {
+        if (!mouseTell(0xFF)) return false;
+        int b;
+        while ((b = mouseHear(1500)) >= 0 && b != 0xAA) {}
+        if (b < 0) return false;
+        mouseHear(100); // its number
+    } else mouseTell(0xF5); // quiet, please
+    if (!mouseTell(0xF6)) return false;
+    static const uint8_t KNOCK[] = {0xF3, 200, 0xF3, 100, 0xF3, 80}; // asks for a wheel
+    for (uint8_t k : KNOCK) mouseTell(k);
+    g_mouseWheel = mouseTell(0xF2) && mouseHear(100) == 3;
+    return mouseTell(0xF4);
+}
+static void mouseTask(void*) {
+    for (uint32_t tries = 0;; tries++) {
+        g_mouseAsked = true;
+        bool ok = mouseSetup(tries & 1);
+        g_mouseParts = 0;
+        g_mouse = ok;
+        g_mouseAsked = false;
+        if (ok) {
+            Serial::writeString(tries ? "[mouse] PS/2 mouse ready, not at the first try\n" : "[mouse] PS/2 mouse ready\n");
+            // One that starts anew by itself says AA 00 and then is silent.
+            while (!(g_mouseParts == 2 && g_mousePart[0] == 0xAA && !g_mousePart[1] && timerMillis() - g_mouseMs > 200)) taskSleep(500);
+            Serial::writeString("[mouse] the mouse started anew\n");
+            tries = 0;
+        } else if (!tries) {
+            PciDeviceInfo i2c;
+            Serial::writeString("[mouse] no answer from a PS/2 mouse yet; asking again\n");
+            if ((Pci::findClass(0x0C, 0x80, &i2c) || Pci::findClass(0x11, 0x80, &i2c)) && i2c.vendorId == 0x8086) {
+                Serial::writeString("[mouse] there is an I2C controller, "); Serial::writeHex16(i2c.deviceId);
+                Serial::writeString("; the touchpad may be there\n");
+            }
+        }
+        taskSleep(tries < 6 ? 500 : 10000);
+    }
+}
+void mouseStart() {
+    if (!g_timer_live || inb(0x64) == 0xFF) { Serial::writeString("[mouse] this machine has no PS/2 port\n"); return; }
+    taskStart(mouseTask, nullptr, "mouse", 16u << 10);
+}
+
+void rebootMachine() {
+    asm volatile("cli");
+    acpiReset();
+    for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) {}
+    outb(0x64, 0xFE);                    // keyboard controller reset line
+    for (volatile int i = 0; i < 1000000; i = i + 1) {}
+    outb(0xCF9, 0x06);                   // chipset reset
+    for (;;) asm volatile("hlt");
 }
 
 uint32_t keyboardPolledScancodes() { return g_keyboard_polled_scancodes; }
@@ -324,20 +632,23 @@ void calibrateTimerLiveness() {
     // a working timer ticks within ~1 ms, far inside this budget. If nothing
     // advances we leave g_timer_live false and keep busy-waiting everywhere.
     uint32_t start = g_timer_ticks;
-    for (volatile uint32_t i = 0; i < 20000000u; ++i) {
+    for (volatile uint32_t i = 0; i < 3000000u; ++i) {
         asm volatile("pause");
         if (g_timer_ticks != start) { g_timer_live = true; return; }
     }
-    g_timer_live = (g_timer_ticks != start);
+    g_timer_live = cpuTimerStart();
 }
 
 void cpuRelax() {
+    termTick();
+    suspendIfAsked();
     if (g_timer_live) {
-        // Sleep the core until the next interrupt (PIT fires every 1 ms, plus
-        // any keyboard/NIC IRQ). "sti; hlt" guarantees we never halt with
-        // interrupts masked, which would otherwise hang forever.
-        asm volatile("sti; hlt");
+        // Let another task run, or sleep until the next interrupt (the PIT
+        // fires every 1 ms) when all of them are waiting.
+        taskPause();
     } else {
+        taskYield();
+        soundTimer();
         // No confirmed timer IRQ: keep polling responsive without a tight spin.
         for (volatile int spin = 0; spin < 2000; ++spin) {
             asm volatile("pause");

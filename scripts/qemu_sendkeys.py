@@ -16,6 +16,19 @@ KEYS = {
     '>': 'shift-dot',
     '<': 'shift-comma',
     '=': 'equal',
+    '\t': 'tab',
+    '\b': 'backspace',
+    ',': 'comma',
+    ';': 'semicolon',
+    "'": 'apostrophe',
+    '`': 'grave_accent',
+    '[': 'bracket_left',
+    ']': 'bracket_right',
+    '\\': 'backslash',
+    '!': 'shift-1', '@': 'shift-2', '#': 'shift-3', '$': 'shift-4', '%': 'shift-5',
+    '^': 'shift-6', '&': 'shift-7', '*': 'shift-8', '(': 'shift-9', ')': 'shift-0',
+    '+': 'shift-equal', '"': 'shift-apostrophe', '~': 'shift-grave_accent',
+    '{': 'shift-bracket_left', '}': 'shift-bracket_right', '|': 'shift-backslash',
 }
 
 def key_for(ch: str) -> str:
@@ -23,6 +36,8 @@ def key_for(ch: str) -> str:
         return ch
     if 'A' <= ch <= 'Z':
         return 'shift-' + ch.lower()
+    if '\x01' <= ch <= '\x1a' and ch not in KEYS:
+        return 'ctrl-' + chr(ord(ch) + 96)
     if ch in KEYS:
         return KEYS[ch]
     raise SystemExit(f"Unsupported character for QEMU sendkey: {ch!r}")

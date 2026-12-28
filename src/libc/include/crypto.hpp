@@ -46,6 +46,12 @@ void sha1_update(Sha1Ctx* ctx, const uint8_t* data, uint32_t len);
 void sha1_final(Sha1Ctx* ctx, uint8_t out[20]);
 void sha1(const uint8_t* data, uint32_t len, uint8_t out[20]);
 
+// MD5 is broken; it exists only inside the TLS 1.0/1.1 key derivation.
+struct Md5Ctx { uint32_t state[4]; uint64_t length; uint8_t buffer[64]; };
+void md5_init(Md5Ctx* c);
+void md5_update(Md5Ctx* c, const uint8_t* data, uint32_t len);
+void md5_final(Md5Ctx* c, uint8_t out[16]);
+
 // ---------------------------------------------------------------------------
 // Random bytes. Uses RDRAND when the CPU advertises it, always mixed through a
 // SHA-256 DRBG that is also seeded from RDTSC samples and a running counter.
@@ -65,6 +71,10 @@ struct Aes128 {
     uint8_t roundKey[176]; // 11 * 16
 };
 
+// Any AES key size: the schedule needs 16 * (rounds + 1) bytes, at most 240.
+uint8_t aes_expand_key(const uint8_t* key, uint32_t keyLen, uint8_t* schedule); // returns rounds
+void aes_encrypt_block(const uint8_t* schedule, int rounds, const uint8_t in[16], uint8_t out[16]);
+void aes_decrypt_block(const uint8_t* schedule, int rounds, const uint8_t in[16], uint8_t out[16]);
 void aes128_init(Aes128* ctx, const uint8_t key[16]);
 void aes128_encrypt_block(const Aes128* ctx, const uint8_t in[16], uint8_t out[16]);
 
@@ -97,16 +107,12 @@ bool aes128_gcm_decrypt(const uint8_t key[16], const uint8_t iv[12],
                         const uint8_t tag[16], uint8_t* pt);
 
 // ---------------------------------------------------------------------------
-// HKDF-SHA256 (RFC 5869) and the TLS 1.2 PRF (RFC 5246, SHA-256 variant).
+// HKDF-SHA256 (RFC 5869).
 // ---------------------------------------------------------------------------
 void hkdf_sha256_extract(const uint8_t* salt, uint32_t saltLen,
                          const uint8_t* ikm, uint32_t ikmLen, uint8_t prk[32]);
 void hkdf_sha256_expand(const uint8_t prk[32], const uint8_t* info, uint32_t infoLen,
                         uint8_t* out, uint32_t outLen);
-void tls12_prf_sha256(const uint8_t* secret, uint32_t secretLen,
-                      const char* label, const uint8_t* seed, uint32_t seedLen,
-                      uint8_t* out, uint32_t outLen);
-
 // Constant-time compare of two equal-length buffers.
 bool crypto_equal(const uint8_t* a, const uint8_t* b, uint32_t len);
 

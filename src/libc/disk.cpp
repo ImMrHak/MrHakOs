@@ -25,8 +25,10 @@ static const uint8_t ATA_SR_IDX  = 0x02;
 static const uint8_t ATA_SR_ERR  = 0x01;
 
 // Commands
-static const uint8_t ATA_CMD_READ_SECTORS = 0x20;
-static const uint8_t ATA_CMD_IDENTIFY     = 0xEC;
+static const uint8_t ATA_CMD_READ_SECTORS  = 0x20;
+static const uint8_t ATA_CMD_WRITE_SECTORS = 0x30;
+static const uint8_t ATA_CMD_IDENTIFY      = 0xEC;
+static const uint8_t ATA_CMD_CACHE_FLUSH   = 0xE7;
 
 bool Disk::initialized = false;
 bool Disk::diskPresent = false;
@@ -138,6 +140,25 @@ void Disk::readSectorData(uint8_t* buf) {
     }
 }
 
+void Disk::writeSectorData(const uint8_t* buf) {
+    const uint16_t* wbuf = reinterpret_cast<const uint16_t*>(buf);
+    for (int i = 0; i < 256; i++) {
+        outw(ATA_DATA, wbuf[i]);
+    }
+}
+
+// After issuing a WRITE command the drive raises DRQ when it can accept data.
+// Some drives also raise DRDY between sectors; wait for the data window only.
+bool Disk::waitReadyToWrite() {
+    for (int timeout = 0; timeout < 30000; timeout++) {
+        uint8_t status = inb(ATA_STATUS);
+        if (status & ATA_SR_ERR) return false;
+        if (status & ATA_SR_DRQ) return true;
+        io_wait();
+    }
+    return false;
+}
+
 bool Disk::readSectors(uint32_t lba, uint8_t count, uint8_t* buf) {
     if (!diskPresent || count == 0 || count > 255 || !buf) return false;
 
@@ -173,4 +194,47 @@ bool Disk::readSectors(uint32_t lba, uint8_t count, uint8_t* buf) {
     }
 
     return true;
+}
+
+bool Disk::writeSectors(uint32_t lba, uint8_t count, const uint8_t* buf) {
+    if (!diskPresent || count == 0 || count > 255 || !buf) return false;
+
+    for (uint8_t s = 0; s < count; s++) {
+        uint32_t sector = lba + s;
+
+        // Wait for drive to be ready.
+        if (!waitBusy()) return false;
+
+        // Select master drive, LBA28.
+        outb(ATA_DRIVE, 0xE0 | static_cast<uint8_t>((sector >> 24) & 0x0F));
+        io_wait();
+
+        // Send parameters.
+        outb(ATA_FEATURES, 0);
+        outb(ATA_SECT_COUNT, 1);
+        outb(ATA_LBA_LO, static_cast<uint8_t>(sector & 0xFF));
+        outb(ATA_LBA_MID, static_cast<uint8_t>((sector >> 8) & 0xFF));
+        outb(ATA_LBA_HI, static_cast<uint8_t>((sector >> 16) & 0xFF));
+
+        // Issue write command.
+        outb(ATA_COMMAND, ATA_CMD_WRITE_SECTORS);
+        io_wait();
+
+        // Wait for the drive to accept data.
+        if (!waitReadyToWrite()) return false;
+
+        // Write 512 bytes.
+        writeSectorData(buf + (s * 512));
+
+        // Wait for the write to finish before the next sector.
+        if (!waitBusy()) return false;
+    }
+
+    // Flush the drive cache so the data survives a power loss.
+    if (!waitBusy()) return false;
+    outb(ATA_DRIVE, 0xE0);
+    io_wait();
+    outb(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
+    io_wait();
+    return waitBusy();
 }

@@ -1,8 +1,20 @@
 #include <serial.hpp>
+#include <interrupts.hpp>
 #include <io.hpp>
 
 uint16_t Serial::basePort = 0x3F8;
 bool Serial::initialized = false;
+bool Serial::console = false;
+
+// Ring buffer behind dmesg. Every line starts with a timestamp.
+static const uint32_t LOG_SIZE = 32768;
+static char g_log[LOG_SIZE];
+static uint32_t g_logPos = 0;
+static bool g_logWrapped = false, g_lineStart = true;
+static void logPut(char c) {
+    g_log[g_logPos++] = c;
+    if (g_logPos == LOG_SIZE) { g_logPos = 0; g_logWrapped = true; }
+}
 
 static const char* HEX = "0123456789ABCDEF";
 
@@ -36,20 +48,50 @@ static bool serialTransmitEmpty(uint16_t port) {
 }
 
 void Serial::writeChar(char c) {
-    if (!initialized) {
-        return;
+    if (g_lineStart) {
+        char stamp[] = "[    0.000] ";
+        uint32_t ms = timerMillis();
+        for (int i = 9; i > 0; i--) {
+            if (i == 6) continue;
+            if (ms == 0 && i < 5) break;
+            stamp[i] = static_cast<char>('0' + ms % 10);
+            ms /= 10;
+        }
+        for (int i = 0; stamp[i]; i++) logPut(stamp[i]);
     }
-    if (c == '\n') {
-        writeChar('\r');
-    }
-    while (!serialTransmitEmpty(basePort)) {
-        asm volatile("pause");
-    }
+    g_lineStart = c == '\n';
+    logPut(c);
+    // With a console on this port the log would be mixed into the session.
+    if (initialized && !console) send(c);
+}
+
+void Serial::send(char c) {
+    if (c == '\n') send('\r');
+    for (uint32_t spin = 0; spin < 1000000 && !serialTransmitEmpty(basePort); spin++) asm volatile("pause");
     outb(basePort, static_cast<uint8_t>(c));
 }
 
+void Serial::rawWrite(const char* data, uint32_t len) { if (initialized) for (uint32_t i = 0; i < len; i++) send(data[i]); }
+void Serial::consoleWrite(char c) { if (console) send(c); }
+
+void Serial::pollConsole() {
+    if (!initialized) return;
+    for (int i = 0; i < 64; i++) {
+        uint8_t status = inb(basePort + 5);
+        if (status == 0xFF || !(status & 1)) return; // 0xFF: no such port
+        char c = static_cast<char>(inb(basePort));
+        if (!console) { console = true; }
+        serialKey(c);
+    }
+}
+
+void Serial::readLog(const char** a, uint32_t* aLen, const char** b, uint32_t* bLen) {
+    *a = g_log + g_logPos; *aLen = g_logWrapped ? LOG_SIZE - g_logPos : 0;
+    *b = g_log; *bLen = g_logPos;
+}
+
 void Serial::writeString(const char* str) {
-    if (!initialized || !str) {
+    if (!str) {
         return;
     }
     for (int i = 0; str[i]; i++) {

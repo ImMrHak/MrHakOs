@@ -404,29 +404,36 @@ static const uint8_t AES_SBOX[256] = {
 };
 static const uint8_t AES_RCON[10] = {0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36};
 
-void aes128_init(Aes128* ctx, const uint8_t key[16]) {
-    uint8_t* rk = ctx->roundKey;
-    for (int i = 0; i < 16; i++) rk[i] = key[i];
-    for (int i = 16; i < 176; i += 4) {
-        uint8_t t0 = rk[i - 4], t1 = rk[i - 3], t2 = rk[i - 2], t3 = rk[i - 1];
-        if ((i & 15) == 0) {
-            uint8_t s0 = AES_SBOX[t1], s1 = AES_SBOX[t2], s2 = AES_SBOX[t3], s3 = AES_SBOX[t0];
-            t0 = static_cast<uint8_t>(s0 ^ AES_RCON[(i / 16) - 1]); t1 = s1; t2 = s2; t3 = s3;
+uint8_t aes_expand_key(const uint8_t* key, uint32_t keyLen, uint8_t* w) {
+    uint32_t nk = keyLen / 4, rounds = nk + 6;
+    for (uint32_t i = 0; i < keyLen; i++) w[i] = key[i];
+    for (uint32_t i = nk; i < 4 * (rounds + 1); i++) {
+        uint8_t v[4];
+        for (int j = 0; j < 4; j++) v[j] = w[4 * (i - 1) + j];
+        if (i % nk == 0) {
+            uint8_t first = v[0];
+            v[0] = static_cast<uint8_t>(AES_SBOX[v[1]] ^ AES_RCON[i / nk - 1]);
+            v[1] = AES_SBOX[v[2]]; v[2] = AES_SBOX[v[3]]; v[3] = AES_SBOX[first];
+        } else if (nk == 8 && i % nk == 4) {
+            for (int j = 0; j < 4; j++) v[j] = AES_SBOX[v[j]];
         }
-        rk[i]     = static_cast<uint8_t>(rk[i - 16] ^ t0);
-        rk[i + 1] = static_cast<uint8_t>(rk[i - 15] ^ t1);
-        rk[i + 2] = static_cast<uint8_t>(rk[i - 14] ^ t2);
-        rk[i + 3] = static_cast<uint8_t>(rk[i - 13] ^ t3);
+        for (int j = 0; j < 4; j++) w[4 * i + j] = static_cast<uint8_t>(w[4 * (i - nk) + j] ^ v[j]);
     }
+    return static_cast<uint8_t>(rounds);
 }
+
+void aes128_init(Aes128* ctx, const uint8_t key[16]) { aes_expand_key(key, 16, ctx->roundKey); }
 
 static uint8_t xtime(uint8_t x) { return static_cast<uint8_t>((x << 1) ^ ((x >> 7) * 0x1b)); }
 
 void aes128_encrypt_block(const Aes128* ctx, const uint8_t in[16], uint8_t out[16]) {
+    aes_encrypt_block(ctx->roundKey, 10, in, out);
+}
+
+void aes_encrypt_block(const uint8_t* rk, int rounds, const uint8_t in[16], uint8_t out[16]) {
     uint8_t s[16];
-    const uint8_t* rk = ctx->roundKey;
     for (int i = 0; i < 16; i++) s[i] = static_cast<uint8_t>(in[i] ^ rk[i]);
-    for (int round = 1; round <= 10; round++) {
+    for (int round = 1; round <= rounds; round++) {
         // SubBytes
         for (int i = 0; i < 16; i++) s[i] = AES_SBOX[s[i]];
         // ShiftRows (state is column-major: byte index = col*4 + row)
@@ -437,7 +444,7 @@ void aes128_encrypt_block(const Aes128* ctx, const uint8_t in[16], uint8_t out[1
         t[3]=s[15]; t[7]=s[3];  t[11]=s[7];  t[15]=s[11];
         for (int i = 0; i < 16; i++) s[i] = t[i];
         // MixColumns (skip on final round)
-        if (round != 10) {
+        if (round != rounds) {
             for (int c = 0; c < 4; c++) {
                 uint8_t* col = s + c * 4;
                 uint8_t a0 = col[0], a1 = col[1], a2 = col[2], a3 = col[3];
@@ -453,6 +460,73 @@ void aes128_encrypt_block(const Aes128* ctx, const uint8_t in[16], uint8_t out[1
         for (int i = 0; i < 16; i++) s[i] = static_cast<uint8_t>(s[i] ^ rkr[i]);
     }
     for (int i = 0; i < 16; i++) out[i] = s[i];
+}
+
+void aes_decrypt_block(const uint8_t* rk, int rounds, const uint8_t in[16], uint8_t out[16]) {
+    static uint8_t inverse[256];
+    if (!inverse[0]) for (int i = 0; i < 256; i++) inverse[AES_SBOX[i]] = static_cast<uint8_t>(i);
+    uint8_t s[16];
+    for (int i = 0; i < 16; i++) s[i] = static_cast<uint8_t>(in[i] ^ rk[rounds * 16 + i]);
+    for (int round = rounds - 1; round >= 0; round--) {
+        uint8_t t[16];
+        for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) t[((c + r) & 3) * 4 + r] = inverse[s[c * 4 + r]];
+        for (int i = 0; i < 16; i++) s[i] = static_cast<uint8_t>(t[i] ^ rk[round * 16 + i]);
+        if (!round) break;
+        for (int c = 0; c < 4; c++) { // InvMixColumns = MixColumns after this correction
+            uint8_t* a = s + c * 4;
+            uint8_t u = xtime(xtime(static_cast<uint8_t>(a[0] ^ a[2]))), v = xtime(xtime(static_cast<uint8_t>(a[1] ^ a[3])));
+            a[0] ^= u; a[1] ^= v; a[2] ^= u; a[3] ^= v;
+            uint8_t a0 = a[0], h = static_cast<uint8_t>(a[0] ^ a[1] ^ a[2] ^ a[3]);
+            a[0] = static_cast<uint8_t>(a[0] ^ h ^ xtime(static_cast<uint8_t>(a[0] ^ a[1])));
+            a[1] = static_cast<uint8_t>(a[1] ^ h ^ xtime(static_cast<uint8_t>(a[1] ^ a[2])));
+            a[2] = static_cast<uint8_t>(a[2] ^ h ^ xtime(static_cast<uint8_t>(a[2] ^ a[3])));
+            a[3] = static_cast<uint8_t>(a[3] ^ h ^ xtime(static_cast<uint8_t>(a[3] ^ a0)));
+        }
+    }
+    for (int i = 0; i < 16; i++) out[i] = s[i];
+}
+
+// ===========================================================================
+// MD5
+// ===========================================================================
+static void md5_block(uint32_t st[4], const uint8_t* p) {
+    static const uint8_t ROT[16] = {7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21};
+    static const uint32_t K[64] = {
+        0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+        0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+        0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+        0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391};
+    uint32_t w[16], a = st[0], b = st[1], c = st[2], d = st[3];
+    for (int i = 0; i < 16; i++) w[i] = p[4 * i] | (static_cast<uint32_t>(p[4 * i + 1]) << 8) | (static_cast<uint32_t>(p[4 * i + 2]) << 16) | (static_cast<uint32_t>(p[4 * i + 3]) << 24);
+    for (int i = 0; i < 64; i++) {
+        uint32_t f;
+        int g;
+        if (i < 16) { f = (b & c) | (~b & d); g = i; }
+        else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) & 15; }
+        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) & 15; }
+        else { f = c ^ (b | ~d); g = (7 * i) & 15; }
+        uint32_t t = d;
+        d = c; c = b;
+        b += rotl32(a + f + K[i] + w[g], ROT[(i / 16) * 4 + (i & 3)]);
+        a = t;
+    }
+    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+}
+void md5_init(Md5Ctx* c) { c->state[0] = 0x67452301; c->state[1] = 0xefcdab89; c->state[2] = 0x98badcfe; c->state[3] = 0x10325476; c->length = 0; }
+void md5_update(Md5Ctx* c, const uint8_t* d, uint32_t len) {
+    while (len--) {
+        c->buffer[c->length++ & 63] = *d++;
+        if (!(c->length & 63)) md5_block(c->state, c->buffer);
+    }
+}
+void md5_final(Md5Ctx* c, uint8_t out[16]) {
+    uint64_t bits = c->length * 8;
+    uint8_t b = 0x80;
+    md5_update(c, &b, 1);
+    b = 0;
+    while ((c->length & 63) != 56) md5_update(c, &b, 1);
+    for (int i = 0; i < 8; i++) { b = static_cast<uint8_t>(bits >> (8 * i)); md5_update(c, &b, 1); }
+    for (int i = 0; i < 16; i++) out[i] = static_cast<uint8_t>(c->state[i / 4] >> (8 * (i & 3)));
 }
 
 // ===========================================================================
@@ -589,7 +663,7 @@ bool aes128_gcm_decrypt(const uint8_t key[16], const uint8_t iv[12],
 }
 
 // ===========================================================================
-// HKDF-SHA256 and TLS 1.2 PRF
+// HKDF-SHA256
 // ===========================================================================
 void hkdf_sha256_extract(const uint8_t* salt, uint32_t saltLen,
                          const uint8_t* ikm, uint32_t ikmLen, uint8_t prk[32]) {
@@ -618,35 +692,6 @@ void hkdf_sha256_expand(const uint8_t prk[32], const uint8_t* info, uint32_t inf
         for (uint32_t i = 0; i < n; i++) out[off + i] = t[i];
         off += n;
         counter++;
-    }
-}
-
-void tls12_prf_sha256(const uint8_t* secret, uint32_t secretLen,
-                      const char* label, const uint8_t* seed, uint32_t seedLen,
-                      uint8_t* out, uint32_t outLen) {
-    // P_SHA256(secret, label || seed)
-    uint32_t labelLen = 0;
-    while (label[labelLen]) labelLen++;
-    uint8_t ls[64 + 256];
-    uint32_t lsLen = 0;
-    for (uint32_t i = 0; i < labelLen; i++) ls[lsLen++] = static_cast<uint8_t>(label[i]);
-    uint32_t sl = seedLen; if (sl > 256) sl = 256;
-    for (uint32_t i = 0; i < sl; i++) ls[lsLen++] = seed[i];
-
-    uint8_t a[32];
-    hmac_sha256(secret, secretLen, ls, lsLen, a); // A(1) = HMAC(secret, seed')
-    uint32_t off = 0;
-    while (off < outLen) {
-        uint8_t buf[32 + 64 + 256];
-        uint32_t p = 0;
-        for (int i = 0; i < 32; i++) buf[p++] = a[i];
-        for (uint32_t i = 0; i < lsLen; i++) buf[p++] = ls[i];
-        uint8_t block[32];
-        hmac_sha256(secret, secretLen, buf, p, block);
-        uint32_t n = outLen - off; if (n > 32) n = 32;
-        for (uint32_t i = 0; i < n; i++) out[off + i] = block[i];
-        off += n;
-        hmac_sha256(secret, secretLen, a, 32, a); // A(i+1) = HMAC(secret, A(i))
     }
 }
 

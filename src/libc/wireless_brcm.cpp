@@ -144,22 +144,6 @@ static const char* broadcomChipName(uint16_t deviceId) {
     return "Broadcom Wireless";
 }
 
-static void writeLE16(uint8_t* p, uint16_t v) {
-    p[0] = static_cast<uint8_t>(v);
-    p[1] = static_cast<uint8_t>(v >> 8);
-}
-
-static uint16_t readLE16(const uint8_t* p) {
-    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
-}
-
-static uint8_t* appendIe(uint8_t* p, uint8_t id, const uint8_t* data, uint8_t len) {
-    *p++ = id;
-    *p++ = len;
-    for (uint8_t i = 0; i < len; i++) *p++ = data[i];
-    return p;
-}
-
 // ---------------------------------------------------------------------------
 // BrcmDriver implementation
 // ---------------------------------------------------------------------------
@@ -490,85 +474,6 @@ uint16_t BrcmDriver::rxFrame(uint8_t* buf, uint16_t bufLen) {
         }
     }
     return 0;
-}
-
-void BrcmDriver::buildProbeRequest(uint8_t* frame, uint16_t& len) {
-    frame[0] = IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_PROBE_REQ;
-    frame[1] = 0;
-    frame[2] = 0; frame[3] = 0;
-    for (int i = 0; i < 6; i++) frame[4 + i] = 0xFF;
-    for (int i = 0; i < 6; i++) frame[10 + i] = eepromMac[i];
-    for (int i = 0; i < 6; i++) frame[16 + i] = 0xFF;
-    frame[22] = 0x00; frame[23] = 0x00;
-
-    uint8_t* ie = frame + 24;
-    ie = appendIe(ie, 0, nullptr, 0);
-    static const uint8_t rates[] = {0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24};
-    ie = appendIe(ie, 1, rates, sizeof(rates));
-    static const uint8_t extRates[] = {0x30, 0x48, 0x60, 0x6C};
-    ie = appendIe(ie, 50, extRates, sizeof(extRates));
-    static const uint8_t dsChan[] = {0};
-    ie = appendIe(ie, 3, dsChan, 1);
-    len = static_cast<uint16_t>(ie - frame);
-}
-
-void BrcmDriver::buildAuthFrame(uint8_t* frame, uint16_t& len, const uint8_t* bssid) {
-    frame[0] = IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_AUTH;
-    frame[1] = 0;
-    frame[2] = 0; frame[3] = 0;
-    for (int i = 0; i < 6; i++) frame[4 + i] = bssid[i];
-    for (int i = 0; i < 6; i++) frame[10 + i] = eepromMac[i];
-    for (int i = 0; i < 6; i++) frame[16 + i] = bssid[i];
-    frame[22] = 0x00; frame[23] = 0x00;
-    frame[24] = 0x00; frame[25] = 0x00;
-    frame[26] = 0x01; frame[27] = 0x00;
-    frame[28] = 0x00; frame[29] = 0x00;
-    len = 30;
-}
-
-void BrcmDriver::buildAssocRequest(uint8_t* frame, uint16_t& len, const AccessPoint* ap) {
-    frame[0] = IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_ASSOC_REQ;
-    frame[1] = 0;
-    frame[2] = 0; frame[3] = 0;
-    for (int i = 0; i < 6; i++) frame[4 + i] = ap->bssid[i];
-    for (int i = 0; i < 6; i++) frame[10 + i] = eepromMac[i];
-    for (int i = 0; i < 6; i++) frame[16 + i] = ap->bssid[i];
-    frame[22] = 0x00; frame[23] = 0x00;
-    frame[24] = 0x01; frame[25] = 0x00;
-    frame[26] = 0x0A; frame[27] = 0x00;
-
-    uint8_t* ie = frame + 28;
-    uint8_t ssidLen = 0;
-    while (ap->ssid[ssidLen] && ssidLen < 32) ssidLen++;
-    ie = appendIe(ie, 0, reinterpret_cast<const uint8_t*>(ap->ssid), ssidLen);
-    static const uint8_t rates[] = {0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24};
-    ie = appendIe(ie, 1, rates, sizeof(rates));
-    static const uint8_t extRates[] = {0x30, 0x48, 0x60, 0x6C};
-    ie = appendIe(ie, 50, extRates, sizeof(extRates));
-    len = static_cast<uint16_t>(ie - frame);
-}
-
-bool BrcmDriver::scan(AccessPoint* aps, uint8_t& apCount, uint8_t maxAps) {
-    if (!ready) return false;
-    apCount = 0;
-    Serial::writeString("[brcm] scan: Broadcom chips require firmware for active scanning\n");
-    (void)aps; (void)maxAps;
-    return false;
-}
-
-bool BrcmDriver::doWpa2Handshake(const AccessPoint* ap, const char* passphrase, uint8_t ptk[48]) {
-    (void)ap; (void)passphrase; (void)ptk;
-    Serial::writeString("[brcm] WPA2 handshake requires firmware\n");
-    return false;
-}
-
-bool BrcmDriver::connect(const AccessPoint* ap, const char* passphrase,
-                         uint8_t* outPtk, bool& isWpa2) {
-    if (!ready || !ap) return false;
-    (void)passphrase; (void)outPtk;
-    isWpa2 = false;
-    Serial::writeString("[brcm] connect: Broadcom chips require firmware for association\n");
-    return false;
 }
 
 void BrcmDriver::disconnect() {

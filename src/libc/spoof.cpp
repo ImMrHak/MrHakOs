@@ -1,11 +1,27 @@
 #include <spoof.hpp>
 #include <crypto.hpp>
 #include <serial.hpp>
+#include <disk.hpp>
+#include <string.hpp>
 
 static SystemSpoofProfile gProfile = {};
+static SpoofMode gMode = SPOOF_MODE_TEMPORARY;
+static bool gStoredPresent = false; // a valid identity was found on the disk
 
 // --- small local helpers (freestanding, no libc) ---------------------------
 static const char HEXL[] = "0123456789abcdef";
+
+// CRC-32 (IEEE 802.3 polynomial, same as zlib/zip). Used to detect a damaged
+// or half-written identity sector.
+static uint32_t crc32(const uint8_t* data, uint32_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ (0xEDB88320u & static_cast<uint32_t>(-(crc & 1u)));
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
 
 static void copyStr(char* dst, int cap, const char* src) {
     int i = 0;
@@ -58,6 +74,82 @@ static void makeUuidV4(char* out) {
         for (int d = 0; d < 4; d++) if (dashAfter[d] == i) out[p++] = '-';
     }
     out[p] = '\0';
+}
+
+// Fill in the mode-dependent part of the boot log. Called at the end of
+// initSystemSpoofer() after gProfile and gMode are settled.
+static void logIdentity(const char* origin) {
+    char macText[18];
+    spoofFormatMac(gProfile.mac, macText, sizeof(macText));
+    Serial::writeString(origin);
+    Serial::writeString("\n[spoof]   mode=");
+    Serial::writeString(gMode == SPOOF_MODE_PERMANENT ? "permanent (stored on disk)\n" : "temporary (fresh this boot)\n");
+    Serial::writeString("[spoof]   mac=");      Serial::writeString(macText);
+    Serial::writeString("\n[spoof]   host=");   Serial::writeString(gProfile.hostname);
+    Serial::writeString("\n[spoof]   vendor="); Serial::writeString(gProfile.manufacturer);
+    Serial::writeString(" product=");           Serial::writeString(gProfile.product);
+    Serial::writeString("\n[spoof]   serial="); Serial::writeString(gProfile.serial);
+    Serial::writeString("\n[spoof]   uuid=");   Serial::writeString(gProfile.uuid);
+    Serial::writeString("\n[spoof]   cpu=");    Serial::writeString(gProfile.cpuVendor);
+    Serial::writeString(" ");                   Serial::writeString(gProfile.cpuBrand);
+    Serial::writeString("\n[spoof]   bios=");   Serial::writeString(gProfile.biosVendor);
+    Serial::writeString(" ");                   Serial::writeString(gProfile.biosVersion);
+    Serial::writeString("\n[spoof]   board=");  Serial::writeString(gProfile.boardSerial);
+    Serial::writeString(" disk=");              Serial::writeString(gProfile.diskModel);
+    Serial::writeString(" sn=");                Serial::writeString(gProfile.diskSerial);
+    Serial::writeString("\n");
+}
+
+// --- persistent identity ----------------------------------------------------
+//
+// The identity lives on a reserved raw sector of the boot disk (SPOOF_SECTOR),
+// behind the kernel and firmware regions. The filesystem itself is RAM-only,
+// so this raw sector is the only place an identity can survive a reboot.
+// ----------------------------------------------------------------------------
+bool spoofSectorValid(const SpoofSector& s) {
+    static const uint8_t kMagic[8] = {'M','R','H','K','I','D','\0','\0'};
+    for (int i = 0; i < 8; i++) if (s.magic[i] != kMagic[i]) return false;
+    if (s.version != 1) return false;
+    if (s.size != sizeof(SystemSpoofProfile)) return false;
+    if (s.mode != SPOOF_MODE_TEMPORARY && s.mode != SPOOF_MODE_PERMANENT) return false;
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&s.profile);
+    return crc32(bytes, s.size) == s.checksum;
+}
+
+// Only a disk that holds this very kernel may be used. After a start from USB
+// the first disk is the computer's own, with somebody's files at that place.
+static bool ownDisk() {
+    if (!Disk::init() || !Disk::present()) return false;
+    uint8_t first[512];
+    return Disk::readSectors(1, 1, first) && memcmp(first, reinterpret_cast<const void*>(0x10000), sizeof(first)) == 0;
+}
+
+bool spoofLoadStored() {
+    if (!ownDisk()) return false;
+    SpoofSector sector = {};
+    if (!Disk::readSectors(SPOOF_SECTOR, SPOOF_SECTORS, reinterpret_cast<uint8_t*>(&sector))) return false;
+    if (!spoofSectorValid(sector)) return false;
+    memcpy(&gProfile, &sector.profile, sizeof(gProfile));
+    gProfile.ready = true;
+    gMode = static_cast<SpoofMode>(sector.mode);
+    gStoredPresent = true;
+    return true;
+}
+
+bool spoofStore(SpoofMode mode) {
+    if (!gProfile.ready) return false;
+    if (!ownDisk()) return false;
+    SpoofSector sector = {};
+    static const uint8_t kMagic[8] = {'M','R','H','K','I','D','\0','\0'};
+    memcpy(sector.magic, kMagic, 8);
+    sector.version = 1;
+    sector.mode = static_cast<uint32_t>(mode);
+    sector.size = sizeof(SystemSpoofProfile);
+    memcpy(&sector.profile, &gProfile, sizeof(gProfile));
+    sector.checksum = crc32(reinterpret_cast<const uint8_t*>(&sector.profile), sector.size);
+    if (!Disk::writeSectors(SPOOF_SECTOR, SPOOF_SECTORS, reinterpret_cast<const uint8_t*>(&sector))) return false;
+    gMode = mode;
+    return true;
 }
 
 void initSystemSpoofer() {
@@ -194,23 +286,64 @@ void initSystemSpoofer() {
     rng_bytes(reinterpret_cast<uint8_t*>(&gProfile.bootSeed), 4);
     gProfile.ready = true;
 
-    char macText[18];
-    spoofFormatMac(gProfile.mac, macText, sizeof(macText));
-    Serial::writeString("[spoof] new boot identity generated\n");
-    Serial::writeString("[spoof]   mac=");      Serial::writeString(macText);
-    Serial::writeString("\n[spoof]   host=");   Serial::writeString(gProfile.hostname);
-    Serial::writeString("\n[spoof]   vendor="); Serial::writeString(gProfile.manufacturer);
-    Serial::writeString(" product=");           Serial::writeString(gProfile.product);
-    Serial::writeString("\n[spoof]   serial="); Serial::writeString(gProfile.serial);
-    Serial::writeString("\n[spoof]   uuid=");   Serial::writeString(gProfile.uuid);
-    Serial::writeString("\n[spoof]   cpu=");    Serial::writeString(gProfile.cpuVendor);
-    Serial::writeString(" ");                   Serial::writeString(gProfile.cpuBrand);
-    Serial::writeString("\n[spoof]   bios=");   Serial::writeString(gProfile.biosVendor);
-    Serial::writeString(" ");                   Serial::writeString(gProfile.biosVersion);
-    Serial::writeString("\n[spoof]   board=");  Serial::writeString(gProfile.boardSerial);
-    Serial::writeString(" disk=");              Serial::writeString(gProfile.diskModel);
-    Serial::writeString(" sn=");                Serial::writeString(gProfile.diskSerial);
-    Serial::writeString("\n");
+    // Permanent mode: reuse the identity stored on the disk when it is there.
+    if (spoofLoadStored()) {
+        logIdentity("[spoof] stored identity loaded from disk");
+        return;
+    }
+    logIdentity("[spoof] new boot identity generated");
+}
+
+SpoofMode getSpoofMode() {
+    return gMode;
+}
+
+void spoofSetTemporary() {
+    if (gStoredPresent) {
+        // Erase the stored sector so the next boot generates a fresh identity.
+        SpoofSector empty = {};
+        empty.version = 1;
+        empty.mode = SPOOF_MODE_TEMPORARY;
+        empty.size = sizeof(SystemSpoofProfile);
+        empty.checksum = crc32(reinterpret_cast<const uint8_t*>(&empty.profile), empty.size);
+        if (ownDisk() &&
+            Disk::writeSectors(SPOOF_SECTOR, SPOOF_SECTORS, reinterpret_cast<const uint8_t*>(&empty))) {
+            gStoredPresent = false;
+        }
+    }
+    gMode = SPOOF_MODE_TEMPORARY;
+    Serial::writeString("[spoof] switched to a temporary identity: fresh on every boot\n");
+}
+
+bool spoofSetPermanent() {
+    if (!spoofStore(SPOOF_MODE_PERMANENT)) return false;
+    gStoredPresent = true;
+    char num[12];
+    uint32_t v = SPOOF_SECTOR;
+    int n = 0;
+    do { num[n++] = static_cast<char>('0' + (v % 10)); v /= 10; } while (v);
+    while (n < 11) num[n++] = '0';
+    num[n] = '\0';
+    // Reverse into num so the most significant digit is first.
+    for (int i = 0, j = n - 1; i < j; i++, j--) { char t = num[i]; num[i] = num[j]; num[j] = t; }
+    Serial::writeString("[spoof] identity stored on disk sector ");
+    Serial::writeString(num);
+    Serial::writeString("\n[spoof] this exact identity will be reused on every boot\n");
+    return true;
+}
+
+bool spoofClearPermanent() {
+    if (!ownDisk()) return false;
+    SpoofSector empty = {};
+    empty.version = 1;
+    empty.mode = SPOOF_MODE_TEMPORARY;
+    empty.size = sizeof(SystemSpoofProfile);
+    empty.checksum = crc32(reinterpret_cast<const uint8_t*>(&empty.profile), empty.size);
+    if (!Disk::writeSectors(SPOOF_SECTOR, SPOOF_SECTORS, reinterpret_cast<const uint8_t*>(&empty))) return false;
+    gStoredPresent = false;
+    gMode = SPOOF_MODE_TEMPORARY;
+    Serial::writeString("[spoof] stored identity erased from disk\n");
+    return true;
 }
 
 const SystemSpoofProfile& getSpoofProfile() {
@@ -304,17 +437,12 @@ static void eraseSignatureRegion(uintptr_t start, uintptr_t end,
     for (uintptr_t i = 0; i + len < (end - start); i++) {
         if (signatureMatch(base + i, sig, len)) {
             for (int j = 0; j < len; j++) base[i + j] = 0;
-            Serial::writeString("[spoof] erased real-hardware signature at ");
-            char hex[17];
-            // minimal hex of address
-            static const char H[] = "0123456789abcdef";
-            uintptr_t a = start + i;
-            for (int k = 7; k >= 0; k--) {
-                hex[k*2+1] = H[(a >> (k*4)) & 0xF];
-                hex[k*2]   = H[(a >> (k*4 + 4)) & 0xF];
-            }
-            hex[16] = '\0';
-            Serial::writeString(hex);
+            // The BIOS area is usually write-protected ROM shadow, where the
+            // write is silently dropped. Read back and report what happened.
+            Serial::writeString(signatureMatch(base + i, sig, len)
+                ? "[spoof] hardware signature is read-only, still present at 0x"
+                : "[spoof] erased real-hardware signature at 0x");
+            Serial::writeHex32(static_cast<uint32_t>(start + i));
             Serial::writeString("\n");
         }
     }
@@ -327,5 +455,5 @@ void blockRealHardwareReads() {
     eraseSignatureRegion(0x00080000, 0x0009FFFF, "_SM_", 4);
     eraseSignatureRegion(0x000F0000, 0x000FFFFF, "_SM_", 4);
     eraseSignatureRegion(0x000F0000, 0x000FFFFF, "_SM3_", 5);
-    Serial::writeString("[spoof] real-hardware identifier probes sanitized\n");
+    Serial::writeString("[spoof] SMBIOS signature scan done\n");
 }

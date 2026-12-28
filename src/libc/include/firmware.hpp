@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <heap.hpp>
 
 // Firmware loader for wireless (and other) drivers.
 // Firmware files are stored in the disk image after the kernel.
@@ -12,7 +13,8 @@
 static const uint32_t FIRMWARE_MAX_NAME_LEN = 48;
 
 // Maximum number of firmware files.
-static const uint32_t FIRMWARE_MAX_ENTRIES = 8;
+static const uint32_t FIRMWARE_MAX_ENTRIES = 48;
+static const uint32_t FIRMWARE_DIR_SECTORS = 6;
 
 // Maximum firmware size accepted by the directory loader.  Firmware is normally
 // streamed in chunks with read(), so large blobs do not need to live in the
@@ -22,7 +24,7 @@ static const uint32_t FIRMWARE_MAX_SIZE = 4 * 1024 * 1024;
 // Sector where the firmware directory is located.  Must stay behind the kernel
 // region (KERNEL_SECTORS in the Makefile).  Kept in sync with the same constant
 // in scripts/embed_firmware.py.
-static const uint32_t FIRMWARE_DIR_SECTOR = 720;
+static const uint32_t FIRMWARE_DIR_SECTOR = 2064;
 
 struct FirmwareEntry {
     char name[FIRMWARE_MAX_NAME_LEN];
@@ -58,6 +60,11 @@ public:
     // Get info about a firmware file without loading it.
     // Returns the size, or 0 if not found.
     static uint32_t getSize(const char* name);
+
+    // The whole file from the first place that has it: /lib/firmware/mediatek
+    // or /lib/firmware/intel in the RAM filesystem, the GRUB loader, or the disk image.
+    static bool loadAll(const char* name, Buffer& out);
+    static bool fromGrub;   // started by GRUB, so the loader may have left files
 
 private:
     static bool initialized;

@@ -20,6 +20,9 @@ class Interrupts{
     void setupIDT();
     void enable();
     void disable();
+    // Make the IDT and IRQ handler table read-only. Call once every handler is
+    // registered; a later registerHandler() would fault.
+    bool seal();
     void registerHandler(uint8_t irq, void (*handler)(void));
 };
 
@@ -34,10 +37,29 @@ enum SpecialKey {
     KEY_END   = 0x16,
     KEY_PGUP  = 0x17,
     KEY_PGDN  = 0x18,
-    KEY_DEL   = 0x7F
+    KEY_DEL   = 0x7F,
+    KEY_CTRL  = 0x80, // KEY_CTRL + n is Ctrl plus the n-th letter
+    KEY_BIGGER = 0xA1, KEY_SMALLER, KEY_USUAL, // Ctrl with + - 0
+    KEY_WORD_LEFT, KEY_WORD_RIGHT,             // Ctrl with an arrow
+    KEY_BACK, KEY_FORWARD,                     // Alt with an arrow
+    KEY_RESIZED                                // the terminal has another size: draw again
 };
 
 char getLastKey();
+bool keyWaiting();
+void pushKey(char key);
+void keyboardScancode(uint8_t code); // PC set 1, from any kind of keyboard
+void serialKey(char c); // one byte from the serial console
+// True once Ctrl+C was pressed. Long operations check this and give up.
+bool interruptRequested();
+void clearInterruptRequest();
+// While on, Ctrl+Z stops the foreground command instead of being a key.
+void allowSuspend(bool on);
+// While on, any key press also counts as an interrupt, so that work done while
+// the prompt is idle never makes the user wait.
+void setBackgroundWork(bool on);
+void mouseStart();                  // look for a PS/2 mouse
+void rebootMachine() __attribute__((noreturn));
 // Poll the i8042/8042-compatible keyboard data port. This is important on
 // real hardware/GRUB boots where USB legacy keyboard emulation may place USB
 // HID keystrokes in the PS/2-compatible controller but IRQ1 is not delivered.

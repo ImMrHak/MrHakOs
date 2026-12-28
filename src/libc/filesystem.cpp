@@ -1,457 +1,417 @@
 #include <filesystem.hpp>
+#include <clock.hpp>
 #include <string.hpp>
+#include <text.hpp>
 
-static inline void hidden_vga_touch(size_t cell) {
-    volatile unsigned short* vga = (unsigned short*)0xB8000;
-    vga[cell] = 0x0F20;
+FileSystem g_fs;
+Cred g_cred = {0, 0, true};
+
+static const uint32_t NAME_MAX_LEN = 255;
+static const char* const E_NOENT = "No such file or directory";
+static const char* const E_NOTDIR = "Not a directory";
+static const char* const E_ISDIR = "Is a directory";
+static const char* const E_EXIST = "File exists";
+static const char* const E_NOMEM = "Cannot allocate memory";
+static const char* const E_NAME = "File name too long";
+static const char* const E_BUSY = "Device or resource busy";
+static const char* const E_PERM = "Operation not permitted";
+static const char* const E_ACCES = "Permission denied";
+static const char* const E_NOSPC = "No space left on device";
+
+bool FileSystem::may(const Node* n, int want) {
+    if (g_cred.uid == 0) return !(want & X) || n->dir || (n->mode & 0111);
+    int bits = n->uid == g_cred.uid ? n->mode >> 6 : n->gid == g_cred.gid ? n->mode >> 3 : n->mode;
+    return (bits & want) == want;
 }
-
-// Custom implementation of operator new for our freestanding environment.
-void* operator new(size_t size) {
-    static char memory_pool[FS_MEMORY_POOL_SIZE];
-    static size_t next_free = 0;
-    hidden_vga_touch(41);
-
-    // Align allocation to 16 bytes for 64-bit safety.
-    next_free = (next_free + 15) & ~((size_t)15);
-
-    if (next_free + size > sizeof(memory_pool)) {
-        return nullptr;
-    }
-
-    void* ptr = &memory_pool[next_free];
-    next_free += size;
-    next_free = (next_free + 15) & ~((size_t)15);
-
-    return ptr;
-}
-
-void* operator new[](size_t size) {
-    return operator new(size);
-}
-
-// This simple bump allocator never frees individual allocations yet.
-void operator delete(void* ptr) noexcept {
-    (void)ptr;
-}
-
-void operator delete(void* ptr, size_t size) noexcept {
-    (void)ptr;
-    (void)size;
-}
-
-void operator delete[](void* ptr) noexcept {
-    (void)ptr;
-}
-
-void operator delete[](void* ptr, size_t size) noexcept {
-    (void)ptr;
-    (void)size;
-}
-
-// Global filesystem instance
-FileSystem* g_filesystem = nullptr;
-
-FileSystem::FileSystem() {
-    hidden_vga_touch(20);
-    root = nullptr;
-    hidden_vga_touch(22);
-    currentDirectory = nullptr;
-    hidden_vga_touch(23);
-    hidden_vga_touch(24);
-    hidden_vga_touch(21);
-    hidden_vga_touch(25);
+const char* FileSystem::missing() const { return denied ? E_ACCES : E_NOENT; }
+FsWalk::~FsWalk() {
+    if (--g_fs.walkers) return;
+    while (Node* n = g_fs.graveyard) { g_fs.graveyard = n->next; n->next = nullptr; g_fs.destroy(n); }
 }
 
 void FileSystem::init() {
-    hidden_vga_touch(42);
-    root = new FileSystemEntry;
-    hidden_vga_touch(43);
-    initEntry(root, "/", FS_TYPE_DIRECTORY, nullptr);
-    hidden_vga_touch(44);
-    currentDirectory = root;
-    hidden_vga_touch(45);
-    g_filesystem = this;
-    hidden_vga_touch(46);
-    hidden_vga_touch(47);
+    rootNode = cwdNode = nullptr;
+    nodes = 0;
+    walkers = 0;
+    graveyard = nullptr;
+    denied = false;
+    rootNode = addNode(nullptr, "/", true);
+    if (!rootNode) return;
+    rootNode->parent = rootNode;
+    setCwd(rootNode);
 }
 
-void FileSystem::initEntry(FileSystemEntry* entry, const char* name, FileType type, FileSystemEntry* parent) {
-    hidden_vga_touch(48);
-    // Copy name (with bounds checking)
-    size_t nameLen = strlen(name);
-    if (nameLen >= FS_MAX_NAME_LENGTH) {
-        nameLen = FS_MAX_NAME_LENGTH - 1;
+Node* FileSystem::lookup(const Node* dir, const char* name, uint32_t len) const {
+    for (Node* n = dir->child; n; n = n->next) {
+        uint32_t i = 0;
+        while (i < len && n->name[i] == name[i]) i++;
+        if (i == len && !n->name[i]) return n;
     }
-    
-    for (size_t i = 0; i < nameLen; i++) {
-        entry->name[i] = name[i];
-    }
-    entry->name[nameLen] = '\0';
-    
-    // Set type and parent
-    entry->type = type;
-    entry->parent = parent;
-    
-    // Initialize directory metadata only; avoid blanket zeroing children array
-    // We rely on childCount to control iteration and set children entries lazily.
-    if (type == FS_TYPE_DIRECTORY) {
-        entry->childCount = 0;
-    }
-    hidden_vga_touch(49);
+    return nullptr;
 }
 
-bool FileSystem::mkdir(const char* name) {
-    // Check if name is valid
-    if (name == nullptr || name[0] == '\0') {
-        return false;
+Node* FileSystem::find(const char* path) const {
+    denied = false;
+    if (!rootNode || !*path) return nullptr;
+    Node* at = *path == '/' ? rootNode : cwdNode;
+    while (*path) {
+        while (*path == '/') path++;
+        uint32_t len = 0;
+        while (path[len] && path[len] != '/') len++;
+        if (!len) break;
+        if (!at->dir) return nullptr;
+        if (!may(at, X)) { denied = true; return nullptr; }
+        if (len == 2 && path[0] == '.' && path[1] == '.') at = at->parent;
+        else if (!(len == 1 && path[0] == '.')) at = lookup(at, path, len);
+        if (!at) return nullptr;
+        path += len;
+        if (*path == '/' && !at->dir) return nullptr; // "file/" is not a file
     }
-    
-    // Check if directory already exists
-    if (findEntry(name, currentDirectory) != nullptr) {
-        return false; // Entry with this name already exists
+    return at;
+}
+
+const char* FileSystem::baseName(const char* path) {
+    const char* b = path;
+    for (const char* p = path; *p; p++) if (*p == '/' && p[1] && p[1] != '/') b = p + 1;
+    return b;
+}
+
+const char* FileSystem::findParent(const char* path, Node** dir, char* name) const {
+    uint32_t end = static_cast<uint32_t>(strlen(path));
+    while (end > 1 && path[end - 1] == '/') end--;
+    uint32_t start = end;
+    while (start && path[start - 1] != '/') start--;
+    if (end == start || end - start > NAME_MAX_LEN) return end == start ? E_NOENT : E_NAME;
+    memcpy(name, path + start, end - start);
+    name[end - start] = '\0';
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return E_EXIST;
+    if (start == 0) { *dir = cwdNode; return *dir ? nullptr : E_NOENT; }
+    char parent[PATH_MAX_LEN];
+    if (start >= sizeof(parent)) return E_NAME;
+    memcpy(parent, path, start);
+    parent[start] = '\0';
+    *dir = find(parent);
+    if (!*dir) return missing();
+    return (*dir)->dir ? nullptr : E_NOTDIR;
+}
+
+Node* FileSystem::addNode(Node* dir, const char* name, bool isDir) {
+    Node* n = static_cast<Node*>(kmalloc(sizeof(Node)));
+    uint32_t len = static_cast<uint32_t>(strlen(name));
+    char* copy = static_cast<char*>(kmalloc(len + 1));
+    if (!n || !copy) { kfree(n); kfree(copy); return nullptr; }
+    memset(n, 0, sizeof(Node));
+    memcpy(copy, name, len + 1);
+    n->name = copy;
+    n->dir = isDir;
+    n->mode = isDir ? 0755 : 0644;
+    n->uid = g_cred.uid;
+    n->gid = g_cred.gid;
+    n->mtime = clockUnixTime();
+    n->data.limit = bigLimit();
+    n->parent = dir;
+    nodes++;
+    if (dir) {
+        Node** at = &dir->child;
+        while (*at && strcmp((*at)->name, copy) < 0) at = &(*at)->next;
+        n->next = *at;
+        *at = n;
+        dir->mtime = n->mtime;
     }
-    
-    // Check if current directory has space for a new entry
-    if (currentDirectory->childCount >= FS_MAX_FILES) {
-        return false; // Directory is full
+    return n;
+}
+
+void FileSystem::unlink(Node* n) {
+    for (Node** at = &n->parent->child; *at; at = &(*at)->next)
+        if (*at == n) { *at = n->next; break; }
+    n->parent->mtime = clockUnixTime();
+    n->next = nullptr;
+}
+
+void FileSystem::destroy(Node* n) {
+    if (walkers) { n->next = graveyard; graveyard = n; return; }
+    while (n->child) {
+        Node* c = n->child;
+        n->child = c->next;
+        destroy(c);
     }
-    
-    // Allocate memory for new directory
-    // Avoid implicit zero-initialization that may use problematic memset
-    FileSystemEntry* newDir = new FileSystemEntry;
-    
-    // Check if memory allocation failed
-    if (newDir == nullptr) {
-        return false; // Out of memory
+    n->data.release();
+    kfree(n->name);
+    kfree(n);
+    nodes--;
+}
+
+bool FileSystem::isInside(const Node* n, const Node* dir) const {
+    for (;; n = n->parent) {
+        if (n == dir) return true;
+        if (n == n->parent) return false;
     }
-    
-    // Initialize new directory
-    initEntry(newDir, name, FS_TYPE_DIRECTORY, currentDirectory);
-    
-    // Add new directory to current directory's children
-    currentDirectory->children[currentDirectory->childCount] = newDir;
-    currentDirectory->childCount++;
-    
+}
+
+bool FileSystem::inUse(const Node* n) {
+    if (n->users) return true;
+    for (const Node* c = n->child; c; c = c->next) if (c->dir && inUse(c)) return true;
+    return false;
+}
+// Deleting or renaming an entry needs write access to its directory.
+const char* FileSystem::mayRemove(const Node* n) const {
+    const Node* dir = n->parent;
+    if (n == rootNode || n->special || dir->special) return E_PERM;
+    if (!may(dir, W | X)) return E_ACCES;
+    if ((dir->mode & 01000) && g_cred.uid && g_cred.uid != n->uid && g_cred.uid != dir->uid) return E_PERM;
+    return nullptr;
+}
+
+const char* FileSystem::chown(const char* path, int uid, int gid) {
+    Node* n = find(path);
+    if (!n) return missing();
+    if (g_cred.uid) return E_PERM;
+    if (uid >= 0) n->uid = static_cast<uint16_t>(uid);
+    if (gid >= 0) n->gid = static_cast<uint16_t>(gid);
+    return nullptr;
+}
+const char* FileSystem::chmod(Node* n, uint16_t mode) {
+    if (g_cred.uid && g_cred.uid != n->uid) return E_PERM;
+    n->mode = mode;
+    return nullptr;
+}
+
+const char* FileSystem::chdir(const char* path) {
+    Node* n = find(path);
+    if (!n) return missing();
+    if (!n->dir) return E_NOTDIR;
+    if (!may(n, X)) return E_ACCES;
+    setCwd(n);
+    return nullptr;
+}
+
+const char* FileSystem::mkdir(const char* path, bool parents) {
+    char part[PATH_MAX_LEN];
+    if (parents) {
+        // Create every missing prefix, then fall through for the full path.
+        for (uint32_t i = 0; path[i]; i++) {
+            if (i + 1 >= sizeof(part)) return E_NAME;
+            part[i] = path[i];
+            part[i + 1] = '\0';
+            if (path[i + 1] == '/' && path[i] != '/' && !find(part)) {
+                const char* e = mkdir(part);
+                if (e) return e;
+            }
+        }
+    }
+    Node* n = find(path);
+    if (n) return parents && n->dir ? nullptr : E_EXIST;
+    if (denied) return E_ACCES;
+    char name[NAME_MAX_LEN + 1];
+    Node* dir;
+    const char* e = findParent(path, &dir, name);
+    if (e) return e;
+    if (dir->special) return E_PERM;
+    if (!may(dir, W | X)) return E_ACCES;
+    return addNode(dir, name, true) ? nullptr : E_NOMEM;
+}
+
+const char* FileSystem::remove(const char* path, bool recursive) {
+    Node* n = find(path);
+    if (!n) return missing();
+    if (n->dir && !recursive) return E_ISDIR;
+    if (const char* e = mayRemove(n)) return e;
+    if (inUse(n)) return E_BUSY;
+    if (n->child && g_cred.uid) { // everything below must be removable too
+        if (!may(n, R | W | X)) return E_ACCES;
+        for (const Node* c = n->child; c; c = c->next) {
+            if (const char* e = mayRemove(c)) return e;
+            if (c->child && !may(c, R | W | X)) return E_ACCES;
+        }
+        while (Node* c = n->child) { // deeper levels check themselves
+            char below[PATH_MAX_LEN];
+            pathOf(c, below);
+            if (const char* e = remove(below, true)) return e;
+        }
+    }
+    unlink(n);
+    destroy(n);
+    return nullptr;
+}
+
+const char* FileSystem::rmdir(const char* path) {
+    Node* n = find(path);
+    if (!n) return missing();
+    if (!n->dir) return E_NOTDIR;
+    if (n->child) return "Directory not empty";
+    return remove(path, true);
+}
+
+const char* FileSystem::write(const char* path, const void* data, size_t len, bool append) {
+    Node* n = find(path);
+    if (n && n->dir) return E_ISDIR;
+    if (n && (!may(n, W) || (n->special && !(n->mode & 0222)))) return E_ACCES;
+    if (!n && denied) return E_ACCES;
+    if (n && n->special) {
+        if (n->sink && len) n->sink(static_cast<const char*>(data), len);
+        return nullptr;
+    }
+    if (!n) {
+        uint32_t l = static_cast<uint32_t>(strlen(path));
+        if (l && path[l - 1] == '/') return E_ISDIR;
+        char name[NAME_MAX_LEN + 1];
+        Node* dir;
+        const char* e = findParent(path, &dir, name);
+        if (e) return e;
+        if (dir->special) return E_PERM;
+        if (!may(dir, W | X)) return E_ACCES;
+        n = addNode(dir, name, false);
+        if (!n) return E_NOMEM;
+    }
+    n->mtime = clockUnixTime();
+    if (append) return !len || n->data.append(data, len) ? nullptr : E_NOSPC;
+    // Build the new contents first: data may point into the old ones.
+    Buffer fresh;
+    fresh.limit = n->data.limit;
+    if (len && !fresh.append(data, len)) return E_NOSPC;
+    n->data.release();
+    n->data = fresh;
+    return nullptr;
+}
+
+const char* FileSystem::writeText(const char* path, const char* text) { return write(path, text, strlen(text)); }
+
+const char* FileSystem::read(const char* path, Buffer& out) const {
+    Node* n = find(path);
+    if (!n) return missing();
+    if (n->dir) return E_ISDIR;
+    if (!may(n, R)) return E_ACCES;
+    if (n->special) { if (n->read) n->read(out); return nullptr; }
+    return !n->data.len || out.append(n->data.data, n->data.len) ? nullptr : E_NOMEM;
+}
+
+const char* FileSystem::copyInto(Node* from, Node* dir, const char* name) {
+    Node* to = lookup(dir, name, static_cast<uint32_t>(strlen(name)));
+    if (to == from) return "source and destination are the same file";
+    if (to && to->dir != from->dir) return to->dir ? E_ISDIR : E_NOTDIR;
+    if (!may(from, from->dir ? R | X : R)) return E_ACCES;
+    if (to && !to->dir && (!may(to, W) || !(to->mode & 0222))) return E_ACCES;
+    if (to && to->special && !to->dir) {
+        if (!to->sink) return nullptr;
+        Buffer b;
+        if (from->special && from->read) from->read(b);
+        const Buffer& src = from->special ? b : from->data;
+        if (src.len) to->sink(src.text(), src.len);
+        b.release();
+        return nullptr;
+    }
+    if (dir->special) return E_PERM;
+    if (!to && !may(dir, W | X)) return E_ACCES;
+    if (!to) to = addNode(dir, name, from->dir);
+    if (!to) return E_NOMEM;
+    if (!from->special) to->mode = from->mode;
+    if (from->dir) {
+        for (Node* c = from->child; c; c = c->next) {
+            const char* e = copyInto(c, to, c->name);
+            if (e) return e;
+        }
+        return nullptr;
+    }
+    to->data.clear();
+    to->mtime = clockUnixTime();
+    if (from->special) { if (from->read) from->read(to->data); return nullptr; }
+    return !from->data.len || to->data.append(from->data.data, from->data.len) ? nullptr : E_NOSPC;
+}
+
+const char* FileSystem::copy(const char* from, const char* to, bool recursive) {
+    Node* src = find(from);
+    if (!src) return missing();
+    if (src->dir && !recursive) return "omitting directory (use -r)";
+    Node* dst = find(to);
+    if (dst && dst->dir) {
+        if (src->dir && isInside(dst, src)) return "cannot copy a directory into itself";
+        return copyInto(src, dst, src == rootNode ? "root" : src->name);
+    }
+    char name[NAME_MAX_LEN + 1];
+    Node* dir;
+    const char* e = findParent(to, &dir, name);
+    if (e) return e;
+    if (src->dir && isInside(dir, src)) return "cannot copy a directory into itself";
+    return copyInto(src, dir, name);
+}
+
+const char* FileSystem::move(const char* from, const char* to) {
+    Node* src = find(from);
+    if (!src) return missing();
+    if (const char* e = mayRemove(src)) return e;
+    char name[NAME_MAX_LEN + 1];
+    Node* dir = find(to);
+    if (dir && dir->dir) copyText(name, sizeof(name), src->name);
+    else {
+        const char* e = findParent(to, &dir, name);
+        if (e) return e;
+    }
+    if (dir->special) return E_PERM;
+    if (!may(dir, W | X)) return E_ACCES;
+    if (src->dir && isInside(dir, src)) return "cannot move a directory into itself";
+    Node* old = lookup(dir, name, static_cast<uint32_t>(strlen(name)));
+    if (old == src) return nullptr;
+    if (old) {
+        if (old->dir != src->dir) return old->dir ? E_ISDIR : E_NOTDIR;
+        if (old->child) return "Directory not empty";
+        if (const char* e = mayRemove(old)) return e;
+        if (inUse(old)) return E_BUSY;
+    }
+    char* copy = static_cast<char*>(kmalloc(strlen(name) + 1));
+    if (!copy) return E_NOMEM;
+    memcpy(copy, name, strlen(name) + 1);
+    if (old) { unlink(old); destroy(old); }
+    unlink(src);
+    kfree(src->name);
+    src->name = copy;
+    src->parent = dir;
+    Node** at = &dir->child;
+    while (*at && strcmp((*at)->name, copy) < 0) at = &(*at)->next;
+    src->next = *at;
+    *at = src;
+    dir->mtime = clockUnixTime();
+    return nullptr;
+}
+
+const char* FileSystem::touch(const char* path) {
+    Node* n = find(path);
+    if (n && g_cred.uid && g_cred.uid != n->uid && !may(n, W)) return E_ACCES;
+    if (n) { n->mtime = clockUnixTime(); return nullptr; }
+    return write(path, "", 0);
+}
+
+bool FileSystem::addSpecial(const char* path, void (*reader)(Buffer&), uint16_t mode, void (*sink)(const char*, size_t)) {
+    if (find(path) || write(path, "", 0)) return false;
+    Node* n = find(path);
+    n->special = true;
+    n->read = reader;
+    n->sink = sink;
+    n->mode = mode;
     return true;
 }
 
-bool FileSystem::cd(const char* path) {
-    // Handle special cases
-    if (strcmp(path, "/") == 0) {
-        // Change to root directory
-        currentDirectory = root;
-        return true;
+void FileSystem::pathOf(const Node* n, char* out) const {
+    char tmp[PATH_MAX_LEN];
+    uint32_t at = sizeof(tmp) - 1;
+    tmp[at] = '\0';
+    for (; n != rootNode; n = n->parent) {
+        uint32_t len = static_cast<uint32_t>(strlen(n->name));
+        if (len + 1 > at) break;
+        at -= len;
+        memcpy(tmp + at, n->name, len);
+        tmp[--at] = '/';
     }
-    
-    if (strcmp(path, ".") == 0) {
-        // Stay in current directory
-        return true;
-    }
-    
-    if (strcmp(path, "..") == 0) {
-        // Go up one level
-        if (currentDirectory->parent != nullptr) {
-            currentDirectory = currentDirectory->parent;
-            return true;
-        }
-        return false; // Already at root
-    }
-    
-    // Find directory in current directory
-    FileSystemEntry* entry = findEntry(path, currentDirectory);
-    
-    if (entry != nullptr && entry->type == FS_TYPE_DIRECTORY) {
-        currentDirectory = entry;
-        return true;
-    }
-    
-    return false; // Directory not found or not a directory
+    if (at == sizeof(tmp) - 1) tmp[--at] = '/';
+    copyText(out, PATH_MAX_LEN, tmp + at);
 }
 
-void FileSystem::ls() {
-    // List all entries in current directory
-    for (size_t i = 0; i < currentDirectory->childCount; i++) {
-        FileSystemEntry* entry = currentDirectory->children[i];
-        
-        // Print entry type and name
-        if (entry->type == FS_TYPE_DIRECTORY) {
-            // Directory entries are handled by the terminal's cmdLs method
-            // which will add the trailing slash when displaying
-        } else if (entry->type == FS_TYPE_HAK_FILE) {
-            // .hak files are handled by the terminal's cmdLs method
-            // which will display the file name with its extension
-        }
-    }
+uint64_t FileSystem::usage(const Node* n) {
+    uint64_t total = n->data.len;
+    for (const Node* c = n->child; c; c = c->next) total += usage(c);
+    return total;
 }
 
-FileSystemEntry* FileSystem::findEntry(const char* name, FileSystemEntry* directory) {
-    // Search for entry with given name in the specified directory
-    for (size_t i = 0; i < directory->childCount; i++) {
-        if (strcmp(directory->children[i]->name, name) == 0) {
-            return directory->children[i];
-        }
-    }
-    
-    return nullptr; // Entry not found
-}
-
-void FileSystem::getCurrentPath(char* buffer, size_t bufferSize) {
-    if (buffer == nullptr || bufferSize == 0) {
-        return;
-    }
-    
-    // Start with empty string
-    buffer[0] = '\0';
-    
-    // If we're at root, just return "/"
-    if (currentDirectory == root) {
-        if (bufferSize > 1) {
-            buffer[0] = '/';
-            buffer[1] = '\0';
-        }
-        return;
-    }
-    
-    // Build path by traversing up to root
-    FileSystemEntry* path[FS_MAX_PATH_DEPTH];
-    int depth = 0;
-    
-    FileSystemEntry* current = currentDirectory;
-    while (current != root && depth < FS_MAX_PATH_DEPTH) {
-        path[depth++] = current;
-        current = current->parent;
-    }
-    
-    // Start with root
-    size_t pos = 0;
-    buffer[pos++] = '/';
-    
-    // Add path components from root to current directory
-    for (int i = depth - 1; i >= 0 && pos < bufferSize - 1; i--) {
-        // Add directory name
-        const char* name = path[i]->name;
-        size_t nameLen = strlen(name);
-        
-        for (size_t j = 0; j < nameLen && pos < bufferSize - 1; j++) {
-            buffer[pos++] = name[j];
-        }
-        
-        // Add separator if not the last component
-        if (i > 0 && pos < bufferSize - 1) {
-            buffer[pos++] = '/';
-        }
-    }
-    
-    // Null-terminate
-    buffer[pos] = '\0';
-}
-
-bool FileSystem::cp(const char* source, const char* destination) {
-    // Find source file in current directory
-    FileSystemEntry* sourceEntry = findEntry(source, currentDirectory);
-    
-    // Check if source exists and is a .hak file
-    if (sourceEntry == nullptr || sourceEntry->type != FS_TYPE_HAK_FILE) {
-        return false; // Source not found or not a file
-    }
-    
-    // Parse destination to see if it contains a directory path
-    FileSystemEntry* targetDir = currentDirectory;
-    const char* targetFilename = destination;
-    
-    // Check if destination contains a directory separator (/)
-    const char* lastSlash = nullptr;
-    for (int i = 0; destination[i] != '\0'; i++) {
-        if (destination[i] == '/') {
-            lastSlash = &destination[i];
-        }
-    }
-    
-    // If there's a slash, we need to navigate to the target directory
-    if (lastSlash != nullptr) {
-        // Extract directory name
-        static char dirName[FS_MAX_NAME_LENGTH];
-        int dirLen = lastSlash - destination;
-        if (dirLen >= FS_MAX_NAME_LENGTH) {
-            return false; // Directory name too long
-        }
-        
-        for (int i = 0; i < dirLen; i++) {
-            dirName[i] = destination[i];
-        }
-        dirName[dirLen] = '\0';
-        
-        // Find the target directory
-        targetDir = findEntry(dirName, currentDirectory);
-        if (targetDir == nullptr || targetDir->type != FS_TYPE_DIRECTORY) {
-            return false; // Target directory not found
-        }
-        
-        // Filename is after the slash
-        targetFilename = lastSlash + 1;
-    }
-    
-    // Check if destination already exists in target directory
-    if (findEntry(targetFilename, targetDir) != nullptr) {
-        return false; // Destination already exists
-    }
-    
-    // Check if destination has .hak extension
-    if (!hasExtension(targetFilename, ".hak")) {
-        return false; // Only .hak files supported
-    }
-    
-    // Save current directory and switch to target
-    FileSystemEntry* savedDir = currentDirectory;
-    currentDirectory = targetDir;
-    
-    // Create new file with copied content
-    bool result = createHakFile(targetFilename, sourceEntry->file.content);
-    
-    // Restore current directory
-    currentDirectory = savedDir;
-    
-    return result;
-}
-
-bool FileSystem::mv(const char* source, const char* destination) {
-    // Find source entry in current directory
-    FileSystemEntry* sourceEntry = findEntry(source, currentDirectory);
-    
-    // Check if source exists
-    if (sourceEntry == nullptr) {
-        return false; // Source not found
-    }
-    
-    // Check if destination already exists
-    if (findEntry(destination, currentDirectory) != nullptr) {
-        return false; // Destination already exists
-    }
-    
-    // For files, check .hak extension
-    if (sourceEntry->type == FS_TYPE_HAK_FILE) {
-        if (!hasExtension(destination, ".hak")) {
-            return false; // Only .hak files supported
-        }
-    }
-    
-    // Rename the entry (simple name change)
-    size_t nameLen = strlen(destination);
-    if (nameLen >= FS_MAX_NAME_LENGTH) {
-        return false; // Name too long
-    }
-    
-    // Copy new name
-    for (size_t i = 0; i < nameLen; i++) {
-        sourceEntry->name[i] = destination[i];
-    }
-    sourceEntry->name[nameLen] = '\0';
-    
-    return true;
-}
-
-FileSystemEntry* FileSystem::getCurrentDirectory() {
-    return currentDirectory;
-}
-
-bool FileSystem::hasExtension(const char* filename, const char* extension) {
-    if (filename == nullptr || extension == nullptr) {
-        return false;
-    }
-    
-    size_t filenameLen = strlen(filename);
-    size_t extensionLen = strlen(extension);
-    
-    // Check if filename is long enough to have the extension
-    if (filenameLen <= extensionLen) {
-        return false;
-    }
-    
-    // Compare the end of the filename with the extension
-    return strcmp(filename + filenameLen - extensionLen, extension) == 0;
-}
-
-bool FileSystem::createHakFile(const char* name, const char* content) {
-    // Check if name is valid
-    if (name == nullptr || name[0] == '\0') {
-        return false;
-    }
-    
-    // Check if file has .hak extension
-    if (!hasExtension(name, ".hak")) {
-        return false; // Not a .hak file
-    }
-    
-    FileSystemEntry* file = findEntry(name, currentDirectory);
-    if (file != nullptr && file->type != FS_TYPE_HAK_FILE) {
-        return false; // A directory or unsupported entry already uses this name.
-    }
-
-    if (file == nullptr) {
-        // Check if current directory has space for a new entry.
-        if (currentDirectory->childCount >= FS_MAX_FILES) {
-            return false; // Directory is full.
-        }
-
-        // Allocate memory for new file.
-        // Avoid implicit zero-initialization that may use problematic memset.
-        file = new FileSystemEntry;
-        if (file == nullptr) {
-            return false; // Out of memory.
-        }
-
-        initEntry(file, name, FS_TYPE_HAK_FILE, currentDirectory);
-        currentDirectory->children[currentDirectory->childCount] = file;
-        currentDirectory->childCount++;
-    }
-
-    // Set or replace file content. The bump allocator does not reclaim the old
-    // content buffer yet, but overwriting keeps shell semantics predictable.
-    size_t contentLen = strlen(content);
-    if (contentLen > FS_MAX_FILE_SIZE - 1) {
-        contentLen = FS_MAX_FILE_SIZE - 1; // Truncate if too long.
-    }
-
-    char* newContent = new char[contentLen + 1];
-    if (newContent == nullptr) {
-        return false;
-    }
-
-    for (size_t i = 0; i < contentLen; i++) {
-        newContent[i] = content[i];
-    }
-    newContent[contentLen] = '\0';
-    file->file.content = newContent;
-    file->file.contentSize = contentLen;
-
-    return true;
-}
-
-bool FileSystem::readHakFile(const char* name, char* buffer, size_t bufferSize) {
-    // Check parameters
-    if (name == nullptr || buffer == nullptr || bufferSize == 0) {
-        return false;
-    }
-    
-    // Find file in current directory
-    FileSystemEntry* entry = findEntry(name, currentDirectory);
-    
-    // Check if file exists and is a .hak file
-    if (entry == nullptr || entry->type != FS_TYPE_HAK_FILE) {
-        return false; // File not found or not a .hak file
-    }
-    
-    // Copy content to buffer
-    size_t copySize = entry->file.contentSize;
-    if (copySize >= bufferSize) {
-        copySize = bufferSize - 1; // Leave space for null terminator
-    }
-    
-    for (size_t i = 0; i < copySize; i++) {
-        buffer[i] = entry->file.content[i];
-    }
-    buffer[copySize] = '\0';
-    
-    return true;
-}
+// For the browser (pagefile.hpp).
+bool pageRead(const char* path, Buffer& out) { return !g_fs.read(path, out); }
+bool pageWrite(const char* path, const Buffer& data) { return !g_fs.write(path, data.text(), data.len); }
+bool pageSave(const char* dir, const char* path, const Buffer& data) { g_fs.mkdir(dir, true); return pageWrite(path, data); }

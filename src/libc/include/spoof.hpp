@@ -65,13 +65,66 @@ struct SystemSpoofProfile {
     bool     ready;             // true once a profile has been generated
 };
 
-// Generate a fresh random identity using the kernel RNG. Safe to call once,
-// early in boot (after Serial::init). Logs a summary to the serial console.
+// How long the presented identity lasts.
+enum SpoofMode {
+    SPOOF_MODE_TEMPORARY = 0, // fresh random identity on every boot
+    SPOOF_MODE_PERMANENT = 1  // identity is stored on the disk and reused
+};
+
+// Raw on-disk layout of a stored identity: two sectors at SPOOF_SECTOR.
+struct SpoofSector {
+    uint8_t  magic[8];        // "MRHKID\0\0"
+    uint32_t version;
+    uint32_t mode;            // SpoofMode
+    uint32_t size;            // sizeof(SystemSpoofProfile), for forward checks
+    uint32_t checksum;        // CRC-32 of the profile bytes that follow
+    uint8_t  profile[1000];   // SystemSpoofProfile (568 bytes), padded to fill both sectors
+};
+static_assert(sizeof(SpoofSector) == 1024 && sizeof(SystemSpoofProfile) <= 1000, "reads and writes are whole sectors");
+
+// Reserved sectors holding the persistent identity. The firmware directory
+// starts at FIRMWARE_DIR_SECTOR (1040 in firmware.hpp) and firmware files
+// extend beyond it, so SPOOF_SECTOR must sit past all firmware blobs. The
+// image is 32 MiB = 65536 sectors; firmware ends around sector 23029, so
+// sectors 24000-24001 are safely empty. SPOOF_SECTORS = 2 because the raw
+// profile is 568 bytes, too big for a single 512-byte sector.
+static const uint32_t SPOOF_SECTOR = 24000;
+static const uint8_t  SPOOF_SECTORS = 2;
+
+// Verify the on-disk sector: magic, version, profile size and CRC-32.
+bool spoofSectorValid(const SpoofSector& s);
+
+// Read the stored identity from the disk. Returns false when no disk is
+// present or the sector holds nothing valid.
+bool spoofLoadStored();
+
+// Write the active profile to the disk with the given mode.
+bool spoofStore(SpoofMode mode);
+
+// Generate a fresh random identity using the kernel RNG. If a valid permanent
+// identity is stored on the disk it is loaded instead, so the same machine
+// identity comes back on every boot. Safe to call once, early in boot (after
+// Serial::init). Logs a summary to the serial console.
 void initSystemSpoofer();
 
 // Access the active profile. Returns a zeroed profile with ready=false if
 // initSystemSpoofer() has not run yet.
 const SystemSpoofProfile& getSpoofProfile();
+
+// Current identity lifetime: temporary (fresh every boot) or permanent.
+SpoofMode getSpoofMode();
+
+// Switch to a fresh temporary identity (the default). Nothing is written.
+void spoofSetTemporary();
+
+// Store the active identity on the reserved disk sector and switch to
+// permanent mode: every later boot reuses this exact identity. Returns false
+// when the disk is missing or the write failed.
+bool spoofSetPermanent();
+
+// Drop the stored identity from the disk and switch back to temporary mode.
+// Returns false when the disk is missing or the erase failed.
+bool spoofClearPermanent();
 
 // Format the spoofed MAC as "AA:BB:CC:DD:EE:FF" into out (needs >= 18 bytes).
 void spoofFormatMac(const uint8_t mac[6], char* out, int outLen);

@@ -25,13 +25,8 @@ struct WirelessDevice {
     uint8_t irqLine;
     uint32_t bar0;
     char name[48];
-    bool hasDriver;   // set for chips with an in-tree driver (currently none)
-};
-
-struct WirelessProfile {
-    char ssid[33];
-    char passphrase[64];
-    bool configured;
+    bool hasDriver;         // it can scan and join
+    const char* problem;    // why not, or null
 };
 
 enum WirelessSecurity {
@@ -49,13 +44,20 @@ struct AccessPoint {
     int8_t rssi;
     WirelessSecurity security;
     bool connected;
+    const char* refuse;     // why this system cannot join it, or null
+    uint16_t beaconInterval;
+    uint8_t dtim;
+    uint8_t rsn[64];        // its security element, compared again while joining
 };
 
-class Ath9kDriver;    // forward declaration for the Atheros driver
-class IwlwifiDriver;  // forward declaration for the Intel driver
-class RtlwifiDriver;  // forward declaration for the Realtek driver
-class BrcmDriver;     // forward declaration for the Broadcom driver
-class RalinkDriver;   // forward declaration for the Ralink/MediaTek driver
+// What a driver offers to the shared station code (wifi_sta.hpp).
+struct StaOps {
+    void* self;
+    bool (*tx)(void* self, const uint8_t* frame, uint16_t len);     // whole 802.11 frames
+    uint16_t (*rx)(void* self, uint8_t* buf, uint16_t cap);         // 0 = nothing there
+    bool (*tune)(void* self, const AccessPoint& ap, bool join);     // channel; join: also the BSSID
+    bool (*associated)(void* self, const AccessPoint& ap, uint16_t aid); // may be null
+};
 
 class Wireless {
 public:
@@ -64,84 +66,46 @@ public:
     // Probe PCI for 802.11 / wireless network controllers.
     void init();
 
-    bool detected() const;
+    bool detected();
     uint8_t count() const;
     const WirelessDevice* device(uint8_t index) const;
 
-    // Fill outBuffer with a human-readable status report.
-    void status(char* outBuffer, size_t outLen) const;
-
-    // Format the SSID/profile as text.
-    void profileStatus(char* outBuffer, size_t outLen) const;
-
-    // Attempt to record a connection profile.  The actual association is only
-    // performed when a driver for the detected chip is available or when the
-    // software Ethernet bridge is enabled.
-    bool configure(const char* ssid, const char* passphrase);
-
-    // Scan for access points.  With no real 802.11 driver this populates a set
-    // of locally-stored / demo APs so the user-facing commands work.  A real
-    // driver would override this and build the list from probe responses.
-    bool scan();
-
-    // Number of APs discovered in the last scan.
+    // Look for access points. Null, or why that did not work.
+    const char* scan();
     uint8_t apCount() const;
     const AccessPoint* ap(uint8_t index) const;
+    const AccessPoint* find(const char* ssid) const;
 
-    // Try to join an AP from the last scan.  Returns true if the profile is
-    // stored and (bridge or driver) association succeeds.
-    bool connect();
-
-    // Try to join a specific SSID directly.  If the SSID appears in the last
-    // scan it is selected; otherwise the profile is still stored and the
-    // bridge may accept it.
-    bool connect(const char* ssid, const char* passphrase);
-
-    // Leave the current AP.
+    // Join a network from the last scan and move the network stack to it.
+    // Null once joined, else the reason why not.
+    const char* connect(const char* ssid, const char* passphrase);
     void disconnect();
+    bool isConnected() const; // false too when the access point dropped us
 
-    // True after a successful connect() until disconnect() or init().
-    bool isConnected() const;
-
-    // SSID of the currently connected AP, or empty string.
-    const char* connectedSsid() const;
-
-    // Format the last scan results into outBuffer.
-    void listAps(char* outBuffer, size_t outLen) const;
-
-    // Dump the built-in table of known vendor/device IDs.
-    void listKnown(char* outBuffer, size_t outLen) const;
-
-    // Power-off / reset helper (stub until a driver is wired in).
-    void reset();
 
 private:
     WirelessDevice devices[WIRELESS_MAX_DEVICES];
     uint8_t deviceCount;
-    WirelessProfile profile;
     bool initialized;
 
     AccessPoint aps[WIRELESS_MAX_APS];
     uint8_t apResultCount;
-    bool connected;
-    int8_t connectedApIndex;   // -1 when not connected or AP unknown
 
-    Ath9kDriver* ath9k;      // Atheros driver instance when a compatible chip is found
-    IwlwifiDriver* iwlwifi;  // Intel driver instance
-    RtlwifiDriver* rtlwifi;  // Realtek driver instance
-    BrcmDriver* brcm;        // Broadcom driver instance
-    RalinkDriver* ralink;    // Ralink/MediaTek driver instance
+    bool cardReady;
+    StaOps card;            // the card in use
+    uint8_t mac[6];
+    uint16_t mediatek;      // its device ID if it is an MT7921/MT7922, else 0
+    uint16_t intel;         // the same for the Intel cards of iwlwifi.cpp
+    uintptr_t window;       // and its registers
+    bool joined;
+    AccessPoint current;    // whom we joined
 
+    const char* start();
     void clear();
     void clearAps();
     bool isWirelessClass(uint8_t classCode, uint8_t subclass) const;
     void nameDevice(WirelessDevice& dev) const;
-    void hex16(uint16_t value, char* out) const;
     void copyString(const char* src, char* dst, size_t cap) const;
-    int findApBySsid(const char* ssid) const;
-    void addDemoAps();
-    bool associateBridge();
-    const char* securityName(WirelessSecurity sec) const;
 };
 
 #endif // WIRELESS_HPP

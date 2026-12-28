@@ -174,17 +174,6 @@ static const uint8_t IEEE80211_STYPE_ASSOC_REQ   = 0x00;
 static const uint8_t IEEE80211_STYPE_ASSOC_RESP  = 0x10;
 static const uint8_t IEEE80211_STYPE_DEAUTH      = 0xC0;
 
-// ---------------------------------------------------------------------------
-// Helper functions
-// ---------------------------------------------------------------------------
-static uint32_t getChannelFreq(uint8_t ch) {
-    if (ch >= 1 && ch <= 14) {
-        if (ch == 14) return 2484;
-        return 2412 + (ch - 1) * 5;
-    }
-    return 2412;
-}
-
 static bool isIntelWirelessDevice(uint16_t vendorId, uint16_t deviceId) {
     if (vendorId != 0x8086) return false;
     switch (deviceId) {
@@ -229,22 +218,6 @@ static const char* intelFirmwareName(uint16_t deviceId) {
         case 0x2725: case 0x7af0: case 0xa840: return "iwlwifi-cc-a0-77.ucode";
     }
     return "iwlwifi-7260-17.ucode";
-}
-
-static void writeLE16(uint8_t* p, uint16_t v) {
-    p[0] = static_cast<uint8_t>(v);
-    p[1] = static_cast<uint8_t>(v >> 8);
-}
-
-static uint16_t readLE16(const uint8_t* p) {
-    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
-}
-
-static uint8_t* appendIe(uint8_t* p, uint8_t id, const uint8_t* data, uint8_t len) {
-    *p++ = id;
-    *p++ = len;
-    for (uint8_t i = 0; i < len; i++) *p++ = data[i];
-    return p;
 }
 
 // ---------------------------------------------------------------------------
@@ -709,176 +682,9 @@ uint16_t IwlwifiDriver::rxFrame(uint8_t* buf, uint16_t bufLen) {
     return 0;
 }
 
-void IwlwifiDriver::buildProbeRequest(uint8_t* frame, uint16_t& len) {
-    frame[0] = IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_PROBE_REQ;
-    frame[1] = 0;
-    frame[2] = 0; frame[3] = 0;
-    for (int i = 0; i < 6; i++) frame[4 + i] = 0xFF;
-    for (int i = 0; i < 6; i++) frame[10 + i] = eepromMac[i];
-    for (int i = 0; i < 6; i++) frame[16 + i] = 0xFF;
-    frame[22] = 0x00; frame[23] = 0x00;
-
-    uint8_t* ie = frame + 24;
-    ie = appendIe(ie, 0, nullptr, 0);
-    static const uint8_t rates[] = {0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24};
-    ie = appendIe(ie, 1, rates, sizeof(rates));
-    static const uint8_t extRates[] = {0x30, 0x48, 0x60, 0x6C};
-    ie = appendIe(ie, 50, extRates, sizeof(extRates));
-    static const uint8_t dsChan[] = {0};
-    ie = appendIe(ie, 3, dsChan, 1);
-    len = static_cast<uint16_t>(ie - frame);
-}
-
-void IwlwifiDriver::buildAuthFrame(uint8_t* frame, uint16_t& len, const uint8_t* bssid) {
-    frame[0] = IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_AUTH;
-    frame[1] = 0;
-    frame[2] = 0; frame[3] = 0;
-    for (int i = 0; i < 6; i++) frame[4 + i] = bssid[i];
-    for (int i = 0; i < 6; i++) frame[10 + i] = eepromMac[i];
-    for (int i = 0; i < 6; i++) frame[16 + i] = bssid[i];
-    frame[22] = 0x00; frame[23] = 0x00;
-    frame[24] = 0x00; frame[25] = 0x00;
-    frame[26] = 0x01; frame[27] = 0x00;
-    frame[28] = 0x00; frame[29] = 0x00;
-    len = 30;
-}
-
-void IwlwifiDriver::buildAssocRequest(uint8_t* frame, uint16_t& len, const AccessPoint* ap) {
-    frame[0] = IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_ASSOC_REQ;
-    frame[1] = 0;
-    frame[2] = 0; frame[3] = 0;
-    for (int i = 0; i < 6; i++) frame[4 + i] = ap->bssid[i];
-    for (int i = 0; i < 6; i++) frame[10 + i] = eepromMac[i];
-    for (int i = 0; i < 6; i++) frame[16 + i] = ap->bssid[i];
-    frame[22] = 0x00; frame[23] = 0x00;
-    frame[24] = 0x01; frame[25] = 0x00;
-    frame[26] = 0x0A; frame[27] = 0x00;
-
-    uint8_t* ie = frame + 28;
-    uint8_t ssidLen = 0;
-    while (ap->ssid[ssidLen] && ssidLen < 32) ssidLen++;
-    ie = appendIe(ie, 0, reinterpret_cast<const uint8_t*>(ap->ssid), ssidLen);
-    static const uint8_t rates[] = {0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24};
-    ie = appendIe(ie, 1, rates, sizeof(rates));
-    static const uint8_t extRates[] = {0x30, 0x48, 0x60, 0x6C};
-    ie = appendIe(ie, 50, extRates, sizeof(extRates));
-    len = static_cast<uint16_t>(ie - frame);
-}
-
-// ---------------------------------------------------------------------------
-// Scan implementation (requires firmware)
-// ---------------------------------------------------------------------------
-bool IwlwifiDriver::scan(AccessPoint* aps, uint8_t& apCount, uint8_t maxAps) {
-    if (!ready) return false;
-
-    apCount = 0;
-    Serial::writeString("[iwlwifi] scan: firmware blob is present, but Intel scan command opmode is not implemented yet\n");
-    Serial::writeString("[iwlwifi] refusing to return fake AP data for Intel hardware\n");
-
-    // Without firmware, we cannot perform active scanning.
-    // Return false so the upper layer can fall back to demo APs.
-    (void)aps; (void)maxAps;
-    return false;
-}
-
-// ---------------------------------------------------------------------------
-// WPA2 helpers (shared logic)
-// ---------------------------------------------------------------------------
-static void prf_sha1(const uint8_t* key, uint32_t keyLen,
-                     const char* label,
-                     const uint8_t* data, uint32_t dataLen,
-                     uint8_t* out, uint32_t outLen) {
-    uint32_t labelLen = 0;
-    while (label[labelLen]) labelLen++;
-
-    uint8_t seed[256];
-    uint32_t seedLen = 0;
-    for (uint32_t i = 0; i < labelLen && seedLen < 256; i++) seed[seedLen++] = static_cast<uint8_t>(label[i]);
-    for (uint32_t i = 0; i < dataLen && seedLen < 256; i++) seed[seedLen++] = data[i];
-
-    uint32_t blocks = (outLen + 19) / 20;
-    uint8_t a[20];
-    hmac_sha1(key, keyLen, seed, seedLen, a);
-
-    uint32_t off = 0;
-    for (uint32_t b = 0; b < blocks; b++) {
-        uint8_t buf[256 + 20];
-        uint32_t bl = 0;
-        for (int i = 0; i < 20; i++) buf[bl++] = a[i];
-        for (uint32_t i = 0; i < seedLen; i++) buf[bl++] = seed[i];
-        uint8_t block[20];
-        hmac_sha1(key, keyLen, buf, bl, block);
-
-        uint32_t n = outLen - off;
-        if (n > 20) n = 20;
-        for (uint32_t i = 0; i < n; i++) out[off + i] = block[i];
-        off += n;
-        hmac_sha1(key, keyLen, a, 20, a);
-    }
-}
-
-static void computePmk(const char* passphrase, const char* ssid, uint8_t pmk[32]) {
-    uint8_t salt[32];
-    uint8_t saltLen = 0;
-    while (ssid[saltLen] && saltLen < 32) {
-        salt[saltLen] = static_cast<uint8_t>(ssid[saltLen]);
-        saltLen++;
-    }
-    uint8_t pwLen = 0;
-    while (passphrase[pwLen]) pwLen++;
-    pbkdf2_sha1(reinterpret_cast<const uint8_t*>(passphrase), pwLen,
-                salt, saltLen, 4096, pmk, 32);
-}
-
-static void computePtk(const uint8_t pmk[32],
-                       const uint8_t aa[6], const uint8_t spa[6],
-                       const uint8_t anonce[32], const uint8_t snonce[32],
-                       uint8_t ptk[48]) {
-    uint8_t data[76];
-    uint32_t off = 0;
-    bool aFirst = false;
-    for (int i = 0; i < 6; i++) {
-        if (aa[i] < spa[i]) { aFirst = true; break; }
-        if (aa[i] > spa[i]) { aFirst = false; break; }
-    }
-    for (int i = 0; i < 6; i++) data[off++] = aFirst ? aa[i] : spa[i];
-    for (int i = 0; i < 6; i++) data[off++] = aFirst ? spa[i] : aa[i];
-
-    bool nFirst = false;
-    for (int i = 0; i < 32; i++) {
-        if (anonce[i] < snonce[i]) { nFirst = true; break; }
-        if (anonce[i] > snonce[i]) { nFirst = false; break; }
-    }
-    for (int i = 0; i < 32; i++) data[off++] = nFirst ? anonce[i] : snonce[i];
-    for (int i = 0; i < 32; i++) data[off++] = nFirst ? snonce[i] : anonce[i];
-
-    prf_sha1(pmk, 32, "Pairwise key expansion", data, off, ptk, 48);
-}
-
-static void hmac_sha1_mic(const uint8_t kck[16], const uint8_t* data, uint16_t len, uint8_t mic[16]) {
-    uint8_t full[20];
-    hmac_sha1(kck, 16, data, len, full);
-    memcpy(mic, full, 16);
-}
-
-bool IwlwifiDriver::doWpa2Handshake(const AccessPoint* ap, const char* passphrase, uint8_t ptk[48]) {
-    (void)ap; (void)passphrase; (void)ptk;
-    Serial::writeString("[iwlwifi] WPA2 handshake requires firmware\n");
-    return false;
-}
-
 // ---------------------------------------------------------------------------
 // Connect implementation (requires firmware)
 // ---------------------------------------------------------------------------
-bool IwlwifiDriver::connect(const AccessPoint* ap, const char* passphrase,
-                            uint8_t* outPtk, bool& isWpa2) {
-    if (!ready || !ap) return false;
-    (void)passphrase; (void)outPtk;
-    isWpa2 = false;
-    Serial::writeString("[iwlwifi] connect: firmware blob is present, but Intel association opmode is not implemented yet\n");
-    return false;
-}
-
 void IwlwifiDriver::disconnect() {
     if (!ready) return;
     associated = false;

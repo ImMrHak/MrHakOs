@@ -7,11 +7,13 @@ PHDRS {
     text    PT_LOAD FLAGS(5); /* R + X */
     rodata  PT_LOAD FLAGS(4); /* R */
     data    PT_LOAD FLAGS(6); /* R + W */
+    bss     PT_LOAD FLAGS(6); /* R + W */
 }
 
 SECTIONS {
-    /* The kernel will be loaded at 64KB (0x10000) by the bootloader. */
-    . = 0x10000;
+    /* From 1 MiB: put there by GRUB, or by unpack.asm in the disk image. */
+    . = 0x100000;
+    __text_start = .;
 
     /* Put the bootloader-validated signature first in the flat binary. */
     .signature : {
@@ -24,21 +26,20 @@ SECTIONS {
     } :text
 
     . = ALIGN(16);
-    __text_start = .;
     .text : {
         *(.text*)
     } :text
+    . = ALIGN(4096);
     __text_end = .;
 
-    . = ALIGN(16);
     __rodata_start = .;
     .rodata : {
         *(.rodata*)
         *(.eh_frame*)
     } :rodata
+    . = ALIGN(4096);
     __rodata_end = .;
 
-    . = ALIGN(16);
     __data_start = .;
     .data : {
         *(.data*)
@@ -52,9 +53,10 @@ SECTIONS {
     .bss : {
         *(COMMON)
         *(.bss*)
-    } :data
+    } :bss
     __bss_end = .;
     . = ALIGN(4096);
+    ASSERT(__bss_end <= 0x400000, "the kernel does not fit in the pages that memory.cpp protects")
 
     /DISCARD/ : {
         *(.note*)

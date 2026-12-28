@@ -2,6 +2,8 @@
 #include <disk.hpp>
 #include <string.hpp>
 #include <serial.hpp>
+#include <filesystem.hpp>
+#include <text.hpp>
 
 bool FirmwareLoader::initialized = false;
 bool FirmwareLoader::dirValid = false;
@@ -30,8 +32,8 @@ bool FirmwareLoader::init() {
         return false;
     }
 
-    uint8_t sectorBuf[512];
-    if (!Disk::readSectors(FIRMWARE_DIR_SECTOR, 1, sectorBuf)) {
+    uint8_t sectorBuf[FIRMWARE_DIR_SECTORS * 512];
+    if (!Disk::readSectors(FIRMWARE_DIR_SECTOR, FIRMWARE_DIR_SECTORS, sectorBuf)) {
         Serial::writeString("[firmware] failed to read directory sector\n");
         return false;
     }
@@ -156,3 +158,50 @@ uint32_t FirmwareLoader::load(const char* name, uint8_t* buf, uint32_t bufSize) 
     Serial::writeString(" bytes)\n");
     return copied;
 }
+
+// The GRUB loader leaves the address of the files it carries here (see
+// longmode_boot.asm): a list of { name[48], size, unpacked size or 0, padding to
+// 64, data... padded to 16 }, see scripts/pack_wifi.py.
+static const uint32_t PACK_POINTER = 0x4FFFF0;
+extern "C" void unpack(const uint8_t* in, uint8_t* out, uint32_t size, uint16_t* prob); // src/boot/unlzma.cpp
+
+static bool unpackTo(Buffer& out, const char* in, uint32_t size) {
+    out.release();
+    uint16_t* room = static_cast<uint16_t*>(kmallocAny(16384));
+    out.data = static_cast<char*>(kmallocAny(size + 1));
+    if (room && out.data) {
+        unpack(reinterpret_cast<const uint8_t*>(in), reinterpret_cast<uint8_t*>(out.data), size, room);
+        out.data[size] = '\0';
+        out.len = size;
+        out.cap = size + 1;
+    } else out.release();
+    kfree(room);
+    return out.len != 0;
+}
+
+bool FirmwareLoader::loadAll(const char* name, Buffer& out) {
+    char path[96];
+    formatText(path, sizeof(path), "/lib/firmware/%s/%s", memcmp(name, "iwlwifi", 7) ? "mediatek" : "intel", name);
+    if (!g_fs.read(path, out) && out.len) return true;
+    out.clear();
+    const uint32_t* pointer = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(PACK_POINTER));
+    if (fromGrub && pointer[0] == 0x4B505746) {
+        const char* p = reinterpret_cast<const char*>(static_cast<uintptr_t>(pointer[1]));
+        while (*p) {
+            uint32_t size = *reinterpret_cast<const uint32_t*>(p + 48);
+            uint32_t whole = *reinterpret_cast<const uint32_t*>(p + 52);
+            if (!strcmp(p, name)) return whole ? unpackTo(out, p + 64, whole) : out.append(p + 64, size);
+            p += 64 + ((size + 15) & ~15u);
+        }
+    }
+    uint32_t size = getSize(name);
+    if (!size || size > FIRMWARE_MAX_SIZE) return false;
+    uint8_t part[4096];
+    for (uint32_t at = 0; at < size;) {
+        uint32_t n = read(name, at, part, sizeof(part));
+        if (!n || !out.append(part, n)) { out.release(); return false; }
+        at += n;
+    }
+    return true;
+}
+bool FirmwareLoader::fromGrub = false;
