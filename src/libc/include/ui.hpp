@@ -88,6 +88,10 @@ void letters(int step);                 // of the terminal: smaller, the usual s
 void showAir();                         // the Wi-Fi panel
 void lockNow();
 void openSettings();
+void settingsPage(int i);               // apps.cpp
+const char* settingsName(int i);        // null: no more
+Icon settingsIcon(int i);
+bool pngMake(const uint32_t* px, int w, int h, int across, Buffer& out); // shot.cpp
 extern int g_pointerSpeed;              // apps.cpp
 extern bool g_swapButtons, g_holdMenu;
 
@@ -153,6 +157,11 @@ Rect folderCell(const Folder& f, int i);
 int folderHeight(const Folder& f);      // of everything in it
 void folderPick(Folder& f, int i, bool more);
 void folderBand(Folder& f, const Rect& r, bool more);
+struct Found { char name[128]; char path[1024]; Icon icon; bool dir; int rank; };
+int filesFind(const char* words, Found* list, int most); // in the home folder and on sticks, the best first
+int matches(const char* name, const char* words); // 0: no; the more, the better
+void fileOpen(const char* path);
+const char* pictureSave(const char* name, const Buffer& data, char* path, uint32_t cap); // into Pictures, with the time in its name
 void folderOpenItem(Folder& f, int i);
 void folderKey(Folder& f, char k);
 void folderMenu(Folder& f, int i, int x, int y);

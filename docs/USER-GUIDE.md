@@ -133,7 +133,11 @@ dns gmail.com mx
 
 | Key | Does |
 |---|---|
-| Windows key | menu: files, terminal, browser, task manager, settings, background, full screen, lock, restart, switch off |
+| Windows key | menu; just type to search |
+| PrtSc, Alt+PrtSc | picture of the screen, or of the window in front |
+| Shift+PrtSc, Windows+Shift+S | picture of a part: drag over it, or click a window |
+| Windows+V | what you copied before: choose one to paste it |
+| Windows+N, or click the clock | calendar and notices |
 | Ctrl+T, Ctrl+D | open a tab, close it |
 | Ctrl+Tab, Alt+1 to Alt+8 | go to another tab |
 | Alt+Tab | list of the open windows while Alt is held: Tab and the arrows move on, Shift+Tab goes back, Esc leaves it |
@@ -154,7 +158,7 @@ dns gmail.com mx
 
 | Fingers | Does |
 |---|---|
-| One: move, tap, tap and then hold | the pointer, a click, drag |
+| One: move, tap, tap and then hold | the pointer, a click, drag. At the edge of the pad, lift the finger, put it down again at once and drag on |
 | Two: up or down | scroll |
 | Two: tap, or press the pad | right click |
 | Two: left or right | forward and back in the browser and in folders |
@@ -336,7 +340,7 @@ browser -d example.com            # without Tor
 browser text example.com          # print a page in the terminal
 ```
 
-Keys: Ctrl+L address, Ctrl+F find, Ctrl+R reload, Ctrl+D bookmark, Ctrl+N new identity, Ctrl+Q close, Tab to the next link or field, Ctrl and `+`/`-` size, middle click opens a new tab.
+Keys: Ctrl+L address, Ctrl+F find, Ctrl+R reload, Ctrl+D bookmark, Ctrl+N new identity, Ctrl+Q close, Ctrl+V paste, Tab to the next link or field, Ctrl and `+`/`-` size, middle click opens a new tab.
 
 What it does for your privacy:
 
@@ -642,6 +646,15 @@ and exFAT work, with or without partitions, up to four at once.
 - A file is held in memory while it is copied or open, so it must fit there. On FAT, files end at 4 GB.
 - Links and rights cannot be kept on a stick, and names cannot have `: * ? " < > |` in them.
 - The stick the system started from is not shown.
+
+### Search, screenshots, copied texts and notices
+
+- **Search:** press the Windows key and type. Enter opens the first result, the arrows choose another. It finds programs, pages of
+  Settings, and names of files and folders in your home folder and on USB sticks. A command can be run in the terminal, and the last line
+  searches the web with DuckDuckGo through Tor. What you type goes out only when you choose that line.
+- **Screenshots** are saved as PNG files in Pictures.
+- **Copied texts:** the last 12 stay in memory until you switch off, or press **Forget all**. A password you copied is among them.
+- **Notices:** a dot at the clock means there is something new. `notify TEXT` shows a notice of your own: `make; notify "It is built"`.
 
 ### USB Keyboard on Real Hardware
 

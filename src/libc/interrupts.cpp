@@ -279,7 +279,9 @@ static void mousePoll();
 static volatile bool g_mouse = false, g_mouseAsked = false; // it works; the task waits for answers
 static uintptr_t keysOff();
 static void keysOn(uintptr_t flags);
+bool g_drawing = false;
 bool interruptRequested() {
+    if (g_drawing) return false;        // neither other tasks nor the screen in the middle of a picture
     termTick();
     pollKeyboard();
     Serial::pollConsole();
@@ -293,7 +295,7 @@ bool interruptRequested() {
 }
 void clearInterruptRequest() { console()->interrupted = false; }
 void setBackgroundWork(bool on) { g_background = on; }
-bool keyWaiting() { const Console* c = console(); return c->head != c->tail; }
+bool keyWaiting() { const Console* c = console(); return c->head != c->tail || (c->paste && c->paste[c->pasteAt]); } // typed or pasted
 
 // Arrows and the keys around them; the number pad has the same ones without Num Lock.
 static char movingKey(uint8_t scancode) {
@@ -314,8 +316,9 @@ static char movingKey(uint8_t scancode) {
 static bool windowsKey(uint8_t scancode, bool arrow) {
     static const struct { uint8_t code; bool arrow; uint8_t what; } MAP[] = {
         {0x4B, true, DESK_LEFT}, {0x4D, true, DESK_RIGHT}, {0x48, true, DESK_UP}, {0x50, true, DESK_DOWN}, {0x20, false, DESK_SHOW}, {0x0F, false, DESK_ALL},
-        {0x12, false, DESK_FILES}, {0x26, false, DESK_LOCK}, {0x14, false, DESK_TERMINAL}, {0x13, false, DESK_TERMINAL}, {0x30, false, DESK_WEB}, {0x17, false, DESK_SETTINGS}};
+        {0x12, false, DESK_FILES}, {0x26, false, DESK_LOCK}, {0x14, false, DESK_TERMINAL}, {0x13, false, DESK_TERMINAL}, {0x30, false, DESK_WEB}, {0x17, false, DESK_SETTINGS}, {0x2F, false, DESK_CLIPS}, {0x31, false, DESK_NEWS}};
     win_used = true;
+    if (scancode == 0x1F && shift_pressed) return deskKey(DESK_SHOTPART);
     if (scancode == 0x0D || scancode == 0x0C || scancode == 0x4E || scancode == 0x4A) { powerLight(g_power.light + (scancode == 0x0D || scancode == 0x4E ? 10 : -10)); return true; } // + and -: the screen brighter, darker
     for (auto& m : MAP) if (m.code == scancode && m.arrow == arrow) return deskKey(m.what);
     return false;
@@ -351,6 +354,7 @@ static bool processKeyboardScancode(uint8_t scancode) {
         if (!special) switch (scancode) {
             case 0x1C: special = '\n';      break; // keypad Enter
             case 0x35: special = '/';       break;
+            case 0x37: deskKey(alt_pressed ? DESK_SHOTWIN : shift_pressed ? DESK_SHOTPART : DESK_SHOT); return false; // PrtSc
             case 0x30: soundVolume(g_volume + 5, false); return false; // the keys for loudness
             case 0x2E: soundVolume(g_volume - 5, g_mute); return false;
             case 0x20: soundVolume(g_volume, !g_mute); return false;
@@ -387,6 +391,7 @@ static bool processKeyboardScancode(uint8_t scancode) {
     if (ctrl_pressed && alt_pressed && scancode == 0x26 && deskKey(DESK_LOCK)) return false; // Ctrl+Alt+L
     if (alt_pressed && !ctrl_pressed && scancode >= 0x02 && scancode < 0x02 + CONSOLES && deskKey(DESK_TAB + scancode - 0x02)) return false;
     if (alt_pressed && scancode == 0x0F && deskKey(shift_pressed ? DESK_SWITCHBACK : DESK_SWITCH)) { tabbing = true; return false; } // Alt+Tab
+    if (scancode == 0x54) { deskKey(DESK_SHOTWIN); return false; }                    // Alt+PrtSc
     if (alt_pressed && scancode == 0x3E && deskKey(DESK_CLOSE)) return false;         // Alt+F4
     if (scancode == 0x3C && g_front == &g_deskKeys) { enqueueKey(static_cast<char>(KEY_NAME)); return true; } // F2
     if (g_front->web && (scancode == 0x58 || (ctrl_pressed && shift_pressed && scancode == 0x17))) { enqueueKey(static_cast<char>(KEY_TOOLS)); return true; } // F12, Ctrl+Shift+I

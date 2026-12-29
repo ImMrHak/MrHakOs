@@ -108,6 +108,7 @@ OBJS := \
 	$(BUILD_DIR)/keep.o \
 	$(BUILD_DIR)/power.o \
 	$(BUILD_DIR)/stick.o \
+	$(BUILD_DIR)/shot.o \
 	$(BUILD_DIR)/aml.o \
 	$(BUILD_DIR)/settings.o \
 	$(BUILD_DIR)/argon2.o \
@@ -220,6 +221,7 @@ X64_OBJS := \
 	$(BUILD_DIR)/keep64.o \
 	$(BUILD_DIR)/power64.o \
 	$(BUILD_DIR)/stick64.o \
+	$(BUILD_DIR)/shot64.o \
 	$(BUILD_DIR)/aml64.o \
 	$(BUILD_DIR)/settings64.o \
 	$(BUILD_DIR)/argon264.o \
@@ -321,7 +323,7 @@ CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := stick aml power keep settings touch touch_i2c gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := shot stick aml power keep settings touch touch_i2c gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point, motion.cpp mixes many pixels at once; nothing else may use those registers.
@@ -368,6 +370,7 @@ $(BUILD_DIR)/vga.o $(BUILD_DIR)/vga64.o $(BUILD_DIR)/splash.o $(BUILD_DIR)/splas
 $(BUILD_DIR)/paint.o $(BUILD_DIR)/paint64.o: $(SRC_DIR)/libc/font_web.inc $(SRC_DIR)/libc/font_more.inc
 $(BUILD_DIR)/ui.o $(BUILD_DIR)/ui64.o: $(SRC_DIR)/libc/font_ui.inc
 $(BUILD_DIR)/browser.o $(BUILD_DIR)/browser64.o: $(SRC_DIR)/libc/devtools.inc
+$(BUILD_DIR)/desktop.o $(BUILD_DIR)/desktop64.o: $(SRC_DIR)/libc/desktop_pane.inc
 
 .PHONY: all wifi-firmware usb-image release-iso all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
 

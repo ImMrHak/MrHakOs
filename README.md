@@ -57,6 +57,7 @@ encrypted on the stick or disk you started from.
 | ⌨️ **A shell you already know** | Over 100 commands, pipes, scripts, variables, background jobs, users and `sudo`, with completion and colours while you type. |
 | 🔊 **Sound** | Intel HD Audio driver, volume keys, a player for WAV and MP4 sound, and soft system sounds that are worked out while they play. |
 | 🔋 **Laptops** | Battery in the bar with a warning when it is low, brightness, and sleep when the lid is closed. The programs in the firmware run in an interpreter of our own. |
+| 🔎 **Search and screenshots** | Press the Windows key and type: programs, settings, files or the web. PrtSc takes a picture of the screen, Windows+V lists what you copied, and the clock opens a calendar with the notices. |
 | 🔌 **USB sticks** | Sticks with FAT or exFAT show up in Files by themselves: open, copy, change, eject. |
 | 💽 **Install and update** | Puts itself on a hard disk, only the system and nothing of yours. `mrhak update` gets a signed new version; the old one stays whole until the new one is written and checked. |
 | ✨ **Movement** | Windows grow, fly to the dock and back, menus and messages slide, dock icons hop. One switch turns it off. |

@@ -160,6 +160,9 @@ static void field(const char* label, int i) {
 enum Page { S_LOOK, S_SOUND, S_NETWORK, S_PRIVACY, S_MOUSE, S_ENERGY, S_TIME, S_USER, S_PROGRAMS, S_ABOUT, PAGES };
 static const struct { const char* name; Icon icon; } PAGE[PAGES] = {{"Appearance", G_LOOK}, {"Sound", G_SOUND}, {"Network", G_NET}, {"Privacy", G_SHIELD}, {"Mouse", G_MOUSE}, {"Power", G_CELL}, {"Date and time", G_CLOCK}, {"Your account", G_USER}, {"Programs", G_BOX}, {"About", G_INFO}};
 static int g_pageAt = S_LOOK, g_setHeight = 0, g_dragging = 0;
+const char* settingsName(int i) { return i < PAGES ? PAGE[i].name : nullptr; }
+Icon settingsIcon(int i) { return PAGE[i].icon; }
+void settingsPage(int i) { openSettings(); g_pageAt = i; g_setScroll = 0; }
 
 static void noText(const char*) {}
 static void torTask(void*) { g_torQuiet = true; torModeBuild(noText); }

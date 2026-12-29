@@ -54,6 +54,7 @@ void keyboardScancode(uint8_t code); // PC set 1, from any kind of keyboard
 void serialKey(char c); // one byte from the serial console
 // True once Ctrl+C was pressed. Long operations check this and give up.
 bool interruptRequested();
+extern bool g_drawing;                      // the desktop is being drawn: interruptRequested() does nothing
 void clearInterruptRequest();
 // While on, Ctrl+Z stops the foreground command instead of being a key.
 void allowSuspend(bool on);

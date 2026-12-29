@@ -2899,6 +2899,7 @@ static void onKey(Ui& u, char key) {
     if (toolKey(u, key)) return;
     if (k == KEY_RESIZED) return;
     if (k == KEY_CTRL + 12) { u.inAddress = u.all = true; u.inFind = false; Doc* d = now(u); setField(u.address, d && !d->internal ? d->url : ""); u.dirty = true; return; }
+    if (k == KEY_CTRL + 22) { const Ui* in = &u; while (in->inner) in = in->inner; const char* tag = !u.inAddress && !u.inFind && in->focus ? in->focus->name : ""; deskPaste(!sameNoCase(tag, "input") && tag[0]); return; } // paste
     if (k == KEY_CTRL + 18) { reload(u); return; }
     if (k == KEY_CTRL + 17) { u.quit = true; return; }
     if (k == KEY_CTRL + 6) { setFocus(u, nullptr); u.inFind = true; u.inAddress = false; u.dirty = true; return; }

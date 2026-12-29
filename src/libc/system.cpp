@@ -345,7 +345,17 @@ static bool leaving(const char* command, int argc, char** argv) { // saves what 
 static int cmdShutdown(int argc, char** argv) { if (!leaving("shutdown", argc, argv)) return 1; out("Switching off...\n"); showNow(); systemOff(); }
 static int cmdReboot(int argc, char** argv) { if (!leaving("reboot", argc, argv)) return 1; out("Restarting...\n"); showNow(); restartNow(); }
 
+static int cmdNotify(int argc, char** argv) {
+    if (argc < 2) return usageError("notify");
+    char text[160];
+    size_t n = 0;
+    for (int i = 1; i < argc; i++) for (const char* p = i > 1 ? " " : ""; ; p = argv[i]) { const char* q = p; while (*q && n + 1 < sizeof(text)) text[n++] = *q++; if (p == argv[i]) break; }
+    text[n] = '\0';
+    if (deskActive()) deskSay(text); else out("%s\n", text);
+    return 0;
+}
 const Command SYSTEM_COMMANDS[] = {
+    {"notify", cmdNotify, "notify TEXT", "show a notice on the desktop, for example when something long is done", G_SYSTEM},
     {"sys", cmdSys, "sys [memory|processor|devices|graphics|identity [temp|perm|clear]|security|certificates [update]|log|name [NEW]]", "show or change facts about this system", G_SYSTEM},
     {"stick", cmdStick, "stick [eject NAME]", "USB sticks with files, and making them safe to pull out", G_SYSTEM},
     {"power", cmdPower, "power [sleep|light PERCENT]", "battery, lid and brightness of a laptop, and sleeping", G_SYSTEM},

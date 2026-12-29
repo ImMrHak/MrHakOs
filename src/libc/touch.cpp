@@ -12,11 +12,12 @@ const char* g_touchName = nullptr;
 // ---------------------------------------------------------------------------
 // Fingers to gestures
 //
-//   one finger       moves the pointer; a tap is a click, a tap and then holding drags
+//   one finger       moves the pointer; a tap is a click, a tap and then holding drags, also when the finger is put down anew
 //   two fingers      scroll; a tap is a right click; sideways: back and forward; apart and together: larger, smaller
 //   three or four    sideways: the list of windows; up: the same, it stays; down: the empty desktop; a tap is the middle button
 // ---------------------------------------------------------------------------
 enum Mode { M_NEW, M_MOVE, M_SCROLL, M_PINCH, M_LIST, M_DONE };
+static const int DROP_MS = 300;         // a drag goes on when the finger is back by then
 static const int TAP_MOVE = 150, TAP_MS = 220, AGAIN_MS = 260, SCROLL_STEP = 330, SWIPE = 1100, PINCH_STEP = 700, LIST_STEP = 1300;
 static Fingers g_last;
 static Mode g_mode = M_NEW;
@@ -41,9 +42,11 @@ static void scrollBy(int way) { // the way of the fingers down the pad
     g_sumY -= ticks * SCROLL_STEP;
     deskScroll(g_touchNatural ? ticks : -ticks);
 }
+static uint32_t g_dropMs = 0;            // lifted while dragging
+static void dropped() { g_dropMs = 0; if (g_dragging) { g_dragging = false; buttons(0); } }
 static void lifted(uint32_t now) {
     if (g_mode == M_LIST) deskKey(DESK_SWITCHED);
-    if (g_dragging) { g_dragging = false; buttons(0); }
+    if (g_dragging) { g_dropMs = now | 1; return; } // not yet: at the edge of the pad the finger goes back and drags on
     const bool quick = now - g_downMs <= static_cast<uint32_t>(TAP_MS) && g_way < TAP_MOVE;
     if (g_mode == M_SCROLL && size(g_speed) > 4000 && now - g_frameMs < 60) { g_glide = g_speed; g_glideMs = now; } // it goes on by itself
     if (!g_touchTap || !g_mayTap || g_pressed || !quick || g_most > 3) return;
@@ -63,7 +66,9 @@ void touchMoved(const Fingers& f) {
         g_pressed = false;
         g_mayTap = !g_glide && now - keyTyped() > 400;      // stopping a page is no click, nor is the hand while typing
         g_glide = 0;
+        if (g_dropMs) { g_dropMs = 0; g_tapMs = 0; if (n == 1) g_mode = M_MOVE; else dropped(); }
     }
+    if (g_dragging && n > 1) dropped();
     if (n > g_most) g_most = n;
     if (n != was && was && n) {
         g_changeMs = now;
@@ -139,6 +144,7 @@ void touchMoved(const Fingers& f) {
 }
 void touchTick() {
     const uint32_t now = timerMillis();
+    if (g_dropMs && static_cast<int>(now - g_dropMs) > DROP_MS) dropped();
     if (g_glide && now - g_glideMs >= 15) {
         int ms = static_cast<int>(now - g_glideMs);
         if (ms > 60) ms = 60;

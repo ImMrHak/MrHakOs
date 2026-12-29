@@ -108,7 +108,7 @@ void deskMouse(int dx, int dy, int buttons, int wheel) {
 }
 
 // What the pointer is over. Zero: nothing that lights up.
-enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_INSTALL, S_BACK, S_KEEP, S_CELL, S_NO = 20, S_YES, S_DISK = 22, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
+enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_CELL, S_CLOCK, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_INSTALL, S_BACK, S_KEEP, S_NO = 20, S_YES, S_DISK = 22, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
 enum WinPart { P_MIN = 1, P_MAX, P_SHUT, P_PLUS, P_BACK, P_UP, P_PATH, P_TAB = 16, P_TABSHUT = 32, P_PLACE = 48, P_EJECT = 60, P_CRUMB = 64, P_ITEM = 256 }; // in S_WIN * (window + 1)
 static int g_spot = S_NONE;
 static int partOf(int w) { return g_spot >= S_WIN && g_spot < S_ICON && g_spot / S_WIN == w + 1 ? g_spot % S_WIN : 0; }
@@ -137,11 +137,15 @@ bool deskFits(const Vga*) { return g_canvas && g_wall; }
 // ---------------------------------------------------------------------------
 enum Link { L_NONE, L_CABLE, L_WIFI, L_PHONE };
 struct Status { char clock[40], net[40], tor[16]; Link link; int volume, cell; bool plugged; }; // volume: -1 muted, -2 no sound at all; cell: percent, -1 unknown, -2 no battery
-static Rect g_meters, g_loud, g_netAt, g_cell;
+static Rect g_meters, g_loud, g_netAt, g_cell, g_clockAt;
 static bool g_slideCell = false;       // the panel under the bar shows the battery, not the sound
 static Status g_status;
 struct Menu { MenuItem item[12]; int count, pick; Rect r; bool on; bool main; };
 static Menu g_menu;
+// Lists that open over everything: the search, what was copied, and the notices with a calendar.
+enum { PANE_SEEK, PANE_CLIPS, PANE_NEWS };
+static struct { bool on; int kind, pick, count; Rect r; char text[64]; int len; } g_pane;
+static bool g_newsFresh = false;
 
 static void readStatus(Status& s) {
     memset(&s, 0, sizeof(s));
@@ -240,7 +244,7 @@ static void drawDock() {
             if (g_hopMs[i]) { int t = static_cast<int>(timerMillis() - g_hopMs[i]) * 1024 / static_cast<int>(HOP); if (t < 1024) w = w * glide(t, 1024) / 1024; }
             V->fill(c.x + (c.w - w) / 2, c.y + c.h - 3 * U, w, 3 * U, inFront(i) ? ACCENT : SOFT);
         }
-        if (g_spot == S_DOCK + i && !g_menu.on && !airOpen() && !slideOpen()) { Rect l = dockLabel(i); panel(l, 4 * U, PANEL); center(DOCK[i].name, l.x + l.w / 2, baseIn(l.y, l.h), TEXT); }
+        if (g_spot == S_DOCK + i && !g_menu.on && !g_pane.on && !airOpen() && !slideOpen()) { Rect l = dockLabel(i); panel(l, 4 * U, PANEL); center(DOCK[i].name, l.x + l.w / 2, baseIn(l.y, l.h), TEXT); }
     }
 }
 static void drawBar() {
@@ -256,7 +260,10 @@ static void drawBar() {
     if (g_spot == S_POWER) barHot(x - F, 2 * F);
     powerIcon(x, cy, F * 4 / 5, TEXT);
     x -= F * 7 / 4 + width(g_status.clock);
+    g_clockAt = {x - F / 2, g_bar.y, width(g_status.clock) + F, g_bar.h};
+    if ((g_pane.on && g_pane.kind == PANE_NEWS) || g_spot == S_CLOCK) barHot(g_clockAt.x, g_clockAt.w);
     say(x, base, g_status.clock, TEXT);
+    if (g_newsFresh) box(g_clockAt.x + g_clockAt.w - F / 2, g_bar.y + F / 2, F / 2, F / 2, F / 4, ACCENT); // something new in the list
     g_cell = {};
     if (g_status.cell > -2) {
         char t[8] = "";
@@ -613,7 +620,7 @@ static void drawPicture(int at) {
     if (ph > fh) { pw = static_cast<int>(static_cast<int64_t>(pw) * fh / ph); ph = fh; }
     if (pw < 1) pw = 1;
     if (ph < 1) ph = 1;
-    if (!w.fit || w.fit->w != pw || w.fit->h != ph) { freeImage(w.fit); w.fit = scaleImage(w.whole, pw, ph); }
+    if (!w.fit || w.fit->w != pw || w.fit->h != ph) { freeImage(w.fit); g_drawing = true; w.fit = scaleImage(w.whole, pw, ph); g_drawing = false; } // nobody else draws in between
     if (!w.fit) return;
     int x0 = c.x + (c.w - pw) / 2, y0 = c.y + (c.h - ph) / 2;
     if (!w.fit->clear) { V->blit(x0, y0, pw, ph, w.fit->px, w.fit->w); return; }
@@ -644,16 +651,30 @@ static void drawWindow(int at) {
     if (w.kind == W_FILES) drawFiles(at); else if (w.kind == W_PICTURE) drawPicture(at); else appDraw(appOf(w), within(w), part >= P_ITEM ? part - P_ITEM : 0);
 }
 
+static void drawPane();
+static void drawShoot();
+static bool g_shoot = false;            // a part of the screen is being chosen for a picture
+static Rect g_shootAt;
+
 // ---------------------------------------------------------------------------
 // Menus, questions, notices
 // ---------------------------------------------------------------------------
 static int itemH() { return F * 19 / 10; }
-static int itemY(int i) { int y = g_menu.r.y + F / 2; for (int k = 0; k < i; k++) y += itemH() + (g_menu.item[k + 1].flags & M_LINE ? F / 2 : 0); return y; }
+static int fieldH() { return F * 5 / 2; } // of the main menu: what is typed there searches
+static void drawField(const Rect& r, const char* text) {
+    box(r.x, r.y, r.w, r.h, 4 * U, EDGE);
+    box(r.x + U, r.y + U, r.w - 2 * U, r.h - 2 * U, 3 * U, BODY);
+    glyph(G_FIND, r.x + F / 2, r.y + (r.h - F) / 2, F, SOFT);
+    const int x = r.x + F * 2, end = say(x, baseIn(r.y, r.h), text[0] ? text : "Type to search", text[0] ? TEXT : FAINT, r.x + r.w - F / 2);
+    if (g_pane.on) V->fill((text[0] ? end : x) + U, r.y + r.h / 5, 2 * U, r.h * 3 / 5, ACCENT);
+}
+static int itemY(int i) { int y = g_menu.r.y + F / 2 + (g_menu.main ? fieldH() + F / 4 : 0); for (int k = 0; k < i; k++) y += itemH() + (g_menu.item[k + 1].flags & M_LINE ? F / 2 : 0); return y; }
 static void drawMenu() {
     const Rect& m = g_menu.r;
     if (!seen({m.x - 24 * U, m.y - 24 * U, m.w + 48 * U, m.h + 56 * U})) return;
     shadow(m);
     panel(m, 5 * U, PANEL);
+    if (g_menu.main) drawField({m.x + F / 2, m.y + F / 2, m.w - F, fieldH() - F / 4}, "");
     for (int i = 0; i < g_menu.count; i++) {
         const MenuItem& k = g_menu.item[i];
         int y = itemY(i);
@@ -697,7 +718,7 @@ static void drawDialog() {
         center(k ? g_ask.yes : g_ask.yes ? "Cancel" : "Close", b.x + b.w / 2, baseIn(b.y, b.h), k ? WHITE : TEXT);
     }
 }
-static char g_note[64];
+static char g_note[160];
 static uint32_t g_noteMs = 0;           // since when, 0 = none
 static Rect g_noteBox;
 static uint32_t g_noteEndMs = 0;         // since when it leaves
@@ -714,7 +735,7 @@ static void drawNote() { // it comes in from the right and leaves there
     }
     panel(n, 4 * U, PANEL);
     V->fill(n.x + U, n.y + U, 4 * U, n.h - 2 * U, ACCENT);
-    say(n.x + F * 5 / 4, baseIn(n.y, n.h), g_note, TEXT);
+    sayIn(n.x + F * 5 / 4, baseIn(n.y, n.h), g_note, TEXT, g_noteBox.w - F * 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,7 +1027,7 @@ static void drawLogin() {
 // ---------------------------------------------------------------------------
 // Putting it together
 // ---------------------------------------------------------------------------
-enum Drag { D_NONE, D_WORDS, D_MOVE, D_SIZE, D_ICONS, D_PULL, D_BAND, D_BARMOVE, D_LOUD, D_APP }; // D_ICONS: pressed on one, D_PULL: they move
+enum Drag { D_NONE, D_WORDS, D_MOVE, D_SIZE, D_ICONS, D_PULL, D_BAND, D_BARMOVE, D_LOUD, D_APP, D_SHOOT }; // D_ICONS: pressed on one, D_PULL: they move
 static int g_drag = D_NONE, g_dragX = 0, g_dragY = 0, g_dragWin = -1, g_dragSide = 0; // side: 1 left, 2 right, 4 top, 8 bottom
 static Rect g_dragRect;                 // of the window before
 static Folder* g_dragFrom = nullptr;
@@ -1049,11 +1070,14 @@ static void scene(const Rect& r) {
     if (g_menu.on) drawMenu();
     if (airOpen()) drawAir();
     if (slideOpen()) drawSlide();
+    if (g_pane.on) drawPane();
     if (listOpen()) drawList();
+    if (g_shoot) drawShoot();
 }
 // The list of windows: Alt+Tab, or three fingers on the touchpad.
 static struct { bool on, stays; int at[WINS], count, pick; } g_list; // stays: until one is chosen, not until Alt is released
 static bool listOpen() { return g_list.on; }
+
 static Rect listCell(int i) { // -1: all of it
     const int w = F * 9, h = F * 13 / 2, most = (W - 4 * F) / w, across = g_list.count < most ? g_list.count : most, down = (g_list.count + across - 1) / across;
     const Rect all = {(W - across * w) / 2 - F, (H - down * h) / 2 - F, across * w + 2 * F, down * h + 2 * F};
@@ -1228,7 +1252,7 @@ static bool isHidden(int win) {
     if (tabSeen(win)) {
         Rect a = win == WEB ? viewRect() : g_full ? Rect{0, 0, W, H} : g_area;
         if ((g_menu.on && meet(g_menu.r, a)) || (panelOpen() && meet(panelPlace(), a))) hidden = true;
-        if (g_quiet || g_asking || g_list.on || g_drag == D_PULL || g_frame.w || g_snap.w || (g_noteMs && meet(noteArea(), a))) hidden = true;
+        if (g_quiet || g_asking || g_list.on || g_drag == D_PULL || g_frame.w || g_snap.w || (g_noteMs && meet(noteArea(), a)) || g_shoot) hidden = true;
         if (!g_full) {
             if (meet(g_bar, a) || (g_spot >= S_DOCK && g_spot < S_DOCK + APPS && meet(dockLabel(g_spot - S_DOCK), a))) hidden = true;
             if (a.x < 0 || a.x + a.w > W || a.y + a.h > H) hidden = true;
@@ -1249,11 +1273,23 @@ static void noteEnds() {
     g_noteMs = g_noteEndMs = 0;
     paint(noteArea());
 }
+struct News { char text[160]; int64_t at; };
+static News g_news[30];
+static int g_newsCount = 0;             // the newest first
 void deskSay(const char* text) {
-    if (!g_active || g_locked) return;
+    if (!g_active) return;
+    if (!g_newsCount || strcmp(g_news[0].text, text)) {
+        if (g_newsCount < 30) g_newsCount++;
+        for (int i = g_newsCount - 1; i > 0; i--) g_news[i] = g_news[i - 1];
+    }
+    copyText(g_news[0].text, sizeof(g_news[0].text), text);
+    g_news[0].at = clockUnixTime();
+    if (g_locked) { g_newsFresh = !g_setup; return; } // nobody is told now; the list has it
+    if (g_pane.on && g_pane.kind == PANE_NEWS) paint(g_pane.r);
     noteEnds();
     copyText(g_note, sizeof(g_note), text);
     int w = width(g_note) + F * 5 / 2;
+    if (w > W * 2 / 3) w = W * 2 / 3;
     g_noteBox = {W - F - w, (g_full ? H : g_bar.y) - F * 7 / 2, w, F * 5 / 2};
     g_noteMs = timerMillis() | 1;
     paint(noteArea());
@@ -1264,8 +1300,9 @@ void deskSay(const char* text) {
 // Windows: which one is in front, where they are
 // ---------------------------------------------------------------------------
 static void keysTo(Console* c) { g_front = c; }
+static bool g_keepKeys = false;         // one list closes and another opens: no key gets to a window between them
 static void keysNow() { // who gets what is typed
-    bool tab = g_front_ >= 0 && g_front_ < TABBED && tabSeen(g_front_) && !g_menu.on && !g_asking && !g_list.on && !panelOpen();
+    bool tab = !g_keepKeys && g_front_ >= 0 && g_front_ < TABBED && tabSeen(g_front_) && !g_menu.on && !g_asking && !g_list.on && !panelOpen();
     keysTo(tab ? g_shows[g_front_] : &g_deskKeys);
 }
 static void showText() { V->show(termSeen() ? &g_shown->grid : nullptr); }
@@ -1494,13 +1531,16 @@ static bool newTab(int win = TERM) {
     deskSay("Close a tab first: all 8 are open");
     return false;
 }
+static bool pasting(const Console* c) { return c->paste && c->paste[c->pasteAt]; }
 static void typeInto(Console* c, const char* text) {
     size_t n = strlen(text) + 1;
     char* t = static_cast<char*>(kmalloc(n));
     if (!t) return;
     memcpy(t, text, n);
+    char* old = c->paste;               // read to its end, but nobody asked for more since
     c->pasteAt = 0;
     c->paste = t;
+    kfree(old);
 }
 void ui::runInTerminal(const char* command) { if (newTab() && command && g_shown) typeInto(g_shown, command); }
 char* g_browserStart = nullptr;
@@ -1581,7 +1621,21 @@ static void openApp(Kind kind) { // there is one of each
 static void taskManager() { openApp(W_TASKS); }
 void ui::openCode(const char* path) { codeOpen(path); openApp(W_CODE); paint({0, 0, W, H}); }
 const char* ui::clipText() { return g_clip ? g_clip : ""; }
-void ui::clipSet(const char* text, size_t n) { if (char* t = static_cast<char*>(kmallocAny(n + 1))) { memcpy(t, text, n); t[n] = '\0'; kfree(g_clip); g_clip = t; } }
+static char* g_clips[12];               // what was copied, the newest first; g_clip is the first one
+static int g_clipCount = 0;
+void ui::clipSet(const char* text, size_t n) {
+    char* t = static_cast<char*>(kmallocAny(n + 1));
+    if (!t) return;
+    memcpy(t, text, n); t[n] = '\0';
+    int at = 0;                         // the same again only moves to the front
+    while (at < g_clipCount && strcmp(g_clips[at], t)) at++;
+    if (at < g_clipCount) kfree(g_clips[at]);
+    else if (g_clipCount < 12) g_clipCount++;
+    else kfree(g_clips[--at]);
+    for (; at > 0; at--) g_clips[at] = g_clips[at - 1];
+    g_clip = g_clips[0] = t;
+}
+static void clipsForget() { for (int i = 0; i < g_clipCount; i++) { memset(g_clips[i], 0, strlen(g_clips[i])); kfree(g_clips[i]); } g_clipCount = 0; g_clip = nullptr; }
 void ui::openSettings() { openApp(W_SETTINGS); }
 static void step(int by) {
     int win = tabsNow();
@@ -1739,11 +1793,13 @@ static void closeDialog(bool yes) {
 // ---------------------------------------------------------------------------
 // The menu
 // ---------------------------------------------------------------------------
-enum Action { A_FILES, A_TERM, A_WEB, A_CODE, A_TASKS, A_SETTINGS, A_COPY, A_PASTE, A_SMALL, A_LARGE, A_SHUT, A_FULL, A_WALL, A_ABOUT, A_LOCK, A_RESTART, A_OFF, A_RESTARTNOW, A_OFFNOW, A_SLEEP };
+enum Action { A_FILES, A_TERM, A_WEB, A_CODE, A_TASKS, A_SETTINGS, A_COPY, A_PASTE, A_SMALL, A_LARGE, A_SHUT, A_FULL, A_WALL, A_ABOUT, A_LOCK, A_RESTART, A_OFF, A_RESTARTNOW, A_OFFNOW, A_SLEEP, A_SHOT };
 static Rect spotRect(int s);
 static void closeAir();
 static void closeSlide();
+static void closePane();
 static void closeMenu() {
+    closePane();
     closeAir();
     closeSlide();
     if (!g_menu.on) return;
@@ -2114,13 +2170,14 @@ static void drawSlide() {
     box(s.x + at - knob / 2, cy - knob / 2, knob, knob, knob / 2, g_mute ? SOFT : g_dark ? STRONG : ACCENT);
 }
 static bool slideOpen() { return g_slide.on; }
-static bool panelOpen() { return g_air.on || g_slide.on; } // one of the two under the bar
-static Rect panelPlace() { return withShadow(g_air.on ? g_air.r : g_slide.r); }
+static bool panelOpen() { return g_air.on || g_slide.on || g_pane.on; } // one of those at the bar
+static Rect panelPlace() { return withShadow(g_air.on ? g_air.r : g_slide.on ? g_slide.r : g_pane.r); }
 
+static bool g_mainNext = false;
 void ui::popup(const MenuItem* items, int n, int x, int y) {
     closeMenu();
     g_menu.count = n > 12 ? 12 : n;
-    int w = 0, h = F;
+    int w = 0, h = F + (g_mainNext ? fieldH() + F / 4 : 0);
     for (int i = 0; i < g_menu.count; i++) {
         g_menu.item[i] = items[i];
         int l = width(items[i].label) + width(items[i].hint) + F * 4;
@@ -2133,7 +2190,7 @@ void ui::popup(const MenuItem* items, int n, int x, int y) {
     if (y < 0) y = 0;
     g_menu.r = {x, y, w, h};
     g_menu.pick = -1;
-    g_menu.main = false;
+    g_menu.main = g_mainNext;
     moving([] {
         g_menu.on = true;
         int lit = g_spot;
@@ -2146,14 +2203,18 @@ void ui::popup(const MenuItem* items, int n, int x, int y) {
 }
 static void mainMenu() {
     static const MenuItem M[] = {{"Files", "", A_FILES, 0}, {"Terminal", "Ctrl+T", A_TERM, 0}, {"Browser", "", A_WEB, 0}, {"MrHakEditor", "", A_CODE, 0}, {"Task manager", "Ctrl+Shift+Esc", A_TASKS, 0}, {"Settings", "", A_SETTINGS, 0},
-        {"Full screen", "F11", A_FULL, M_LINE}, {"Change background", "", A_WALL, 0}, {"About MrHakOS", "", A_ABOUT, 0}, {"Lock", "Ctrl+Alt+L", A_LOCK, M_LINE}, {"Restart", "", A_RESTART, 0}, {"Switch off", "", A_OFF, M_RED}};
+        {"Full screen", "F11", A_FULL, M_LINE}, {"Screenshot", "PrtSc", A_SHOT, 0}, {"About MrHakOS", "", A_ABOUT, 0}, {"Lock", "Ctrl+Alt+L", A_LOCK, M_LINE}, {"Restart", "", A_RESTART, 0}, {"Switch off", "", A_OFF, M_RED}};
+    g_keepKeys = true;
     closeMenu();
     moving([] {
+        g_mainNext = true;
         popup(M, 12, F / 3, g_bar.y - F / 3 + 1);
-        g_menu.main = true;
+        g_mainNext = false;
         g_menu.pick = 0;
         paint(g_bar);
     });
+    g_keepKeys = false;
+    keysNow();
 }
 static void powerMenu() {
     static const MenuItem M[] = {{"Lock", "Ctrl+Alt+L", A_LOCK, 0}, {"Sleep", "", A_SLEEP, 0}, {"Restart", "", A_RESTART, M_LINE}, {"Switch off", "", A_OFF, M_RED}};
@@ -2169,7 +2230,7 @@ static void lock() {
     if (g_locked) return;
     closeMenu();
     nameEnds();
-    g_asking = false;
+    g_asking = g_shoot = false;
     g_drag = D_NONE;
     g_frame = g_snap = g_band = {0, 0, 0, 0};
     noteEnds();
@@ -2392,6 +2453,8 @@ void deskGoodbye(const char* text) {
     center(text, W / 2, H * 42 / 100 + F * 5, 0xDBDCDA);
 }
 static void copyMarked();
+static void shootPart();
+static int windowAt(int x, int y);
 static void pasteInto(Console* c);
 static void act(int a) {
     closeMenu();
@@ -2414,6 +2477,7 @@ static void act(int a) {
     else if (a == A_RESTART || a == A_OFF) leave(a);
     else if (a == A_RESTARTNOW) restartNow();
     else if (a == A_SLEEP) powerSleep();
+    else if (a == A_SHOT) shootPart();
     else if (a == A_OFFNOW) systemOff();
 }
 static void choose(int i) { if (i != g_menu.pick) { g_menu.pick = i; paint(g_menu.r); } }
@@ -2453,7 +2517,15 @@ static void copyMarked() {
     }
     b.release();
 }
-static void pasteInto(Console* c) { if (g_clip && !c->paste) typeInto(c, g_clip); }
+static void pasteInto(Console* c) { if (g_clip && !pasting(c)) typeInto(c, g_clip); }
+void deskPaste(bool lines) { // for a program with a window of its own: the browser
+    Console* c = console();
+    if (!g_clip || pasting(c)) return;
+    typeInto(c, g_clip);
+    if (!lines && c->paste) { char* p = c->paste; size_t n = strlen(p); while (n && (p[n - 1] == '\n' || p[n - 1] == '\r')) p[--n] = '\0'; for (; *p; p++) if (*p == '\n' || *p == '\r' || *p == '\t') *p = ' '; }
+}
+#include "desktop_pane.inc"
+
 static bool viewEvent(int kind, int value, int x, int y) {
     TabView* v = shownView();
     if (!v || g_menu.on || g_asking || panelOpen()) return false;
@@ -2520,10 +2592,10 @@ static int spotAt(int x, int y) {
         if (!userHasPassword(DEFAULT_USER)) return inside(loginField(), x, y) ? S_GO : S_NONE;
         return inside(loginGo(), x, y) ? S_GO : g_wordLen && inside(loginEye(), x, y) ? S_EYE : S_NONE;
     }
-    if (g_menu.on || (g_air.on && inside(g_air.r, x, y)) || (g_slide.on && inside(g_slide.r, x, y))) return S_NONE;
+    if (g_menu.on || (g_air.on && inside(g_air.r, x, y)) || (g_slide.on && inside(g_slide.r, x, y)) || (g_pane.on && inside(g_pane.r, x, y)) || g_shoot) return S_NONE;
     if (g_asking) return inside(askButton(0), x, y) ? S_NO : g_ask.yes && inside(askButton(1), x, y) ? S_YES : S_NONE;
     if (g_full) return S_NONE;
-    if (inside(g_bar, x, y)) return x < g_bar.h + 4 * U ? S_MENU : inside(dockRect(), x, y) ? S_DOCK + (x - dockRect().x) / dockItem(0).w : x > W - F * 5 / 2 ? S_POWER : g_meters.w && inside(g_meters, x, y) ? S_METERS : g_loud.w && inside(g_loud, x, y) ? S_VOLUME : g_cell.w && inside(g_cell, x, y) ? S_CELL : inside(g_netAt, x, y) ? S_NET : S_NONE;
+    if (inside(g_bar, x, y)) return x < g_bar.h + 4 * U ? S_MENU : inside(dockRect(), x, y) ? S_DOCK + (x - dockRect().x) / dockItem(0).w : x > W - F * 5 / 2 ? S_POWER : inside(g_clockAt, x, y) ? S_CLOCK : g_meters.w && inside(g_meters, x, y) ? S_METERS : g_loud.w && inside(g_loud, x, y) ? S_VOLUME : g_cell.w && inside(g_cell, x, y) ? S_CELL : inside(g_netAt, x, y) ? S_NET : S_NONE;
     int at = windowAt(x, y);
     if (at >= 0) { int p = partAt(at, x, y); return p ? S_WIN * (at + 1) + p : S_NONE; }
     int i = g_desk ? folderAt(*g_desk, x, y) : -1;
@@ -2569,13 +2641,13 @@ static bool twice(int x, int y) { // a second press soon after, at the same plac
     return same;
 }
 static uint32_t g_holdMs = 0;           // since when the button is down
-static void hold(int what, int x, int y, int at = -1) { g_holdMs = timerMillis(); g_drag = what; g_dragX = x; g_dragY = y; g_dragWin = at; if (at >= 0) g_dragRect = g_wins[at].r; }
+static bool g_dragTwice = false;        // it is the second press of a double click: that counts when it is let go without moving. On a touchpad the same presses start a drag
+static void hold(int what, int x, int y, int at = -1) { g_dragTwice = false; g_holdMs = timerMillis(); g_drag = what; g_dragX = x; g_dragY = y; g_dragWin = at; if (at >= 0) g_dragRect = g_wins[at].r; }
 static void pressIcons(Folder& f, int button, int i, int x, int y, bool again) {
     if (f.naming >= 0 && i != f.naming) folderNamed(f, true);
     else if (f.naming >= 0) return;
     if (button == 1) { folderMenu(f, i, x, y); return; }
     if (button) return;
-    if (again && i >= 0) { folderOpenItem(f, i); return; }
     if (i < 0 && keyCtrl()) { folderMenu(f, i, x, y); return; } // where there is no right button
     bool more = keyCtrl() || keyShift();
     g_dragFrom = &f;
@@ -2584,6 +2656,7 @@ static void pressIcons(Folder& f, int button, int i, int x, int y, bool again) {
     g_dragOnly = !more && f.item[i].picked;
     folderPick(f, i, more);
     hold(D_ICONS, x, y);
+    g_dragTwice = again;
 }
 static void pressText(int button, int x, int y, bool again) {
     int col, row;
@@ -2603,8 +2676,9 @@ static void pressText(int button, int x, int y, bool again) {
         while ((q.markFrom & 1023) && wordCell(q.markFrom - 1)) q.markFrom--;
         while ((q.markTo & 1023) + 1 < V->columns() && wordCell(q.markTo + 1)) q.markTo++;
         q.marked = true;
-        copyMarked();
-    } else hold(D_WORDS, x, y);
+    }
+    hold(D_WORDS, x, y);
+    g_dragTwice = again;
 }
 static void pressWindow(int at, int button, int x, int y, bool again) {
     if (g_front_ != at) raise(at);
@@ -2623,7 +2697,7 @@ static void pressWindow(int at, int button, int x, int y, bool again) {
         return;
     }
     if (y < w.r.y + g_titleH && button == 1) { const MenuItem M[] = {{"Minimise", "", A_SMALL, 0}, {w.max ? "Usual size" : "Maximise", "", A_LARGE, 0}, {"Close", "", A_SHUT, M_LINE | M_RED}}; popup(M, 3, x, y); return; }
-    if (y < w.r.y + g_titleH) { if (!button) { if (again) maximise(at); else hold(D_MOVE, x, y, at); } return; }
+    if (y < w.r.y + g_titleH) { if (!button) { hold(D_MOVE, x, y, at); g_dragTwice = again; } return; }
     if (at == WEB) { viewEvent(0, button, x, y); return; }
     if (at == TERM) { pressText(button, x, y, again); return; }
     if (isApp(w)) { 
@@ -2695,7 +2769,16 @@ static void press(int button, int x, int y) {
         listEnd(button ? -1 : hit);
         return;
     }
+    if (g_shoot) { if (button) shootEnd(false); else { g_shootAt = {x, y, 0, 0}; hold(D_SHOOT, x, y); } return; }
+    if (g_pane.on) {
+        if (inside(g_pane.r, x, y)) { if (!button) paneClick(x, y); return; }
+        const bool again = g_pane.kind == PANE_NEWS ? inside(g_clockAt, x, y) : g_pane.kind == PANE_SEEK && x < g_bar.h + 4 * U && inside(g_bar, x, y);
+        closePane();
+        if (again) return;
+        hover();
+    }
     if (g_menu.on) {
+        if (g_menu.main && inside({g_menu.r.x, g_menu.r.y, g_menu.r.w, F / 2 + fieldH()}, x, y)) { openPane(PANE_SEEK); return; }
         int i = menuAt(x, y);
         if (i >= 0) act(g_menu.item[i].act);
         else if (!inside(g_menu.r, x, y)) { closeMenu(); if (button == 1) press(button, x, y); } // straight to another menu
@@ -2724,7 +2807,7 @@ static void press(int button, int x, int y) {
     bool again = !button && twice(x, y);
     if (g_full) { if (g_fullAt == WEB) viewEvent(0, button, x, y); else pressText(button, x, y, again); return; }
     if (inside(dockRect(), x, y)) { if (g_spot >= S_DOCK && g_spot < S_DOCK + APPS) dockPress(g_spot - S_DOCK); return; }
-    if (inside(g_bar, x, y)) { if (g_spot == S_VOLUME) { if (button) loudness(g_volume, !g_mute); else openSlide(); } else if (g_spot == S_CELL) openSlide(true); else if (g_spot == S_METERS) taskManager(); else if (g_spot == S_MENU) mainMenu(); else if (g_spot == S_POWER) powerMenu(); else if (g_spot == S_NET) openAir(); return; }
+    if (inside(g_bar, x, y)) { if (g_spot == S_VOLUME) { if (button) loudness(g_volume, !g_mute); else openSlide(); } else if (g_spot == S_CELL) openSlide(true); else if (g_spot == S_METERS) taskManager(); else if (g_spot == S_MENU) mainMenu(); else if (g_spot == S_POWER) powerMenu(); else if (g_spot == S_NET) openAir(); else if (g_spot == S_CLOCK) openPane(PANE_NEWS); return; }
     int at = windowAt(x, y);
     if (at >= 0) { pressWindow(at, button, x, y, again); return; }
     if (g_front_ >= 0) { focus(-1); paintAll(); }
@@ -2744,9 +2827,12 @@ static void drag() {
     px = x; py = y;
     bool far = dx > 5 * U || dx < -5 * U || dy > 5 * U || dy < -5 * U;
     if (g_drag == D_LOUD) { if (g_slide.on) slideTo(x); return; }
+    if (g_drag == D_SHOOT) { const Rect was = g_shootAt; g_shootAt = {dx < 0 ? x : g_dragX, dy < 0 ? y : g_dragY, dx < 0 ? -dx : dx, dy < 0 ? -dy : dy}; Rect all = around(was, g_shootAt); paint({all.x - 2 * U, all.y - 2 * U, all.w + 4 * U, all.h + 4 * U}); return; }
     if (g_drag == D_APP) { Win& w = g_wins[g_dragWin]; if (w.open && isApp(w) && far) { appDrag(appOf(w), within(w), x, y); paint(w.r); } return; }
     if (g_drag == D_WORDS) {
         if (!g_shown || !termSeen()) { g_drag = D_NONE; return; }
+        if (g_dragTwice && !far) return; // the word stays marked
+        g_dragTwice = false;
         int col, row;
         V->cellAt(x, y, &col, &row);
         int64_t m = V->markAt(col, row);
@@ -2758,6 +2844,7 @@ static void drag() {
     } else if (g_drag == D_MOVE) {
         Win& w = g_wins[g_dragWin];
         if (w.r.x == g_dragRect.x && w.r.y == g_dragRect.y && !far) return;
+        g_dragTwice = false;
         Rect old = withShadow(w.r);
         if (w.max) { // it comes off the edge, under the pointer
             w.max = false;
@@ -2851,7 +2938,8 @@ static void release(int button, int x, int y) {
     drag();
     int what = g_drag;
     g_drag = D_NONE;
-    if (what == D_LOUD) { paint(g_slide.r); cuePlay(CUE_STEP); }
+    if (what == D_SHOOT) shootEnd(true);
+    else if (what == D_LOUD) { paint(g_slide.r); cuePlay(CUE_STEP); }
     else if (what == D_WORDS) { if (g_shown && g_shown->grid.marked) copyMarked(); }
     else if (what == D_MOVE && g_snap.w) {
         Win& w = g_wins[g_dragWin];
@@ -2863,12 +2951,15 @@ static void release(int button, int x, int y) {
             paintAll();
             return g_dragWin;
         });
-    } else if (what == D_SIZE) { Rect r = g_frame; g_frame = {0, 0, 0, 0}; reshape(g_dragWin, r); paintAll(); }
+    } else if (what == D_MOVE) { if (g_dragTwice) maximise(g_dragWin); }
+    else if (what == D_SIZE) { Rect r = g_frame; g_frame = {0, 0, 0, 0}; reshape(g_dragWin, r); paintAll(); }
     else if (what == D_BAND) { Rect r = g_band; g_band = {0, 0, 0, 0}; paint({r.x - F, r.y - F, r.w + 2 * F, r.h + 2 * F}); if (g_front_ >= TABBED) paint(g_wins[g_front_].r); }
+    else if (what == D_ICONS && g_dragTwice) { Folder& f = *g_dragFrom; if (const int i = folderAt(f, g_dragX, g_dragY); i >= 0) folderOpenItem(f, i); }
     else if (what == D_ICONS) { if (g_dragOnly) { int i = folderAt(*g_dragFrom, x, y); if (i >= 0) { folderPick(*g_dragFrom, -1, false); folderPick(*g_dragFrom, i, false); } } }
     else if (what == D_PULL) { paint(ghostRect(g_ghostX, g_ghostY)); dropIcons(x, y); }
 }
 static void wheel(int by, int x, int y) {
+    if (g_pane.on || g_shoot) return;
     if (g_air.on) { if (inside(g_air.r, x, y)) airWheel(by); return; }
     if (g_slide.on && g_slideCell && inside(g_slide.r, x, y)) { powerLight(g_power.light + (by > 0 ? 5 : -5)); paint(g_slide.r); return; }
     if ((g_slide.on && inside(g_slide.r, x, y)) || (!g_menu.on && !g_asking && !g_full && g_loud.w && inside(g_loud, x, y))) { loudness(g_volume + (by > 0 ? 5 : -5), by > 0 ? false : g_mute); cuePlay(CUE_STEP); return; }
@@ -3019,8 +3110,11 @@ static void keys() {
             if (k == KEY_DOWN || k == '\t') menuStep(1);
             else if (k == KEY_UP) menuStep(-1);
             else if (k == '\n') { if (g_menu.pick >= 0) act(g_menu.item[g_menu.pick].act); }
+            else if (g_menu.main && k > ' ' && k < 0x7F) { openPane(PANE_SEEK); paneKey(k); }
             else closeMenu();
-        } else if (g_slide.on) slideKey(k);
+        } else if (g_shoot) { if (k == 27) shootEnd(false); }
+        else if (g_pane.on) paneKey(k);
+        else if (g_slide.on) slideKey(k);
         else if (g_air.on) airKey(k);
         else if (g_asking) { if (k == '\n') closeDialog(g_ask.yes != nullptr); else if (k == 27 || k == '\b') closeDialog(false); }
         else if (g_front_ < 0) { if (g_desk) folderKey(*g_desk, k); }
@@ -3041,7 +3135,11 @@ static void deskKeyPressed(int value) {
         return;
     }
     listEnd(-1);
-    if (value == DESK_MENU) { if (g_menu.on) closeMenu(); else if (!g_asking) mainMenu(); return; }
+    if (g_shoot && value != DESK_LOCK) return;
+    if (value == DESK_SHOT || value == DESK_SHOTWIN) { shootAll(value == DESK_SHOTWIN); return; } // with an open menu, too
+    if (value == DESK_SHOTPART) { shootPart(); return; }
+    if (value == DESK_CLIPS || value == DESK_NEWS) { const int kind = value == DESK_CLIPS ? PANE_CLIPS : PANE_NEWS; if (g_asking) return; if (g_pane.on && g_pane.kind == kind) closePane(); else openPane(kind); return; }
+    if (value == DESK_MENU) { if (g_menu.on || g_pane.on) closeMenu(); else if (!g_asking) mainMenu(); return; }
     if (value == DESK_CONTEXT) { menuKey(); return; }
     if (value == DESK_BACK || value == DESK_FORWARD) { if (g_front_ == WEB && shownView()) consolePush(g_page, value == DESK_BACK ? KEY_PGUP : KEY_PGDN); else if (g_front_ == TERM) V->view(value == DESK_BACK ? V->lines() / 2 : -V->lines() / 2); return; }
     closeMenu();
@@ -3128,6 +3226,7 @@ static void deskTask(void*) {
             if ((px != g_mouseX || py != g_mouseY) && i >= 0) choose(i);
             px = g_mouseX; py = g_mouseY;
         }
+        if (g_pane.on && V->pointerOn) paneHover();
         if (g_slide.on && V->pointerOn && !g_drag) { int at = slideAt(g_mouseX, g_mouseY); if (at != g_slide.hot) { g_slide.hot = at; paint(g_slide.r); } }
         if (g_air.on && V->pointerOn) { int at = airAt(g_mouseX, g_mouseY); if (at != g_air.hot) { g_air.hot = at; paint(g_air.r); } }
         airDone();

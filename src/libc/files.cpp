@@ -488,7 +488,18 @@ void folderOpenItem(Folder& f, int i) {
     if (folderIsTrash(f)) { deskSay("Restore it first, then open it"); return; }
     Path p;
     join(p, f.path, it.name);
-    if (it.dir) { if (f.desk) openFolder(p); else { folderGo(f, p); lookAgain(); paint({0, 0, W, H}); } return; }
+    if (it.dir && !f.desk) { folderGo(f, p); lookAgain(); paint({0, 0, W, H}); return; }
+    fileOpen(p);
+}
+void fileOpen(const char* p) {
+    Item it = {};
+    {
+        AsUser me;
+        const Node* n = g_fs.find(p);
+        if (!n) { deskSay("It is no longer there"); return; }
+        if (n->dir) { openFolder(p); return; }
+        it.icon = iconOf(n, p);
+    }
     if (it.icon == I_IMAGE) { openPicture(p); return; }
     if (it.icon == I_SOUND || it.icon == I_FILM) { command("play", p, ""); return; }
     AsUser me;
@@ -498,6 +509,68 @@ void folderOpenItem(Folder& f, int i) {
     if (!stickOnly(n)) for (size_t k = 0; k < n->data.len && k < 512; k++) if (!n->data.data[k]) { deskSay("No program here opens this kind of file"); return; }
     openCode(p);
 }
+const char* pictureSave(const char* name, const Buffer& data, char* path, uint32_t cap) {
+    AsUser me;
+    Path dir, to;
+    char file[96];
+    join(dir, HOME_DIR, "Pictures");
+    g_fs.mkdir(dir);
+    const int64_t now = clockLocal(clockUnixTime());
+    const DateTime t = splitTime(now);
+    if (now) formatText(file, sizeof(file), "%s %04d-%02d-%02d %02d.%02d.%02d.png", name, t.year, t.month, t.day, t.hour, t.minute, t.second); else formatText(file, sizeof(file), "%s.png", name);
+    freeName(dir, file, to);
+    copyText(path, cap, to);
+    return g_fs.write(to, data.data, data.len);
+}
+// ---- Search ----
+int matches(const char* name, const char* words) { // every word has to be in it; the beginning counts most
+    int sum = 0;
+    for (const char* w = words; *w;) {
+        while (*w == ' ') w++;
+        size_t n = 0;
+        while (w[n] && w[n] != ' ') n++;
+        if (!n) break;
+        int best = 0;
+        for (const char* p = name; *p; p++) {
+            size_t k = 0;
+            while (k < n && p[k] && lowerChar(p[k]) == lowerChar(w[k])) k++;
+            if (k < n) continue;
+            const int v = p == name ? (p[n] ? 6 : 8) : p[-1] == ' ' || p[-1] == '-' || p[-1] == '_' || p[-1] == '.' ? 4 : 2;
+            if (v > best) best = v;
+        }
+        if (!best) return 0;
+        sum += best;
+        w += n;
+    }
+    return sum;
+}
+static void findIn(Node* dir, const char* path, int depth, const char* words, Found* list, int& n, int most, int& looked) {
+    if (depth > 12 || !FileSystem::may(dir, FileSystem::R | FileSystem::X)) return;
+    for (const Node* c = dir->child; c; c = c->next) {
+        if (c->name[0] == '.' || ++looked > 200000) continue;
+        int rank = matches(c->name, words);
+        if (rank) {
+            rank = rank * 16 - depth;
+            if (n < most || rank > list[n - 1].rank) {
+                int i = n < most ? n++ : n - 1;
+                for (; i > 0 && list[i - 1].rank < rank; i--) list[i] = list[i - 1];
+                Found& f = list[i];
+                copyText(f.name, sizeof(f.name), c->name);
+                join(f.path, path, c->name);
+                f.dir = c->dir; f.rank = rank; f.icon = iconOf(c, f.path);
+            }
+        }
+        if (c->dir && c->child) { Path p; join(p, path, c->name); findIn(const_cast<Node*>(c), p, depth + 1, words, list, n, most, looked); }
+    }
+}
+int filesFind(const char* words, Found* list, int most) {
+    AsUser me;
+    int n = 0, looked = 0;
+    const char* const IN[] = {HOME_DIR, "/media"};
+    for (const char* d : IN) if (Node* k = g_fs.find(d)) findIn(k, d, 0, words, list, n, most, looked);
+    return n;
+}
+
 static void hold(Folder& f, bool cut) {
     g_held.clear();
     for (int i = 0; i < f.count; i++) {

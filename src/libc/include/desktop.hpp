@@ -7,7 +7,8 @@
 // The desktop: wallpaper, bar, dock, icons, windows, menus and the login screen. Only on graphical screens; a text screen has one terminal.
 enum DeskKey { DESK_MENU, DESK_FULL, DESK_NEW, DESK_NEXT, DESK_BEFORE, DESK_LOCK, DESK_TASKS, DESK_BACK, DESK_FORWARD, DESK_SWITCH, DESK_CLOSE, DESK_CONTEXT,
     DESK_SWITCHBACK, DESK_SWITCHED, DESK_UNSWITCH, DESK_ALL, DESK_SHOW, // the list of windows: the other way, take this one, never mind, keep it open; the empty desktop
-    DESK_LEFT, DESK_RIGHT, DESK_UP, DESK_DOWN, DESK_FILES, DESK_TERMINAL, DESK_WEB, DESK_SETTINGS, DESK_TAB };
+    DESK_LEFT, DESK_RIGHT, DESK_UP, DESK_DOWN, DESK_FILES, DESK_TERMINAL, DESK_WEB, DESK_SETTINGS,
+    DESK_SHOT, DESK_SHOTWIN, DESK_SHOTPART, DESK_CLIPS, DESK_NEWS, DESK_TAB }; // pictures of the screen, the window, a part of it; what was copied; the notices
 
 bool deskMeasure(uint32_t us[3]);         // how long showing a whole picture takes; false: no desktop
 bool deskFits(const Vga* screen);   // is there room for it?
@@ -20,7 +21,8 @@ void deskMouse(int dx, int dy, int buttons, int wheel); // wheel: positive = up
 void deskScroll(int by);            // the same without touching the buttons
 void deskTick();                    // pointer and bar, a few times a second
 bool deskEdit(const char* path);        // opens it in MrHakEditor; false: there is no desktop
-void deskSay(const char* text);     // a short notice in the corner
+void deskSay(const char* text);     // a short notice in the corner; kept in the list at the clock
+void deskPaste(bool lines);                  // what was copied goes to the program that asks, as if it was typed
 TabView* deskView();                    // the picture of this tab, made on first use; null = no desktop
 void deskViewEnd();
 void deskBrowser(const char* url, bool direct = false); // a new tab in the browser window; direct: without Tor
