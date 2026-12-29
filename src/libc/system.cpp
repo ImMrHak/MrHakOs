@@ -1,3 +1,4 @@
+#include <keep.hpp>
 #include <touch.hpp>
 #include <gpu.hpp>
 #include <desktop.hpp>
@@ -271,9 +272,11 @@ static int wifiConnect(int argc, char** argv) {
     if (!ap) { err("wifi: no network called %s in range\n", argv[1]); return 1; }
     char word[65] = {};
     if (argc > 2) formatText(word, sizeof(word), "%s", argv[2]);
+    else if (wifiKnown(argv[1], word, sizeof(word))) {}
     else if (ap->security != SEC_OPEN && !ap->refuse && !askPassword("Passphrase: ", word, sizeof(word))) return 130;
     err("Joining %s...\n", argv[1]);
     const char* why = g_wireless.connect(argv[1], word);
+    if (!why) wifiRemember(argv[1], word);
     memset(word, 0, sizeof(word));
     if (why) { err("wifi: %s\n", why); return 1; }
     const NetworkInfo& i = g_net->getInfo(); // DHCP has started by itself
@@ -303,7 +306,12 @@ const char* wifiDo(int job, const char* name, const char* word) {
     if (!lock.ok) return "Something else is using the Wi-Fi card";
     if (job == WIFI_SCAN) return g_wireless.scan();
     if (job == WIFI_LEAVE) { g_wireless.disconnect(); return nullptr; }
-    if (const char* why = g_wireless.connect(name, word)) return why;
+    char known[65] = "";
+    if (!*word && wifiKnown(name, known, sizeof(known))) word = known;
+    const char* why = g_wireless.connect(name, word);
+    if (!why) wifiRemember(name, word);
+    memset(known, 0, sizeof(known));
+    if (why) return why;
     const NetworkInfo& i = g_net->getInfo();
     for (uint32_t t = timerMillis(); !i.ipAddress && timerMillis() - t < 12000;) cpuRelax();
     return i.ipAddress ? nullptr : "Joined, but the network gives no address";
@@ -322,8 +330,17 @@ void systemOff() {
     eraseMemory(true);
 }
 void restartNow() { chimeBye("Restarting"); eraseMemory(false); }
-static int cmdShutdown(int, char**) { out("Switching off...\n"); showNow(); systemOff(); }
-static int cmdReboot(int, char**) { out("Restarting...\n"); showNow(); restartNow(); }
+static bool leaving(const char* command, int argc, char** argv) { // saves what is to be kept
+    if (argc == 2 && !strcmp(argv[1], "--anyway")) return true;
+    if (argc > 1) { usageError(command); return false; }
+    if (g_keep != KEEP_OPEN) return true;
+    out("Saving your files...\n"); showNow();
+    const char* why = keepSave();
+    if (why) err("%s: not everything is saved: %s\n`sudo %s --anyway` leaves all the same.\n", command, why, command);
+    return !why;
+}
+static int cmdShutdown(int argc, char** argv) { if (!leaving("shutdown", argc, argv)) return 1; out("Switching off...\n"); showNow(); systemOff(); }
+static int cmdReboot(int argc, char** argv) { if (!leaving("reboot", argc, argv)) return 1; out("Restarting...\n"); showNow(); restartNow(); }
 
 const Command SYSTEM_COMMANDS[] = {
     {"sys", cmdSys, "sys [memory|processor|devices|graphics|identity [temp|perm|clear]|security|certificates [update]|log|name [NEW]]", "show or change facts about this system", G_SYSTEM},
@@ -331,7 +348,8 @@ const Command SYSTEM_COMMANDS[] = {
     {"wifi", cmdWifi, "wifi [scan|connect NAME [PASSPHRASE]|disconnect]", "show, find and join wireless networks", G_NET},
     {"pkg", cmdPkg, "pkg install NAME... | remove NAME... | search WORD | list | update", "get programs made for Linux: gcc, python3, rust and thousands more", G_SYSTEM},
     {"mrhak", cmdMrhak, "mrhak [install [DISK] | update [DISK] | disks]", "install MrHakOS on a hard disk, or bring it up to date", G_SYSTEM},
-    {"shutdown", cmdShutdown, "shutdown", "switch the computer off", G_SYSTEM},
-    {"reboot", cmdReboot, "reboot", "restart the computer", G_SYSTEM},
+    {"keep", cmdKeep, "keep [on | open | save | off]", "keep files, settings and programs in an encrypted storage", G_SYSTEM},
+    {"shutdown", cmdShutdown, "shutdown [--anyway]", "switch the computer off", G_SYSTEM},
+    {"reboot", cmdReboot, "reboot [--anyway]", "restart the computer", G_SYSTEM},
     {nullptr, nullptr, nullptr, nullptr, nullptr},
 };

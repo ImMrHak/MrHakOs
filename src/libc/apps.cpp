@@ -1,3 +1,4 @@
+#include <keep.hpp>
 #include <chime.hpp>
 #include <clock.hpp>
 #include <console.hpp>
@@ -279,6 +280,26 @@ static void account() {
     field("New password", 1);
     if (button(has ? "Change the password" : "Protect this session with a password", nullptr, has ? "Change" : "Set", g_field[1].len > 0)) newWord();
     if (has && button("Lock the screen now", nullptr, "Lock")) lockNow();
+    heading("Your files");
+    const KeepFacts k = keepFacts();
+    char t[96], a[16], b[16];
+    if (g_keep == KEEP_OPEN) {
+        humanSize(a, sizeof(a), k.used); humanSize(b, sizeof(b), k.size);
+        fact("Kept on", k.where);
+        formatText(t, sizeof(t), "%s of %s", a, b);
+        fact("In use", t);
+        if (k.savedAt) { const DateTime d = splitTime(clockLocal(k.savedAt)); formatText(t, sizeof(t), "%d %.3s, %02d:%02d", d.day, MONTHS[d.month - 1], d.hour, d.minute); fact("Last saved", t); }
+        if (k.trouble) fact("Trouble", k.trouble);
+        remark("Everything is saved once a minute and when you switch off, encrypted with your password.");
+        if (button("Save now", nullptr, "Save")) taskStart([](void*) { const char* why = keepSave(); deskSay(why ? why : "Your files are saved"); }, nullptr, "storage", 256u << 10);
+        if (button("Stop keeping them", "Erases the storage. What is open now stays until you switch off", "Erase...")) runInTerminal("sudo keep off\n");
+    } else if (g_keep == KEEP_ROOM) {
+        remark("Files, settings, Wi-Fi passwords and installed programs are forgotten when the computer is switched off.");
+        if (button("Keep them", "Encrypted with a password, beside the system", "Keep...")) runInTerminal("sudo keep on\n");
+    } else if (g_keep == KEEP_FOUND) {
+        fact("Locked storage on", k.where);
+        if (button("Open it", "The files in it take the place of these", "Open...")) runInTerminal("sudo keep open\n");
+    } else remark("They are forgotten when the computer is switched off. Keeping them needs MrHakOS on a stick or disk of 256 MB or more.");
 }
 static void programs() {
     heading("Programs");

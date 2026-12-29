@@ -25,8 +25,10 @@
 //           34-65      the entries of the other   / that started with UEFI
 //           64/66, 1056  GRUB, first and second place (the sticks have the first at 1)
 //           2048, 2048 + SLOT   the partition, first and second place
+//           KEEP_AT    the encrypted storage, if the user wants one (keep.cpp)
 static const uint32_t SLOT = 196608, FIRST = 2048, SECOND = FIRST + SLOT, CORE_MOST = 960;
 static const uint32_t CORE_A = 66, CORE_B = 1056, NEEDED = SECOND + SLOT + 64;
+static_assert(KEEP_AT >= NEEDED, "the storage lies behind the system");
 static const char WHERE[] = "https://github.com/ImMrHak/MrHakOs/releases/latest/download/";
 // Updates are signed with a key that only the author has; this is its public half.
 static const uint8_t UPDATE_KEY[32] = {
@@ -37,7 +39,6 @@ static const uint8_t UPDATE_KEY[32] = {
 
 InstallNews g_install = {IN_REST, 0, ""};
 bool g_bootedUefi = false, g_bootedDisk = false;
-static Mutex g_busy;
 
 struct System { // a whole one in memory
     uint8_t boot[512];
@@ -221,6 +222,71 @@ static void gptHeader(uint8_t* h, uint64_t here, uint64_t other, uint64_t entrie
 }
 static void newId(uint8_t* id) { rng_bytes(id, 16); id[7] = static_cast<uint8_t>((id[7] & 15) | 64); id[8] = static_cast<uint8_t>((id[8] & 63) | 128); }
 
+// t: 32 sectors of entries and room for one more. The second copy at the end comes last.
+static bool saveGpt(Drive& d, uint8_t* t, uint64_t entries, const uint8_t* id) {
+    uint8_t* h = t + 32 * 512;
+    const uint32_t crc = crc32(t, 32 * 512);
+    bool ok = sure(d, entries, t, 32);
+    gptHeader(h, 1, d.sectors - 1, entries, d.sectors, id, crc);
+    ok = ok && sure(d, 1, h, 1) && sure(d, d.sectors - 33, t, 32);
+    gptHeader(h, d.sectors - 1, 1, d.sectors - 33, d.sectors, id, crc);
+    return ok && sure(d, d.sectors - 1, h, 1);
+}
+
+// ---- Room for the encrypted storage, behind the two places for the system ----
+static const uint8_t STORAGE[16] = {0x4D, 0x48, 0x4B, 0x45, 0x45, 0x50, 0x4D, 0x40, 0x9A, 0x51, 0x6B, 0x1D, 0x27, 0xC4, 0x83, 0x0E}; // a kind of partition no other system knows
+bool installRoom(Drive& d, uint64_t* sectors, uint32_t* version) {
+    const Found f = findSystem(d);
+    if (!f.there || d.sectors < KEEP_AT + 65536) return false;
+    uint64_t end = d.sectors - 34;
+    static uint8_t s[512], e[32 * 512];
+    if (!driveRead(d, 0, s, 1)) return false;
+    auto taken = [&](uint64_t from, uint64_t to) { if (to >= KEEP_AT && from < end) end = from > KEEP_AT ? from : KEEP_AT; }; // from and to: first and last sector of another partition
+    if (f.gpt) {
+        if (!driveRead(d, 1, s, 1) || !gptGood(s) || !driveRead(d, le64(s + 72), e, 32)) return false;
+        for (int i = 0; i < 128; i++) { const uint8_t* p = e + i * 128; if (le64(p) | le64(p + 8) && memcmp(p, STORAGE, 16)) taken(le64(p + 32), le64(p + 40)); }
+    } else for (int i = 0; i < 4; i++) { const uint8_t* p = s + 446 + i * 16; if (p[4] && p[4] != 0xDA && le32(p + 12)) taken(le32(p + 8), static_cast<uint64_t>(le32(p + 8)) + le32(p + 12) - 1); }
+    *version = f.version;
+    *sectors = end - KEEP_AT;
+    return end >= KEEP_AT + 65536;
+}
+// Tells other systems that this part of the disk is taken; 0 sectors: free again.
+bool installClaim(Drive& d, uint64_t sectors) {
+    const Found f = findSystem(d);
+    if (!f.there) return false;
+    uint8_t* t = static_cast<uint8_t*>(kmallocAny(33 * 512));
+    if (!t) return false;
+    uint8_t *h = t + 32 * 512, id[16];
+    bool ok;
+    if (f.gpt) {
+        ok = driveRead(d, 1, h, 1) && gptGood(h) && driveRead(d, le64(h + 72), t, 32);
+        const uint64_t entries = ok && le64(h + 72) == 2 ? 34 : 2;
+        memcpy(id, h + 56, 16);
+        int at = -1;
+        for (int i = 127; ok && i > 0; i--) { const uint8_t* p = t + i * 128; if (!memcmp(p, STORAGE, 16) || (!(le64(p) | le64(p + 8)) && (at < 0 || memcmp(t + at * 128, STORAGE, 16)))) at = i; }
+        ok = ok && at > 0;
+        if (ok) {
+            uint8_t* p = t + at * 128;
+            memset(p, 0, 128);
+            if (sectors) { memcpy(p, STORAGE, 16); newId(p + 16); put64(p + 32, KEEP_AT); put64(p + 40, KEEP_AT + sectors - 1); static const char NAME[] = "MrHakOS storage"; for (int i = 0; NAME[i]; i++) p[56 + 2 * i] = static_cast<uint8_t>(NAME[i]); }
+            ok = saveGpt(d, t, entries, id);
+        }
+    } else {
+        ok = driveRead(d, 0, h, 1);
+        int at = -1;
+        for (int i = 3; i > 0; i--) { const uint8_t* p = h + 446 + i * 16; if (p[4] == 0xDA || (!p[4] && (at < 0 || h[446 + at * 16 + 4] != 0xDA))) at = i; }
+        ok = ok && at > 0;
+        if (ok) {
+            uint8_t* p = h + 446 + at * 16;
+            memset(p, 0, 16);
+            if (sectors) { const uint8_t kind[8] = {0, 0xFE, 0xFF, 0xFF, 0xDA, 0xFE, 0xFF, 0xFF}; memcpy(p, kind, 8); put32(p + 8, KEEP_AT); put32(p + 12, static_cast<uint32_t>(sectors)); }
+            ok = sure(d, 0, h, 1);
+        }
+    }
+    kfree(t);
+    return ok;
+}
+
 // The loaders tell the kernel where it was started from: a word in them, always of the same length.
 static void markPlace(System& s, bool stick) {
     static const char WORD[] = "mrhakos.from=";
@@ -254,6 +320,7 @@ static bool writeSystem(Drive& d, System& s, const Found& old, bool fresh, char*
     uint8_t *h = t + 32 * 512, id[16];
     bool ok = true;
     memset(s.boot + 440, 0, 70);
+    if (fresh && d.sectors > KEEP_AT + 64) { memset(t, 0, 32 * 512); ok = sure(d, KEEP_AT, t, 32); } // the keys of an old storage
     if (gpt) {
         uint64_t entries = 2;
         memset(t, 0, 33 * 512);
@@ -261,18 +328,12 @@ static bool writeSystem(Drive& d, System& s, const Found& old, bool fresh, char*
         if (!fresh) { ok = driveRead(d, 1, h, 1) && gptGood(h) && driveRead(d, le64(h + 72), t, 32); entries = le64(h + 72) == 2 ? 34 : 2; memcpy(id, h + 56, 16); }
         else { memcpy(t, ESP, 16); newId(t + 16); static const char NAME[] = "MrHakOS"; for (int i = 0; NAME[i]; i++) t[56 + 2 * i] = static_cast<uint8_t>(NAME[i]); }
         put64(t + 32, start); put64(t + 40, start + SLOT - 1);
-        const uint32_t crc = crc32(t, 32 * 512);
-        ok = ok && sure(d, entries, t, 32);
-        gptHeader(h, 1, d.sectors - 1, entries, d.sectors, id, crc);
-        ok = ok && sure(d, 1, h, 1);    // from here on it is the new one
-        ok = ok && sure(d, d.sectors - 33, t, 32);
-        gptHeader(h, d.sectors - 1, 1, d.sectors - 33, d.sectors, id, crc);
-        ok = ok && sure(d, d.sectors - 1, h, 1);
+        ok = ok && saveGpt(d, t, entries, id); // from here on it is the new one
         const uint8_t whole[8] = {0, 0, 2, 0, 0xEE, 0xFF, 0xFF, 0xFF};
         memcpy(s.boot + 446, whole, 8);
         put32(s.boot + 454, 1); put32(s.boot + 458, d.sectors - 1 > 0xFFFFFFFF ? 0xFFFFFFFF : static_cast<uint32_t>(d.sectors - 1));
     } else {
-        if (fresh || !driveRead(d, 0, t, 1)) rng_bytes(s.boot + 440, 4); else memcpy(s.boot + 440, t + 440, 4);
+        if (fresh || !driveRead(d, 0, t, 1)) rng_bytes(s.boot + 440, 4); else { memcpy(s.boot + 440, t + 440, 4); memcpy(s.boot + 462, t + 462, 48); } // the other partitions stay
         const uint8_t whole[8] = {0x80, 0xFE, 0xFF, 0xFF, 0x0C, 0xFE, 0xFF, 0xFF};
         memcpy(s.boot + 446, whole, 8);
         put32(s.boot + 454, start); put32(s.boot + 458, SLOT);
@@ -291,7 +352,7 @@ static bool writeSystem(Drive& d, System& s, const Found& old, bool fresh, char*
 static bool mayHold(const Drive& d) { return d.sectorSize == 512 && d.sectors >= NEEDED; }
 static const char HIDDEN[] = "The disks of this computer are managed by Intel RST or RAID. Set the storage mode to AHCI in its firmware setup";
 int installDisks(DiskChoice* out_, int most, bool* hidden) {
-    Locked l(g_busy);
+    Locked l(g_drivesBusy);
     if (!l.ok) return 0;
     static Drive list[MAX_DRIVES];
     const int n = drivesFind(list, MAX_DRIVES, hidden);
@@ -314,7 +375,7 @@ static bool online() { return g_net && netReady("mrhak"); }
 
 // Sets up `target` anew. The system comes from the stick, or from the network if none is found.
 static bool install(const char* target) {
-    Locked l(g_busy);
+    Locked l(g_drivesBusy);
     if (!l.ok) return failed("Something else is using the disks");
     static Drive list[MAX_DRIVES];
     char why[160] = "";
@@ -418,7 +479,7 @@ static int showDisks() {
 struct Update { char disk[8]; bool force; };
 static bool update(void* p) {
     Update& u = *static_cast<Update*>(p);
-    Locked l(g_busy);
+    Locked l(g_drivesBusy);
     if (!l.ok) return failed("Something else is using the disks");
     static Drive list[MAX_DRIVES];
     char why[160] = "", have[12], next[12];

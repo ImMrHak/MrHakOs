@@ -1,4 +1,5 @@
 #include <install.hpp>
+#include <keep.hpp>
 #include <desktop.hpp>
 #include <clock.hpp>
 #include <console.hpp>
@@ -37,7 +38,6 @@ Picture32* scaleImage(const Picture32* from, int w, int h);
 void freeImage(Picture32*& p);
 
 extern Wireless g_wireless;             // system.cpp
-bool userPasswordOk(const char* name, const char* password); // users.cpp
 static bool mayRead(const char* path);
 bool keyCtrl();                         // interrupts.cpp
 bool keyShift();
@@ -105,7 +105,7 @@ void deskMouse(int dx, int dy, int buttons, int wheel) {
 }
 
 // What the pointer is over. Zero: nothing that lights up.
-enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_INSTALL, S_BACK, S_NO = 20, S_YES, S_DISK = 22, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
+enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_INSTALL, S_BACK, S_KEEP, S_NO = 20, S_YES, S_DISK = 22, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
 enum WinPart { P_MIN = 1, P_MAX, P_SHUT, P_PLUS, P_BACK, P_UP, P_PATH, P_TAB = 16, P_TABSHUT = 32, P_PLACE = 48, P_CRUMB = 64, P_ITEM = 256 }; // in S_WIN * (window + 1)
 static int g_spot = S_NONE;
 static int partOf(int w) { return g_spot >= S_WIN && g_spot < S_ICON && g_spot / S_WIN == w + 1 ? g_spot % S_WIN : 0; }
@@ -690,6 +690,11 @@ static bool g_setup = true;            // the first time: a name can be chosen
 static char g_name[25];
 static int g_nameLen = 0;
 static bool g_onWord = false;           // the password gets the letters, not the name
+static bool g_wantKeep = false, g_onBox = false; // the box "Keep my files" is ticked; it gets the keys
+// Work with the encrypted storage, in a task of its own while the desktop goes on.
+enum KeepJob : uint8_t { KJ_NONE, KJ_OPEN, KJ_MAKE, KJ_RESTART, KJ_OFF };
+static struct { KeepJob job; volatile bool done; const char* why; char word[65]; } g_store;
+static void storeStart(KeepJob job);
 // A panel at the left edge, from top to bottom; the clock stands on the background beside it.
 static Rect loginCard() { int w = F * 24; return {0, 0, W < F * 40 ? W : w, H}; }
 static int loginPad() { return F * 5 / 2; }
@@ -698,7 +703,9 @@ static Rect loginLine(int down, int h) { return {loginPad(), loginTop() + down, 
 static Rect loginField() { return loginLine(F * 21 / 2, F * 12 / 5); }
 static Rect setupName() { return loginLine(F * 21 / 2, F * 12 / 5); }
 static Rect setupWord() { return loginLine(F * 27 / 2, F * 12 / 5); }
-static Rect setupGo() { Rect f = loginLine(F * 17, F * 12 / 5); f.w = F * 7; return f; }
+static bool keepRoom() { return g_keep == KEEP_ROOM || g_store.job == KJ_MAKE; }
+static Rect setupKeep() { return loginLine(F * 33 / 2, F * 2); }
+static Rect setupGo() { Rect f = loginLine(keepRoom() ? F * 39 / 2 : F * 17, F * 12 / 5); f.w = F * 7; return f; }
 static Rect setupSkip() { Rect f = setupGo(); f.x += f.w + F / 2; f.w = F * 5; return f; }
 static Rect loginGo() { Rect f = loginField(); int s = f.h - 6 * U; return {f.x + f.w - s - 3 * U, f.y + 3 * U, s, s}; }
 static Rect loginEye() { Rect g = loginGo(); return {g.x - g.w, g.y, g.w, g.h}; }
@@ -716,7 +723,7 @@ static void drawSetup(int left, int shake) {
     for (int k = 0; k < 2; k++) {
         Rect f = k ? setupWord() : setupName();
         f.x += left + shake;
-        bool here = g_onWord == (k == 1);
+        bool here = g_onWord == (k == 1) && !g_onBox;
         typeHere(f, here, here && g_shakeMs && g_message[0]);
         int x = f.x + F * 3 / 4, limit = f.x + f.w - F, n = k ? g_wordLen : g_nameLen;
         if (!n) say(x, baseIn(f.y, f.h), k ? "Password, if you want one" : "Your name", SOFT);
@@ -726,7 +733,17 @@ static void drawSetup(int left, int shake) {
     }
     Rect g = setupGo(), k = setupSkip();
     g.x += left; k.x += left;
-    action(g, "Start", g_nameLen > 0, g_spot == S_GO);
+    if (keepRoom()) {
+        Rect b = setupKeep();
+        b.x += left;
+        const int s = F * 6 / 5, y = b.y + (b.h - s) / 2;
+        box(b.x, y, s, s, 3 * U, g_onBox ? STRONG : g_wantKeep ? ACCENT : g_spot == S_KEEP ? SOFT : EDGE);
+        if (g_onBox && g_wantKeep) box(b.x + 2 * U, y + 2 * U, s - 4 * U, s - 4 * U, 2 * U, ACCENT);
+        if (!g_wantKeep) box(b.x + U, y + U, s - 2 * U, s - 2 * U, 2 * U, FIELD);
+        else for (int i = 0; i < s / 2; i++) { const int d = i < s / 6 ? s / 6 - i : i - s / 6; V->fill(b.x + s / 4 + i, y + s * 2 / 3 - d, U, 3 * U, WHITE); }
+        sayIn(b.x + s + F * 2 / 3, baseIn(b.y, b.h), g_bootedDisk ? "Keep my files on this disk, encrypted" : "Keep my files on this stick, encrypted", TEXT, b.w - s - F * 2 / 3);
+    }
+    action(g, "Start", g_nameLen > 0 && !g_store.job, g_spot == S_GO);
     if (g_spot == S_SKIP) box(k, 4 * U, HOT);
     center("Skip", k.x + k.w / 2, baseIn(k.y, k.h), g_spot == S_SKIP ? STRONG : SOFT);
     if (g_bootedDisk || g_message[0]) return;
@@ -736,7 +753,7 @@ static void drawSetup(int left, int shake) {
     say(q.x + F * 3 / 4, baseIn(q.y, q.h), "Install on this computer...", g_spot == S_INSTALL ? STRONG : ACCENT);
 }
 // Instead of the name: putting the system on a hard disk (install.cpp does the work).
-enum Setup : uint8_t { ST_NAME, ST_LOOKS, ST_DISKS, ST_SURE, ST_WORKS };
+enum Setup : uint8_t { ST_NAME, ST_LOOKS, ST_DISKS, ST_SURE, ST_WORKS, ST_UNLOCK };
 static Setup g_step = ST_NAME;
 static const int SHOWN_DISKS = 6;
 static DiskChoice g_disks[SHOWN_DISKS];
@@ -788,9 +805,33 @@ static int words(int x, int y, const char* t, uint32_t ink, int room) { // over 
     }
     return y;
 }
+static void drawUnlock(int left, int shake) {
+    const int x = loginPad() + left, top = loginTop(), room = loginCard().w - 2 * loginPad();
+    say(x - U, top + F * 5 / 2, "Your files", STRONG, 1 << 20, LARGE);
+    char t[160];
+    formatText(t, sizeof(t), "They are on %s, encrypted. The password opens them.", keepFacts().where);
+    words(x, top + F * 9 / 2, t, SOFT, room);
+    if (g_store.job) {
+        say(x, top + F * 14, g_keepPart ? "Bringing everything back..." : "Checking...", TEXT);
+        const Rect b = {x, top + F * 15, room, F / 2};
+        box(b, b.h / 2, HOT);
+        box(b.x, b.y, b.w * g_keepPart / 1000 > b.h ? b.w * g_keepPart / 1000 : b.h, b.h, b.h / 2, ACCENT);
+        return;
+    }
+    Rect f = sureField(), g = sureGo(), k = sureBack();
+    f.x += left + shake; g.x += left; k.x += left; k.w = F * 9;
+    typeHere(f, true, g_message[0] && g_shakeMs);
+    int at = f.x + F * 3 / 4;
+    if (g_wordLen) at = dots(at, f, f.x + f.w - F, g_wordLen); else say(at, baseIn(f.y, f.h), "Password", SOFT);
+    V->fill(at + U, f.y + f.h / 4, U, f.h / 2, ACCENT);
+    action(g, "Open", g_wordLen > 0, g_spot == S_GO);
+    plain(k, "Go on without", g_spot == S_BACK);
+    words(x, g.y + g.h + F * 2, g_message[0] ? g_message : g_caps ? "Caps Lock is on" : "", g_message[0] ? RED : AMBER, room);
+}
 static void drawInstall(int left, int shake) {
     const int x = loginPad() + left, top = loginTop(), room = loginCard().w - 2 * loginPad();
     logo(x + F * 3 / 2, top - F, F * 3, ACCENT);
+    if (g_step == ST_UNLOCK) { drawUnlock(left, shake); return; }
     say(x - U, top + F * 5 / 2, "Install MrHakOS", STRONG, 1 << 20, LARGE);
     auto moved = [&](Rect q) { q.x += left; return q; };
     if (g_step == ST_LOOKS) { say(x, top + F * 5, "Looking for the disks...", SOFT); return; }
@@ -814,7 +855,7 @@ static void drawInstall(int left, int shake) {
         char t[200];
         formatText(t, sizeof(t), "Everything on %s (%s) will be erased: other systems and all files.", d.model, d.size);
         int y = words(x, top + F * 9 / 2, t, AMBER, room);
-        words(x, y + F / 2, "Only the system goes there. What you do later stays in memory and is forgotten.", SOFT, room);
+        words(x, y + F / 2, "Only the system goes there. What you do later is forgotten, unless you choose at its first start to keep your files.", SOFT, room);
         Rect f = sureField();
         f.x += left + shake;
         typeHere(f, true, false);
@@ -1582,7 +1623,7 @@ bool ui::paleWall() { // some dots of the side where the icons stand
     return sum > 96 * 10 * 150;
 }
 const char* ui::themeName(int i) { return LANDS[i].name; }
-void ui::themeSet(int i) { static int to; to = i; crossfade([] { g_theme = to; g_ownWall = false; makeWallpaper(g_theme); }, 400); }
+void ui::themeSet(int i) { static int to; to = i; crossfade([] { g_theme = to; g_ownWall = false; g_wallPicture[0] = '\0'; makeWallpaper(g_theme); }, 400); }
 void ui::themeSample(int i, const Rect& r) { // the background in small, kept
     static uint32_t* kept[8];
     static Rect size;
@@ -1593,7 +1634,7 @@ void ui::themeSample(int i, const Rect& r) { // the background in small, kept
 void ui::lookChange(bool dark, int accent) { static bool d; static int a; d = dark; a = accent; crossfade([] { lookSet(d, a); }); }
 void ui::letters(int step) { if (V->zoom(step)) { termResized(); paintAll(); } }
 void ui::nextWallpaper() {
-    crossfade([] { g_theme = (g_theme + 1) % LAND_COUNT; g_ownWall = false; makeWallpaper(g_theme); }, 400);
+    crossfade([] { g_theme = (g_theme + 1) % LAND_COUNT; g_ownWall = false; g_wallPicture[0] = '\0'; makeWallpaper(g_theme); }, 400);
     char t[48];
     formatText(t, sizeof(t), "Background: %s", LANDS[g_theme].name);
     deskSay(t);
@@ -1615,6 +1656,7 @@ bool ui::wallpaperFrom(const char* path) { // fills the screen; what is too much
     }, 400);
     freeImage(q);
     g_ownWall = true;
+    copyText(g_wallPicture, sizeof(g_wallPicture), path);
     return true;
 }
 void ui::lookAgain() {
@@ -1657,7 +1699,7 @@ static void closeDialog(bool yes) {
 // ---------------------------------------------------------------------------
 // The menu
 // ---------------------------------------------------------------------------
-enum Action { A_FILES, A_TERM, A_WEB, A_CODE, A_TASKS, A_SETTINGS, A_COPY, A_PASTE, A_SMALL, A_LARGE, A_SHUT, A_FULL, A_WALL, A_ABOUT, A_LOCK, A_RESTART, A_OFF };
+enum Action { A_FILES, A_TERM, A_WEB, A_CODE, A_TASKS, A_SETTINGS, A_COPY, A_PASTE, A_SMALL, A_LARGE, A_SHUT, A_FULL, A_WALL, A_ABOUT, A_LOCK, A_RESTART, A_OFF, A_RESTARTNOW, A_OFFNOW };
 static Rect spotRect(int s);
 static void closeAir();
 static void closeSlide();
@@ -1815,7 +1857,7 @@ static void airPick(int i) {
 static bool airCan() { // the button does something
     if (g_air.job || g_air.pick < 0) return false;
     const AirRow& r = g_air.row[g_air.pick];
-    return r.joined || (!r.refuse && (!r.locked || g_air.len >= 8));
+    return r.joined || (!r.refuse && (!r.locked || g_air.len >= 8 || (!g_air.len && wifiKnown(r.name, nullptr, 0))));
 }
 static void airPress() {
     if (g_air.pick < 0 || g_air.job) return;
@@ -2106,7 +2148,18 @@ static void tryPassword() {
     cuePlay(CUE_WRONG);
     g_shakeMs = timerMillis() | 1;
 }
+static void refuse(const char* why, bool word) { copyText(g_message, sizeof(g_message), why); g_shakeMs = timerMillis() | 1; g_onWord = word; g_onBox = false; paint(loginBand()); }
+static void moveIn(const char* hello) { // the user is known: their home, and in
+    homeMoved();
+    if (g_desk) { copyText(g_desk->path, sizeof(g_desk->path), placePath(1)); folderLook(*g_desk); }
+    char t[64];
+    formatText(t, sizeof(t), hello, userShown());
+    enter();
+    deskSay(t);
+}
 static void setupDone() {
+    if (g_store.job) return;
+    if (g_wantKeep && keepRoom() && g_wordLen < 8) { refuse(g_wordLen ? "It needs 8 letters or more" : "Keeping files needs a password", true); return; }
     if (!g_nameLen) {
         if (!g_wordLen) { enter(); return; }
         copyText(g_message, sizeof(g_message), "A password needs a name");
@@ -2116,18 +2169,81 @@ static void setupDone() {
         return;
     }
     if (const char* why = userSetup(g_name, g_word)) { copyText(g_message, sizeof(g_message), why); g_shakeMs = timerMillis() | 1; g_onWord = false; paint(loginBand()); return; }
-    homeMoved();
-    if (g_desk) { copyText(g_desk->path, sizeof(g_desk->path), placePath(1)); folderLook(*g_desk); }
-    char t[64];
-    formatText(t, sizeof(t), "Welcome, %s", userShown());
-    enter();
-    deskSay(t);
+    if (g_wantKeep && keepRoom()) { copyText(g_message, sizeof(g_message), "Making the storage..."); g_shakeMs = 0; storeStart(KJ_MAKE); paint(loginBand()); return; }
+    moveIn("Welcome, %s");
 }
+static void storeTask(void*) {
+    const KeepJob j = g_store.job;
+    g_store.why = j == KJ_OPEN ? keepUnlock(g_store.word) : j == KJ_MAKE ? keepMake(g_store.word) : keepSave();
+    memset(g_store.word, 0, sizeof(g_store.word));
+    g_store.done = true;
+}
+static void storeStart(KeepJob job) {
+    if (g_store.job) return;
+    copyText(g_store.word, sizeof(g_store.word), job == KJ_OPEN || job == KJ_MAKE ? g_word : "");
+    g_store.done = false; g_store.why = nullptr;
+    g_store.job = job;
+    if (!taskStart(storeTask, nullptr, "storage", 256u << 10)) { g_store.why = "Not enough memory"; g_store.done = true; }
+}
+static void leave(int a) { // A_RESTART or A_OFF, but first what is to be kept
+    if (g_keep != KEEP_OPEN) { if (a == A_OFF) systemOff(); else restartNow(); }
+    if (g_store.job) return;
+    if (g_locked) { copyText(g_message, sizeof(g_message), "Saving your files..."); g_shakeMs = 0; paint(loginBand()); } else deskSay("Saving your files...");
+    storeStart(a == A_OFF ? KJ_OFF : KJ_RESTART);
+}
+static void storeCheck() { // from the main loop
+    static uint32_t looked = 0;
+    static const char* told = nullptr;
+    if (g_locked && g_setup) { // what the search for a storage has found
+        static KeepState seen = KEEP_NONE;
+        if (g_keep != seen && g_keep != KEEP_WORKS) {
+            seen = g_keep;
+            if (seen == KEEP_FOUND && g_step == ST_NAME && !g_nameLen && !g_wordLen) stepTo(ST_UNLOCK); else paint(loginBand());
+        }
+        static int part = 0;
+        if (g_store.job == KJ_OPEN && part != g_keepPart) { part = g_keepPart; paint(loginBand()); }
+    }
+    if (!g_store.job) {
+        if (g_keep != KEEP_OPEN || timerMillis() - looked < 60000) return;
+        looked = timerMillis();
+        { AsRoot root; settingsWrite(); }
+        const char* trouble = keepFacts().trouble;
+        if (trouble && trouble != told && !g_locked) deskSay("Your files are not saved: see Settings, Your account");
+        told = trouble;
+        if (keepChanged() && !taskStart([](void*) { keepSave(); }, nullptr, "storage", 256u << 10)) deskSay("Not enough memory to save your files");
+        return;
+    }
+    if (!g_store.done) return;
+    const KeepJob j = g_store.job;
+    const char* why = g_store.why;
+    g_store.job = KJ_NONE;
+    looked = timerMillis();
+    if (j == KJ_OPEN || j == KJ_MAKE) {
+        if (why) { memset(g_word, 0, sizeof(g_word)); g_wordLen = 0; if (j == KJ_OPEN) cuePlay(CUE_WRONG); refuse(why, true); return; }
+        settingsLook();
+        moveIn(j == KJ_OPEN ? "Welcome back, %s" : "Welcome, %s");
+        if (keepFacts().trouble) deskSay("Not everything could be read: see Settings, Your account");
+        wifiJoinKnown();
+        return;
+    }
+    if (!why) { if (j == KJ_OFF) systemOff(); else restartNow(); }
+    Dialog d = {};
+    copyText(d.title, sizeof(d.title), "Not everything is saved");
+    copyText(d.text[0][0], sizeof(d.text[0][0]), why);
+    copyText(d.text[1][0], sizeof(d.text[1][0]), "What is not saved is lost when you go on.");
+    d.lines = 2; d.yes = j == KJ_OFF ? "Switch off" : "Restart"; d.act = j == KJ_OFF ? A_OFFNOW : A_RESTARTNOW; d.icon = G_INFO;
+    if (g_locked) refuse("Your files could not be saved. Log in to see why", true); else openDialog(d);
+}
+static void stepBack();
 static void stepGo() { // the button of the step
+    if (g_step == ST_UNLOCK && !g_wordLen && !g_store.job && Serial::consoleActive()) { stepBack(); enter(); return; } // nobody there can press Esc or the button
+    if (g_step == ST_UNLOCK) { if (g_wordLen && !g_store.job) { g_message[0] = '\0'; g_keepPart = 0; storeStart(KJ_OPEN); paint(loginBand()); } return; }
     if (g_step == ST_SURE && eraseTyped()) { g_partSeen = -1; char name[8]; copyText(name, sizeof(name), g_disks[g_diskPick].name); stepTo(ST_WORKS); installStart(name); }
     else if (g_step == ST_WORKS && g_install.state == IN_DONE) act(A_RESTART);
 }
 static void stepBack() {
+    if (g_store.job) return;
+    if (g_step == ST_UNLOCK) { memset(g_word, 0, sizeof(g_word)); g_wordLen = 0; }
     if (g_step == ST_WORKS) { if (g_install.state == IN_WORKS) return; g_install.state = IN_REST; stepTo(ST_NAME); }
     else stepTo(g_step == ST_SURE ? ST_DISKS : ST_NAME);
 }
@@ -2135,19 +2251,29 @@ static void setupKey(char k) {
     uint8_t u = static_cast<uint8_t>(k);
     if (g_step != ST_NAME) {
         size_t n = strlen(g_eraseWord);
-        if (k == 27) stepBack();
+        if (g_step == ST_UNLOCK && g_store.job) return;
+        if (g_step == ST_UNLOCK && u != 27 && k != '\n') {
+            if (k == '\b') { if (g_wordLen) g_word[--g_wordLen] = '\0'; }
+            else if (u >= ' ' && u < 0x7F && g_wordLen + 1 < static_cast<int>(sizeof(g_word))) { g_word[g_wordLen++] = k; g_word[g_wordLen] = '\0'; }
+            else return;
+            g_message[0] = '\0';
+        } else if (k == 27) stepBack();
         else if (k == '\n') stepGo();
         else if (g_step == ST_SURE && k == '\b' && n) g_eraseWord[n - 1] = '\0';
         else if (g_step == ST_SURE && n + 1 < sizeof(g_eraseWord) && ((k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z'))) { g_eraseWord[n] = static_cast<char>(k & ~32); g_eraseWord[n + 1] = '\0'; }
         paint(loginBand());
         return;
     }
+    if (g_store.job) return;
     char* text = g_onWord ? g_word : g_name;
     int& len = g_onWord ? g_wordLen : g_nameLen;
     int most = static_cast<int>(g_onWord ? sizeof(g_word) : sizeof(g_name)) - 1;
     if (k == '\n') { setupDone(); return; }
     if (k == 27) { memset(g_word, 0, sizeof(g_word)); enter(); return; }
-    if (k == '\t' || k == KEY_UP || k == KEY_DOWN) g_onWord = !g_onWord;
+    if (k == '\t' || k == KEY_DOWN) { // name, password, box
+        if (g_onBox) g_onBox = g_onWord = false; else if (!g_onWord) g_onWord = true; else if (keepRoom()) g_onBox = true; else g_onWord = false;
+    } else if (k == KEY_UP) { if (g_onBox) g_onBox = false; else g_onWord = !g_onWord; }
+    else if (g_onBox) { if (k != ' ') return; g_wantKeep = !g_wantKeep; }
     else if (k == '\b') { if (len) text[--len] = '\0'; }
     else if (u >= ' ' && u < 0x7F && (g_onWord || (k != ':' && k != ',')) && len < most) { text[len++] = k; text[len] = '\0'; }
     else return;
@@ -2217,8 +2343,9 @@ static void act(int a) {
     else if (a == A_WALL) nextWallpaper();
     else if (a == A_ABOUT) aboutThis();
     else if (a == A_LOCK) lock();
-    else if (a == A_RESTART) restartNow();
-    else if (a == A_OFF) systemOff();
+    else if (a == A_RESTART || a == A_OFF) leave(a);
+    else if (a == A_RESTARTNOW) restartNow();
+    else if (a == A_OFFNOW) systemOff();
 }
 static void choose(int i) { if (i != g_menu.pick) { g_menu.pick = i; paint(g_menu.r); } }
 static int menuAt(int x, int y) { if (inside(g_menu.r, x, y)) for (int i = 0; i < g_menu.count; i++) if (y >= itemY(i) && y < itemY(i) + itemH()) return g_menu.item[i].flags & M_OFF ? -1 : i; return -1; }
@@ -2312,11 +2439,14 @@ static int spotAt(int x, int y) {
         if (inside(loginPower(0), x, y)) return S_AGAIN;
         if (inside(loginPower(1), x, y)) return S_OFF;
         if (g_setup && g_step != ST_NAME) {
+            if (g_store.job) return S_NONE;
+            if (g_step == ST_UNLOCK) { Rect k = sureBack(); k.w = F * 9; return inside(sureGo(), x, y) ? S_GO : inside(k, x, y) ? S_BACK : S_NONE; }
             if (g_step == ST_DISKS) { for (int i = 0; i < g_diskCount; i++) if (inside(diskRow(i), x, y)) return S_DISK + i; return inside(disksBack(), x, y) ? S_BACK : S_NONE; }
             if (g_step == ST_WORKS && g_install.state == IN_FAILED) return inside(sureGo(), x, y) ? S_BACK : S_NONE;
             return g_step == ST_LOOKS || (g_step == ST_WORKS && g_install.state == IN_WORKS) ? S_NONE : inside(sureGo(), x, y) ? S_GO : inside(sureBack(), x, y) ? S_BACK : S_NONE;
         }
         if (g_setup && !g_bootedDisk && !g_message[0] && inside(installLink(), x, y)) return S_INSTALL;
+        if (g_setup && keepRoom() && inside(setupKeep(), x, y)) return S_KEEP;
         if (g_setup) return inside(setupName(), x, y) ? S_NAME : inside(setupWord(), x, y) ? S_WORD : inside(setupGo(), x, y) ? S_GO : inside(setupSkip(), x, y) ? S_SKIP : S_NONE;
         if (!userHasPassword(DEFAULT_USER)) return inside(loginField(), x, y) ? S_GO : S_NONE;
         return inside(loginGo(), x, y) ? S_GO : g_wordLen && inside(loginEye(), x, y) ? S_EYE : S_NONE;
@@ -2465,7 +2595,9 @@ static void press(int button, int x, int y) {
         if (g_setup && g_step != ST_NAME && g_spot == S_BACK) { stepBack(); return; }
         if (g_setup && g_step != ST_NAME && g_spot == S_GO) { stepGo(); return; }
         if (g_setup && g_spot >= S_DISK && g_spot < S_DISK + SHOWN_DISKS) { g_diskPick = g_spot - S_DISK; stepTo(ST_SURE); return; }
-        if (g_setup && g_spot >= S_SKIP && g_spot <= S_WORD) { if (g_spot == S_SKIP) enter(); else { g_onWord = g_spot == S_WORD; paint(loginBand()); } }
+        if (g_setup && g_store.job) return;
+        if (g_setup && g_spot == S_KEEP) { g_wantKeep = !g_wantKeep; g_onBox = false; g_message[0] = '\0'; if (g_wantKeep && g_nameLen) g_onWord = true; paint(loginBand()); return; }
+        if (g_setup && g_spot >= S_SKIP && g_spot <= S_WORD) { if (g_spot == S_SKIP) enter(); else { g_onWord = g_spot == S_WORD; g_onBox = false; paint(loginBand()); } }
         else if (g_setup && g_spot == S_GO) { if (g_nameLen) setupDone(); }
         else if (g_spot == S_GO) { if (!userHasPassword(DEFAULT_USER)) enter(); else if (g_wordLen) { tryPassword(); if (g_locked) paint(loginBand()); } }
         else if (g_spot == S_EYE) { g_show = !g_show; paint(loginBand()); }
@@ -2897,6 +3029,7 @@ static void deskTask(void*) {
         if (g_slide.on && V->pointerOn && !g_drag) { int at = slideAt(g_mouseX, g_mouseY); if (at != g_slide.hot) { g_slide.hot = at; paint(g_slide.r); } }
         if (g_air.on && V->pointerOn) { int at = airAt(g_mouseX, g_mouseY); if (at != g_air.hot) { g_air.hot = at; paint(g_air.r); } }
         airDone();
+        storeCheck();
         listCheck();
         keys();
         wantedTab();

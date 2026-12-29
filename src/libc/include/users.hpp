@@ -15,6 +15,9 @@ extern char DEFAULT_USER[32];       // "user", or what was chosen at the start
 // Names the default user, at the start only. shown: as it was typed. Null, or why not.
 const char* userSetup(const char* shown, const char* password);
 const char* userNewPassword(const char* now, const char* word); // of the default user; null, or why not
+const char* userSetPassword(const char* word); // of the default user, without asking for the old one
+void userRestore(const char* name, const char* shown); // from the encrypted storage
+bool userPasswordOk(const char* name, const char* password);
 bool userHasPassword(const char* name);
 const char* userShown();            // the name to greet with
 

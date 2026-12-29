@@ -84,4 +84,5 @@ void systemFiles() {
     g_fs.mkdir("/home/user");
     g_fs.chown("/home/user", 1000, 1000);
     g_fs.find("/home/user")->mode = 0750;
+    g_fs.allMade();
 }

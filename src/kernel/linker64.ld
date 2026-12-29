@@ -38,12 +38,15 @@ SECTIONS {
     . = ALIGN(4096);
     __bss_start = .;
     .bss : ALIGN(8) {
+        *(.bss.low*)
+        __low_end = .;
         *(COMMON)
         *(.bss*)
     }
     . = ALIGN(4096);
     __bss_end = .;
-    ASSERT(__bss_end <= 0x400000, "programs for Linux may use everything above 4 MiB")
+    ASSERT(__low_end <= 0x400000, "programs for Linux use everything above 4 MiB; the way into the kernel has to stay below")
+    ASSERT(__bss_end <= 0x4F0000, "the boot information starts at 5 MiB")
 
     /DISCARD/ : {
         *(.note*)

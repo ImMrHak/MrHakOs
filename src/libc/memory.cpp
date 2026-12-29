@@ -217,7 +217,7 @@ uintptr_t mapScreen(uint64_t physical, uint32_t size) {
 // CR0.WP. (True no-execute needs PAE, which non-PAE 32-bit paging cannot express.)
 // ---------------------------------------------------------------------------
 static uint32_t pageDir[1024]  __attribute__((aligned(4096)));
-static uint32_t pageTab0[1024] __attribute__((aligned(4096)));
+static uint32_t pageTab0[2048] __attribute__((aligned(4096)));
 
 static const uint32_t P32_P  = 1u << 0;
 static const uint32_t P32_RW = 1u << 1;
@@ -259,11 +259,11 @@ static void installPaging32() {
     for (uint32_t i = 0; i < 1024; i++) {
         pageDir[i] = (i * 0x400000u) | P32_P | P32_RW | P32_PS;
     }
-    // Refine the first 4 MiB to 4 KiB pages. Mark a page read-only ONLY when it
+    // Refine the first 8 MiB to 4 KiB pages. Mark a page read-only ONLY when it
     // lies entirely inside .text or .rodata; sections are just 16-byte aligned,
     // so a page shared with writable .data must stay writable or the first write
     // to a .data global faults under CR0.WP. (Non-PAE 32-bit has no NX bit.)
-    for (uint32_t i = 0; i < 1024; i++) {
+    for (uint32_t i = 0; i < 2048; i++) {
         uint32_t pa = i * 0x1000u;
         uint32_t pe = pa + 0x1000u;
         bool fullyInText = (pa >= tS) && (pe <= tE);
@@ -272,7 +272,7 @@ static void installPaging32() {
         if (!(fullyInText || fullyInRod)) flags |= P32_RW;
         pageTab0[i] = pa | flags;
     }
-    pageDir[0] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pageTab0)) | P32_P | P32_RW;
+    for (uint32_t i = 0; i < 2; i++) pageDir[i] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pageTab0 + i * 1024)) | P32_P | P32_RW;
 
     writeCr3(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pageDir)));
     writeCr4(readCr4() | (1u << 4));                  // CR4.PSE before enabling paging
@@ -287,12 +287,12 @@ static void installPaging32() {
 }
 #endif
 
-// Look up the live 4 KiB entry for an address in the first 4 MiB,
+// Look up the live 4 KiB entry for an address in the first 6 MiB,
 // starting from CR3 rather than from our own table pointers.
 #ifdef __x86_64__
 typedef uint64_t PageEntry;
 static PageEntry* livePte(uintptr_t addr) {
-    if (addr >= 0x400000u) return nullptr;
+    if (addr >= 0x600000u) return nullptr;
     uint64_t* t = reinterpret_cast<uint64_t*>(readCr3() & ADDR_MASK);
     for (int level = 0; level < 3; level++) {      // PML4, PDPT, PD
         uint64_t e = t[level == 2 ? addr >> 21 : 0];
@@ -311,10 +311,10 @@ static uint32_t readCr3() {
     uint32_t v; asm volatile("mov %%cr3, %0" : "=r"(v)); return v;
 }
 static PageEntry* livePte(uintptr_t addr) {
-    if (addr >= 0x400000u || !(readCr0() >> 31)) return nullptr;
-    uint32_t pde = *reinterpret_cast<uint32_t*>(readCr3() & ~0xFFFu);
+    if (addr >= 0x600000u || !(readCr0() >> 31)) return nullptr;
+    uint32_t pde = reinterpret_cast<uint32_t*>(readCr3() & ~0xFFFu)[addr >> 22];
     if (!(pde & P32_P) || (pde & P32_PS)) return nullptr;
-    return reinterpret_cast<uint32_t*>(pde & ~0xFFFu) + (addr >> 12);
+    return reinterpret_cast<uint32_t*>(pde & ~0xFFFu) + (addr >> 12 & 1023);
 }
 static bool wpActive() { return (readCr0() >> 16) & 1u; }
 static bool nxActive() { return false; }

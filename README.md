@@ -7,7 +7,7 @@
 
 ### An operating system written from scratch, with its own desktop, private web browser and Tor.
 
-Starts from a USB stick or a hard disk. Runs in memory and forgets everything when you switch it off.
+Starts from a USB stick or a hard disk. Runs in memory and forgets everything when you switch it off, unless you ask it to keep your files, encrypted.
 
 [![Version 14.1](https://img.shields.io/badge/version-14.1-2563eb)](https://github.com/ImMrHak/MrHakOs/releases/latest)
 [![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c)](LICENSE)
@@ -37,7 +37,8 @@ installed from [Alpine Linux](https://alpinelinux.org) with one command. Those a
 aren't part of MrHakOS: they are downloaded when you ask for them.
 
 You start it from a USB stick or install it on a hard disk, connect to your network and browse the web, through Tor if you like. Everything you do
-lives in memory: switch the computer off, and it's gone.
+lives in memory: switch the computer off, and it's gone. If you'd rather keep your files, tick one box at the start and they're stored
+encrypted on the stick or disk you started from.
 
 ## Features
 
@@ -57,7 +58,8 @@ lives in memory: switch the computer off, and it's gone.
 | 🔊 **Sound** | Intel HD Audio driver, volume keys, a player for WAV and MP4 sound, and soft system sounds that are worked out while they play. |
 | 💽 **Install and update** | Puts itself on a hard disk, only the system and nothing of yours. `mrhak update` gets a signed new version; the old one stays whole until the new one is written and checked. |
 | ✨ **Movement** | Windows grow, fly to the dock and back, menus and messages slide, dock icons hop. One switch turns it off. |
-| 💨 **Runs in memory** | Leaves the disks of your PC alone unless you install it. Your own files, history and cookies are gone after switching off: memory is overwritten with random data first. |
+| 🔐 **Encrypted storage, if you want it** | Off until you ask for it. Keeps files, settings, Wi-Fi passwords and installed programs with ChaCha20-Poly1305 and a key made from your password by Argon2id. A power failure while saving loses nothing that was saved before. |
+| 💨 **Runs in memory** | Leaves the disks of your PC alone unless you install it. Without the storage your files are gone after switching off, and history and cookies always are: memory is overwritten with random data first. |
 
 ## How it works
 
@@ -157,7 +159,23 @@ sudo mrhak disks                  # which disks there are
 sudo mrhak install                # asks which one, and asks again
 ```
 
-Only the system is written. It still runs in memory: names, passwords, files and history are gone after switching off.
+Only the system is written. It still runs in memory: names, passwords, files and history are gone after switching off, unless you
+keep them as described next.
+
+### Keep your files
+
+On the welcome page type a name and a password of 8 letters or more, and tick **Keep my files on this stick, encrypted**. From then on
+the welcome page asks for the password, and everything is back: files, settings, Wi-Fi passwords and installed programs.
+
+```bash
+keep                              # what is kept, and where
+sudo keep on                      # start keeping, later on
+sudo keep save                    # save now; it also happens every minute and when switching off
+sudo keep off                     # erase the storage
+```
+
+> [!IMPORTANT]
+> There is no way around a forgotten password. Updates leave the storage alone; installing anew erases it.
 
 ### Update an installed system
 

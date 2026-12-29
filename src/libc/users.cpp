@@ -1,6 +1,7 @@
 #include <users.hpp>
 #include <crypto.hpp>
 #include <interrupts.hpp>
+#include <keep.hpp>
 #include <shell.hpp>
 #include <string.hpp>
 #include <text.hpp>
@@ -267,7 +268,15 @@ const char* userSetup(const char* shown, const char* password) {
 }
 const char* userNewPassword(const char* now, const char* word) {
     if (userHasPassword(DEFAULT_USER) && !passwordOk(DEFAULT_USER, now)) return "The current password is wrong";
+    if (const char* why = keepPassword(word)) return why;
     return setPassword(DEFAULT_USER, word);
+}
+const char* userSetPassword(const char* word) { return setPassword(DEFAULT_USER, word); }
+void userRestore(const char* name, const char* shown) {
+    User u;
+    if (!userFind(name, &u)) return;
+    copyText(DEFAULT_USER, sizeof(DEFAULT_USER), name);
+    copyText(g_shownName, sizeof(g_shownName), shown);
 }
 static int userPassword(int argc, char** argv) {
     const char* self = userName(g_cred.uid);
@@ -281,7 +290,8 @@ static int userPassword(int argc, char** argv) {
     if (strcmp(word, again)) err("user: the passwords do not match; nothing changed\n");
     else if (!word[0]) err("user: no password given; nothing changed\n");
     else {
-        const char* e = setPassword(name, word);
+        const char* e = strcmp(name, DEFAULT_USER) ? nullptr : keepPassword(word);
+        if (!e) e = setPassword(name, word);
         if (e) err("user: %s\n", e); else { out("Password changed\n"); status = 0; }
     }
     memset(word, 0, sizeof(word));

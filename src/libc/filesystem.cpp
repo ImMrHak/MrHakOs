@@ -31,7 +31,7 @@ FsWalk::~FsWalk() {
 
 void FileSystem::init() {
     rootNode = cwdNode = nullptr;
-    nodes = 0;
+    nodes = changes = 0;
     walkers = 0;
     graveyard = nullptr;
     denied = false;
@@ -91,6 +91,13 @@ const char* FileSystem::symlink(const char* target, const char* path) {
     n->mode = 0777;
     return nullptr;
 }
+void FileSystem::changed(Node* n) {
+    g_fs.changes++;
+    n->made = false;
+    if (n->kept) { kfree(n->kept); n->kept = nullptr; }
+}
+static void markMade(Node* n) { n->made = true; for (Node* c = n->child; c; c = c->next) markMade(c); }
+void FileSystem::allMade() { markMade(rootNode); }
 void FileSystem::drop(Node* n) { if (--n->opens == 0 && n->gone) destroy(n); }
 
 const char* FileSystem::baseName(const char* path) {
@@ -136,6 +143,7 @@ Node* FileSystem::addNode(Node* dir, const char* name, bool isDir) {
     n->data.limit = bigLimit();
     n->parent = dir;
     nodes++;
+    changes++;
     if (dir) {
         Node** at = &dir->child;
         while (*at && strcmp((*at)->name, copy) < 0) at = &(*at)->next;
@@ -150,6 +158,7 @@ void FileSystem::unlink(Node* n) {
     for (Node** at = &n->parent->child; *at; at = &(*at)->next)
         if (*at == n) { *at = n->next; break; }
     n->parent->mtime = clockUnixTime();
+    changes++;
     n->next = nullptr;
 }
 
@@ -163,6 +172,7 @@ void FileSystem::destroy(Node* n) {
     }
     if (n->opens) return;
     n->data.release();
+    kfree(n->kept);
     kfree(n->name);
     kfree(n);
     nodes--;
@@ -195,11 +205,15 @@ const char* FileSystem::chown(const char* path, int uid, int gid) {
     if (g_cred.uid) return E_PERM;
     if (uid >= 0) n->uid = static_cast<uint16_t>(uid);
     if (gid >= 0) n->gid = static_cast<uint16_t>(gid);
+    changes++;
+    n->made = false;
     return nullptr;
 }
 const char* FileSystem::chmod(Node* n, uint16_t mode) {
     if (g_cred.uid && g_cred.uid != n->uid) return E_PERM;
     n->mode = mode;
+    changes++;
+    n->made = false;
     return nullptr;
 }
 
@@ -293,6 +307,7 @@ const char* FileSystem::write(const char* path, const void* data, size_t len, bo
         if (!n) return E_NOMEM;
     }
     n->mtime = clockUnixTime();
+    changed(n);
     if (append) return !len || n->data.append(data, len) ? nullptr : E_NOSPC;
     // Build the new contents first: data may point into the old ones.
     Buffer fresh;
@@ -342,6 +357,7 @@ const char* FileSystem::copyInto(Node* from, Node* dir, const char* name) {
         }
         return nullptr;
     }
+    changed(to);
     to->data.clear();
     to->mtime = clockUnixTime();
     if (from->special) { if (from->read) from->read(to->data); return nullptr; }
@@ -400,13 +416,15 @@ const char* FileSystem::move(const char* from, const char* to) {
     src->next = *at;
     *at = src;
     dir->mtime = clockUnixTime();
+    src->made = false;
+    changes++;
     return nullptr;
 }
 
 const char* FileSystem::touch(const char* path) {
     Node* n = find(path);
     if (n && g_cred.uid && g_cred.uid != n->uid && !may(n, W)) return E_ACCES;
-    if (n) { n->mtime = clockUnixTime(); return nullptr; }
+    if (n) { n->mtime = clockUnixTime(); changes++; return nullptr; }
     return write(path, "", 0);
 }
 

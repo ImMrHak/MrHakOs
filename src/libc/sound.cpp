@@ -269,7 +269,7 @@ static void* pages(size_t n) { // from kmalloc, at a boundary of 128
 }
 static bool openHda(uint8_t bus, uint8_t dev, uint8_t fn, bool digital) {
     uint32_t bar = Pci::readConfig32(bus, dev, fn, 0x10), high = (bar & 6) == 4 ? Pci::readConfig32(bus, dev, fn, 0x14) : 0;
-    if (bar & 1 || !(bar & ~15u)) return false;
+    if (bar & 1) return false;
     Hda& h = g_hda;
     h.regs = mapDevice(static_cast<uint64_t>(high) << 32 | (bar & ~15u), 0x4000);
 

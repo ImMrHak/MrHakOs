@@ -118,9 +118,9 @@ void* faultEntry(int n) {
 }
 #if defined(__x86_64__)
 // A stack of its own for these, as the one in use may be what is broken.
-static uint8_t g_faultStack[8192] __attribute__((aligned(16)));
-static uint32_t g_state[26];                        // the task state: only its first interrupt stack counts
-static uint64_t g_table[18] __attribute__((aligned(16)));
+static uint8_t g_faultStack[8192] __attribute__((aligned(16), section(".bss.low"))); // .bss.low: there while a program runs
+static uint32_t g_state[26] __attribute__((section(".bss.low")));                       // the task state: only its first interrupt stack counts
+static uint64_t g_table[18] __attribute__((aligned(16), section(".bss.low")));
 bool faultStack() {
     struct { uint16_t limit; uint64_t base; } __attribute__((packed)) now;
     asm volatile("sgdt %0" : "=m"(now));

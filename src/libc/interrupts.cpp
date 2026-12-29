@@ -33,7 +33,7 @@ struct IDTDesc64 {
 } __attribute__((packed));
 
 // Page-aligned and exactly one page long, so it can be sealed read-only alone.
-static IDTEntry64 idt64[256] __attribute__((aligned(4096)));
+static IDTEntry64 idt64[256] __attribute__((aligned(4096), section(".bss.low")));
 static IDTDesc64 idtDesc64;
 #else
 // 32-bit IDT entry format

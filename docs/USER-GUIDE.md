@@ -31,7 +31,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - 80×25 text mode as the fallback
 - 256 and 24-bit colours, UTF-8, 60 updates a second, scrollback
 - Boot animation that opens into the login screen; any key skips it
-- A welcome page: choose a name and, if you like, a password, or press Skip (Esc) and go straight in. Files live in memory, so it asks at every start
+- A welcome page: choose a name and, if you like, a password, or press Skip (Esc) and go straight in. It asks at every start, unless you keep your files: then it asks for the password that opens them
 - Click the speaker at the bottom right for a volume slider: pull it, use the mouse wheel or the arrow keys, and click the speaker in the panel to mute. A right click on the speaker in the bar mutes at once
 - Windows, menus and messages move softly; a click ends a movement at once, and **Settings → Appearance → Animations** turns all of it off
 - A sound at the start and a short one when switching off or restarting, worked out while they play (`play chime` and `play goodbye` play them again); no sound when muted
@@ -117,7 +117,7 @@ dns gmail.com mx
 - Double-click opens: folders in a window, text in MrHakEditor, pictures in their own window, sound and video in `play`.
 - Drag files onto a folder to move them, or onto the trash to delete them. Right-click a file in the trash to restore it.
 - What is on the desktop is in `~/Desktop`, so files made in the terminal appear there too.
-- Files live in memory, so folders you create are gone after switching off.
+- Files live in memory, so folders you create are gone after switching off, unless you [keep your files](#keep-your-files).
 - **Switch off**, **Restart**, `shutdown` and `reboot` overwrite memory with random data before the computer goes off, so passwords, pages and files cannot be read from it afterwards. A bar shows how far it is. Always leave this way: holding the power button or pulling the plug skips it. What stays is the system's own code, the same at every start, and small areas that belong to the firmware. The 32-bit system only reaches, and only erases, the first 4 GB.
 
 | Key | Does |
@@ -197,7 +197,7 @@ cargo new demo && cd demo && cargo run
 
 **What to know**
 
-- Programs live in memory. They are gone after switching off, and downloaded again when you want them. Python takes 35 MB, GCC 190 MB, Go 380 MB and Rust about 700 MB.
+- Programs live in memory. They are gone after switching off, and downloaded again when you want them, unless you [keep your files](#keep-your-files). Python takes 35 MB, GCC 190 MB, Go 380 MB and Rust about 700 MB.
 - The list of packages is accepted only with Alpine's signature, and every package has to match the list.
 - An installed program comes before a command of the system with the same name, such as `nano`. Commands that control the system stay its own.
 - With `tor on`, programs reach the internet through Tor or not at all. Names are looked up by the system, encrypted or through Tor.
@@ -585,11 +585,40 @@ erased.** Then take the stick out and restart.
 | `sudo mrhak install [DISK]` | Install; asks for the disk and for confirmation |
 | `sudo mrhak update [DISK]` | Get the newest version and save it on the disk. `--force` also takes an older one |
 
-- Only the system is on the disk. Everything you do stays in memory and is forgotten.
+- Only the system is on the disk. Everything you do stays in memory and is forgotten, unless you [keep your files](#keep-your-files).
+- An update leaves the encrypted storage alone. Installing anew destroys its keys, and with them everything in it.
 - What was on the disk before is overwritten only where the system lies now. Special programs could still find old
   files in the rest. Erase the disk with other tools first if that matters.
 - Updates are signed. A damaged or foreign one is refused, and nothing is changed.
 - If the power fails during an update, the computer starts the old or the new version, whichever was complete.
+
+### Keep your files
+
+Without your doing, everything is forgotten when the computer is switched off. If you want to keep things, tick **Keep my
+files on this stick, encrypted** on the welcome page (the Tab key reaches it, the space bar ticks it), or type `sudo keep on`
+later. It needs a password of 8 letters or more, and MrHakOS on a stick or disk of 256 MB or more.
+
+| Command | |
+|---|---|
+| `keep` | Whether something is kept, where, and when it was last saved |
+| `sudo keep on` | Make the storage. Its password becomes the password of the user |
+| `sudo keep open` | Unlock it, when the welcome page was passed with **Go on without** |
+| `sudo keep save` | Save now. `--anyway` also when a part of the storage could not be read, and gives that part up |
+| `sudo keep off` | Erase the storage |
+
+- **Kept:** all files, settings, Wi-Fi passwords, users and installed programs. **Not kept:** `/tmp`, the history of the
+  terminal, and the history and cookies of the browser.
+- Changes are saved once a minute and when you switch off or restart. If saving fails, for example because the stick was
+  pulled out, MrHakOS says so before it switches off. In text mode, without a desktop, only `keep save`, `shutdown` and
+  `reboot` save.
+- The storage lies on the stick or disk the computer was started from, behind the system. When you start from a stick, the disks
+  inside the computer are not touched, not even to look for a storage. When you start from a disk, a few sectors of each disk inside are read for that.
+- All files are in memory while you work, so what you keep has to fit there too.
+- Changing the password (Settings, Your account, or `user password`) changes it for the storage as well.
+- **What it protects:** whoever finds the stick or the computer switched off learns that there is a storage and how large it is, and
+  nothing else. It does not protect against somebody who changes the system on the stick while you are away and waits for
+  you to type the password, or puts back an older copy of the storage. A forgotten password cannot be replaced.
+- `mrhakos.nokeep` on the `multiboot2` line, which the safe start has, does not look for a storage at all.
 
 ### USB Keyboard on Real Hardware
 

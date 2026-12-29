@@ -56,7 +56,7 @@ SECTIONS {
     } :bss
     __bss_end = .;
     . = ALIGN(4096);
-    ASSERT(__bss_end <= 0x400000, "the kernel does not fit in the pages that memory.cpp protects")
+    ASSERT(__bss_end <= 0x4F0000, "the kernel does not fit in the pages that memory.cpp protects")
 
     /DISCARD/ : {
         *(.note*)

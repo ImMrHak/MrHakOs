@@ -316,7 +316,7 @@ void Network::initRtl8125(const PciDeviceInfo& device) {
     Pci::writeConfig16(device.bus, device.device, device.function, 0x04, Pci::readConfig16(device.bus, device.device, device.function, 0x04) | 7);
     rtl8169RegBase = mapDevice(static_cast<uint64_t>((device.bar2 & 6) == 4 ? device.bar3 : 0) << 32 | (device.bar2 & ~15u), 0x10000);
     rtl8169UseMmio = rtlIs8125 = true;
-    if (!(device.bar2 & ~15u) || !rtl8169RegBase) { Serial::writeString("[net] RTL8125: registers not reachable\n"); return; }
+    if (!rtl8169RegBase) { Serial::writeString("[net] RTL8125: registers not reachable\n"); return; }
     realtekRings();
     if (!rtl8169RxDesc) return;
     for (int m = 0; m < 6; m++) info.mac[m] = rtl8169Read8(static_cast<uint16_t>(m));

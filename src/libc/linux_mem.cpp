@@ -334,6 +334,7 @@ void spaceSync(Space* s, uint64_t from, uint64_t to) {
             uint64_t pos = v->off + (at - v->from);
             if (!(e & DIRTY) || pos >= f->data.len) return;
             size_t n = f->data.len - pos;
+            FileSystem::changed(f);
             memcpy(f->data.data + pos, reinterpret_cast<void*>(e & ADDR), n < PAGE ? n : PAGE);
             e &= ~DIRTY;
             flushOne(at);

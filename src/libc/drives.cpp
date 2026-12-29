@@ -5,6 +5,7 @@
 #include <pci.hpp>
 #include <serial.hpp>
 #include <string.hpp>
+#include <task.hpp>
 #include <text.hpp>
 
 // Hard disks. One command at a time and no interrupts: this only copies the system
@@ -34,9 +35,10 @@ static void tidy(char* to, uint32_t cap, const uint8_t* from, uint32_t n, bool s
 }
 static uintptr_t openPci(uint8_t b, uint8_t d, uint8_t f, uint8_t bar, uint32_t size) {
     uint32_t v = Pci::readConfig32(b, d, f, bar);
-    if (v & 1 || !(v & ~15u)) return 0;
+    if (v & 1) return 0;
     uint64_t at = v & ~15u;
     if ((v & 6) == 4) at |= static_cast<uint64_t>(Pci::readConfig32(b, d, f, static_cast<uint8_t>(bar + 4))) << 32;
+    if (!at) return 0;                  // the lower half alone may well be zero
     Pci::writeConfig16(b, d, f, 4, static_cast<uint16_t>(Pci::readConfig16(b, d, f, 4) | 6 | 1 << 10)); // memory, bus master, no INTx
     return mapDevice(at, size);
 }
@@ -230,10 +232,11 @@ static void sataOpen(uint8_t b, uint8_t dev, uint8_t f, Drive* list, int most, i
 }
 
 // ---------------------------------------------------------------------------
-int drivesFind(Drive* list, int most, bool* hidden) {
+Mutex g_drivesBusy;
+int drivesFind(Drive* list, int most, bool* hidden, DriveKinds which) {
     int count = 0;
     *hidden = false;
-    for (uint32_t bus = 0; bus < 256; bus++) {
+    for (uint32_t bus = 0; bus < 256 && which != DRIVES_USB; bus++) {
         for (uint8_t dev = 0; dev < 32; dev++) {
             const uint8_t b = static_cast<uint8_t>(bus);
             if (Pci::readConfig16(b, dev, 0, 0) == 0xFFFF) continue;
@@ -248,7 +251,7 @@ int drivesFind(Drive* list, int most, bool* hidden) {
         }
         cpuRelax();
     }
-    return count + usbDisks(list + count, most - count);
+    return which == DRIVES_INSIDE ? count : count + usbDisks(list + count, most - count);
 }
 void drivesRest(Drive* list, int n) {
     for (Nvme*& p : g_nvme) if (p) nvmeRest(p);

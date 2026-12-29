@@ -4,8 +4,8 @@
 #include <stdint.h>
 #include <heap.hpp>
 
-// RAM-only Unix-style filesystem. Nothing is ever written to a disk, so
-// everything disappears at power-off.
+// Unix-style filesystem in memory. Everything disappears at power-off, unless the
+// user has asked for encrypted storage: keep.cpp then saves what has changed.
 
 // Who is acting. Each task has its own; uid 0 may do everything. The checks are
 // made here and in the commands. They separate users from each other's files, but
@@ -33,6 +33,8 @@ struct Node {
     Node* child;            // first entry, sorted by name (directories)
     Node* next;             // next entry in the same directory
     Buffer data;            // contents (regular files)
+    struct Pieces* kept;    // where the storage has just these contents, or null (keep.cpp)
+    bool made;              // the system makes it itself at every start, and nobody has changed it
     // Generated files (/proc, /dev): read fills a buffer, write consumes one.
     // Either may be null: reads as empty, writes are discarded.
     bool special;           // on a directory: only the kernel changes it
@@ -83,6 +85,9 @@ public:
     static const char* baseName(const char* path);
     uint32_t countNodes() const { return nodes; }
     static uint64_t usage(const Node* n); // bytes in n and below
+    static void changed(Node* n);         // call it after every change to the contents or rights of n
+    uint32_t changes;       // grows with every change to anything
+    void allMade();         // what is there now comes from the system
 
 private:
     friend struct FsWalk;

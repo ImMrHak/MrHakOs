@@ -85,7 +85,7 @@ MrHakOS 14.1  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
-`make run32-net` and `make run64-net` include a network card. At boot the system only asks the local network for an address. To skip that too, add `mrhakos.nonet` to the GRUB `multiboot2` line. `mrhakos.nousb` leaves the USB controllers alone, `mrhakos.nogpu` the graphics card, `mrhakos.nopad` the touchpad's own language and the I2C buses.
+`make run32-net` and `make run64-net` include a network card. At boot the system only asks the local network for an address. To skip that too, add `mrhakos.nonet` to the GRUB `multiboot2` line. `mrhakos.nousb` leaves the USB controllers alone, `mrhakos.nogpu` the graphics card, `mrhakos.nopad` the touchpad's own language and the I2C buses, `mrhakos.nokeep` the encrypted storage.
 
 ## Build System
 
@@ -228,6 +228,8 @@ MrHakOS/
         ├── h264.cpp, aac.cpp, player.cpp  # Video, sound, and films as a whole
         ├── sound.cpp, play.cpp      # Intel HD Audio; the commands volume and play
         ├── chime.cpp, motion.cpp    # The system sounds; pictures on the move
+        ├── keep.cpp, argon2.cpp    # Encrypted storage, and the key from a password
+        ├── settings.cpp            # The user's choices and known Wi-Fi networks, as files
         ├── gpu.cpp                  # Graphics cards; the driver for Intel
         ├── touch.cpp, touch_i2c.cpp # Touchpads: gestures and PS/2 pads; pads on an I2C bus
         ├── fault.cpp                # Ends a command that made a mistake, instead of the system; stack checks
@@ -377,7 +379,7 @@ The stages of a pipeline run one after the other, each passing its full output t
 
 `linux.cpp` runs unmodified x86-64 Linux programs by answering their system calls; no Linux code is involved. `linux_mem.cpp` gives each program its own page tables, with pages filled on first use and shared after `fork` until one side writes.
 
-- **Two worlds.** A program's tables contain only the first 4 MB of the kernel (`USER_LOW`), closed to user mode. That is why the kernel with its `.bss` has to end below 4 MB. Every system call, interrupt and fault switches to the kernel's own tables (`isr64.asm`), and `linuxReturn` switches back.
+- **Two worlds.** A program's tables contain only the first 4 MB of the kernel (`USER_LOW`), closed to user mode. That is why code, constants and the section `.bss.low` have to end below 4 MB: the descriptor tables, the stack for faults, and what the way in and out needs. The other variables may lie above, up to 4.9 MB. Every system call, interrupt and fault switches to the kernel's own tables (`isr64.asm`), and `linuxReturn` switches back.
 - **Threads are tasks.** Each thread is a cooperative task with a 384 KB kernel stack. The timer gives the others a turn while a program computes.
 - **Waiting.** `relax()` waits and says when a signal ends the wait. Futex waiters are known by address and by memory, because a page moves when it is written after `fork`.
 - **Network.** Outgoing TCP only, through `TcpConn`, or `torModeConnect` while Tor is on, with no way around it. Packets to port 53 are answered by the system's own `dnsQuery`.
@@ -392,7 +394,7 @@ The stages of a pipeline run one after the other, each passing its full output t
 
 #### `src/libc/include/filesystem.hpp` + `src/libc/filesystem.cpp`
 
-A tree of nodes in the kernel heap. Nothing is written to disk, and everything is lost at power-off. File size and the number of files are limited only by RAM. Files under `/proc` and some under `/dev` are made by a function when read (`procfs.cpp`).
+A tree of nodes in the kernel heap. Everything is lost at power-off, unless the user keeps it: see [Encrypted storage](#encrypted-storage). File size and the number of files are limited only by RAM. Files under `/proc` and some under `/dev` are made by a function when read (`procfs.cpp`).
 
 ---
 
@@ -606,7 +608,7 @@ Physical Address         Contents
 0x00092000 – 0x00092FFF  64-bit PD page table
 0x000A0000 – 0x000AFFFF  VGA memory (general)
 0x000B8000 – 0x000B8F9F  VGA text buffer (80×25 = 4000 bytes)
-0x00100000 – 0x003FFFFF  Kernel: code, constants, data, .bss with the kernel stack
+0x00100000 – 0x004EFFFF  Kernel: code, constants, data, .bss with the kernel stack
 0x00600000 – 0x0073FFFF  Packed kernel at the start (1.25 MiB at most)
 0x01000000 – ...         Kernel heap (all memory; needs at least 24 MB of RAM)
 ```
@@ -869,6 +871,21 @@ A disk has two places of 96 MiB for the system, at sectors 2048 and 198656, and 
 the place not in use, is read back and compared, and then one sector is written: the GPT header, or the boot
 sector on disks set up from a BIOS computer. Before that sector the old system counts, after it the new one.
 The version is in the serial number of the FAT partition (`4D48` and 1401 for 14.1).
+
+### Encrypted storage
+
+`src/libc/keep.cpp` saves the file system behind the second place for the system, from sector 397312 (194 MiB) on. The partition table
+has an entry for it, so that other systems leave it alone, but it is found by its place. The comment at the top of the file
+describes the format: the main key locked with Argon2id (`argon2.cpp`), two alternating states, and pieces of up to 4 MiB in
+ChaCha20-Poly1305, each with a random key of its own. Nothing that counts is overwritten; one sector switches from the old
+list of files to the new one.
+
+- Whoever changes the contents of a `Node` outside `filesystem.cpp` calls `FileSystem::changed(node)`, or the change is not saved.
+- Files that the system makes at every start are marked (`Node::made`) and only stored once somebody has changed them.
+- `settings.cpp` turns the choices of the user and the known Wi-Fi networks into files in `/etc/mrhakos`. A new setting needs a line there.
+- Saving gives the other tasks their turn. A file that changes meanwhile is written again.
+
+It was tested with a second reader written in Python, and with the recorded writes of a virtual stick cut off at more than 300 places.
 
 To publish an update, with the key that belongs to `UPDATE_KEY` in `install.cpp`:
 

@@ -85,7 +85,8 @@ struct Thread {
     uint64_t clearAt;           // written and woken at the end
 };
 static Proc* g_procs = nullptr;
-extern "C" { uint64_t linuxStack = 0; uint64_t linuxUserSp = 0; }
+#define LOW __attribute__((section(".bss.low"))) // there while a program runs, unlike the rest
+extern "C" { LOW uint64_t linuxStack; LOW uint64_t linuxUserSp; }
 uint16_t linuxKernelCode = 0;
 
 static Thread* me() { return static_cast<Thread*>(taskCurrent()->linux); }
@@ -94,7 +95,7 @@ static void wrmsr(uint32_t n, uint64_t v) { asm volatile("wrmsr" : : "c"(n), "a"
 extern "C" void linuxEntry();
 extern "C" void linuxReturn(Regs* r) __attribute__((noreturn));
 extern "C" void linuxSyscall(Regs* r);
-// While a program runs, only the first 4 MB of the kernel are there, and nothing of its
+// While a program runs, only the first 4 MB of the kernel (code, constants and .bss.low) are there, and nothing of its
 // other memory. Both ways therefore lead over linuxDoor, a small stack in that part.
 asm(".text\n.globl linuxEntry\nlinuxEntry:\n"
     "mov %rsp, linuxUserSp(%rip)\nmov %rax, linuxKeep(%rip)\nmov linuxKernelCr3(%rip), %rax\nmov %rax, %cr3\nmov linuxKeep(%rip), %rax\nmov linuxStack(%rip), %rsp\n"
@@ -104,7 +105,7 @@ asm(".text\n.globl linuxEntry\nlinuxEntry:\n"
     ".globl linuxReturn\nlinuxReturn:\ncli\ncld\nmov %rdi, %rsi\nlea linuxDoor(%rip), %rdi\nmov %rdi, %rsp\nmov $22, %ecx\nrep movsq\n"
     "pop %r15\npop %r14\npop %r13\npop %r12\npop %r11\npop %r10\npop %r9\npop %r8\npop %rbp\npop %rdi\npop %rsi\npop %rdx\npop %rcx\npop %rbx\n"
     "mov linuxUserCr3(%rip), %rax\nmov %rax, %cr3\npop %rax\nadd $16, %rsp\niretq\n");
-extern "C" { uint64_t linuxUserSs = 0, linuxUserCs = 0, linuxKernelCr3 = 0, linuxUserCr3 = 0, linuxKeep = 0; uint64_t linuxDoor[64] __attribute__((aligned(16))) = {}; }
+extern "C" { LOW uint64_t linuxUserSs, linuxUserCs, linuxKernelCr3, linuxUserCr3, linuxKeep; LOW uint64_t linuxDoor[64] __attribute__((aligned(16))); }
 
 static void setup() { // once
     if (linuxUserCs) return;
@@ -566,7 +567,7 @@ static int64_t openPath(Thread* t, const char* path, int flags, int mode, int de
         if (at->dir && (want & FileSystem::W || flags & 0100)) return -EISDIR;
         if (!at->dir && flags & 0x10000) return -ENOTDIR;
         if (!(flags & 0x200000) && !FileSystem::may(at, want)) return -EACCES;
-        if (flags & 01000 && !at->dir && !at->special && want & FileSystem::W) { at->data.clear(); at->mtime = clockUnixTime(); }
+        if (flags & 01000 && !at->dir && !at->special && want & FileSystem::W) { FileSystem::changed(at); at->data.clear(); at->mtime = clockUnixTime(); }
     }
     File* f = newFile(at->dir ? K_DIR : at->special ? K_SNAP : K_NODE, flags);
     if (!f) return -ENOMEM;
@@ -619,6 +620,7 @@ static int64_t readFile(File* f, char* to, size_t n, int64_t at) { // at: -1 = w
     return static_cast<int64_t>(n);
 }
 static bool setSize(Node* n, uint64_t size) {
+    FileSystem::changed(n);
     if (size <= n->data.len) { n->data.len = size; if (n->data.data) n->data.data[size] = '\0'; return true; }
     static const char ZEROS[4096] = {};
     while (n->data.len < size) { uint64_t k = size - n->data.len; if (!n->data.append(ZEROS, k < sizeof(ZEROS) ? k : sizeof(ZEROS))) return false; }
@@ -631,6 +633,7 @@ static int64_t writeFile(File* f, const char* d, size_t n, int64_t at) {
             if ((f->flags & 3) == 0) return -EBADF;
             Buffer& b = f->node->data;
             uint64_t pos = at >= 0 ? static_cast<uint64_t>(at) : f->flags & 02000 ? b.len : f->pos;
+            FileSystem::changed(f->node);
             if (pos > b.len && !setSize(f->node, pos)) return -ENOSPC;
             size_t over = pos + n > b.len ? b.len - pos : n;
             if (over) memcpy(b.data + pos, d, over);
