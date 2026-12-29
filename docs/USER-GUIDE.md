@@ -114,7 +114,7 @@ dns gmail.com mx
 - The bar above a folder shows where you are. Click a part of it to go there, or click the empty space behind it (or press Ctrl+L) to type a path: Tab completes, Enter goes, Esc cancels.
 - Right-click a title bar to minimise, maximise or close, and the terminal to copy, paste or open a tab.
 - Right-click a file or folder to open, cut, copy, rename or delete it, or to see its properties. Right-click a picture to use it as the background.
-- Double-click opens: folders in a window, text in MrHakEditor, pictures in their own window, sound and video in `play`.
+- Double-click opens: folders in a window, text in MrHakEditor, PDF documents in the reader, pictures in their own window, sound and video in `play`.
 - Drag files onto a folder to move them, or onto the trash to delete them. Right-click a file in the trash to restore it.
 - What is on the desktop is in `~/Desktop`, so files made in the terminal appear there too.
 - Files live in memory, so folders you create are gone after switching off, unless you [keep your files](#keep-your-files).
@@ -646,6 +646,24 @@ and exFAT work, with or without partitions, up to four at once.
 - A file is held in memory while it is copied or open, so it must fit there. On FAT, files end at 4 GB.
 - Links and rights cannot be kept on a stick, and names cannot have `: * ? " < > |` in them.
 - The stick the system started from is not shown.
+
+### PDF documents
+
+Double-click a PDF, or press the Windows key and type its name.
+
+| Keys | What they do |
+|---|---|
+| arrows, PgUp, PgDn, Space, Home, End | move |
+| Ctrl and + or -, Ctrl+wheel, Ctrl+0 | larger, smaller, 100 % |
+| Ctrl+G | go to a page |
+| Ctrl+F, then Enter or Shift+Enter | search, next place, place before |
+| drag, double-click, three clicks | choose text, a word, a line |
+| Ctrl+A, Ctrl+C | choose everything, copy |
+
+- The button at the left shows the contents, if the document has any.
+- A link into the web opens in the browser, after you click it. The document itself cannot load anything or run scripts.
+- A document with a password asks for it.
+- Pictures in the formats JPEG 2000 and JBIG2, which some scanners use, show as a grey box, and a note says so.
 
 ### Search, screenshots, copied texts and notices
 

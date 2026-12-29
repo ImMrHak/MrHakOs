@@ -58,6 +58,7 @@ encrypted on the stick or disk you started from.
 | 🔊 **Sound** | Intel HD Audio driver, volume keys, a player for WAV and MP4 sound, and soft system sounds that are worked out while they play. |
 | 🔋 **Laptops** | Battery in the bar with a warning when it is low, brightness, and sleep when the lid is closed. The programs in the firmware run in an interpreter of our own. |
 | 🔎 **Search and screenshots** | Press the Windows key and type: programs, settings, files or the web. PrtSc takes a picture of the screen, Windows+V lists what you copied, and the clock opens a calendar with the notices. |
+| 📄 **PDF documents** | A reader of its own: contents, search, links, zoom, copying text, and documents with a password. |
 | 🔌 **USB sticks** | Sticks with FAT or exFAT show up in Files by themselves: open, copy, change, eject. |
 | 💽 **Install and update** | Puts itself on a hard disk, only the system and nothing of yours. `mrhak update` gets a signed new version; the old one stays whole until the new one is written and checked. |
 | ✨ **Movement** | Windows grow, fly to the dock and back, menus and messages slide, dock icons hop. One switch turns it off. |
@@ -214,6 +215,7 @@ More in the [user guide](docs/USER-GUIDE.md).
 |---|---|
 | Start from USB | Works on a real laptop. UEFI and BIOS both tested in virtual machines |
 | USB sticks in Files | FAT12, FAT16, FAT32 and exFAT, tested with `fsck`, power cuts and damaged sticks, and in virtual machines. Not NTFS or Linux file systems, and not yet tried with a real stick |
+| PDF documents | 262 pages compared with another reader, and thousands of damaged files. JPEG 2000 and JBIG2 pictures (some scans) show as a grey box. Forms are shown but cannot be filled in; no printing |
 | Install on a disk | NVMe, SATA (AHCI) and USB disks, tested in virtual machines only. No eMMC, no old IDE, no disks with 4096-byte sectors, and not next to another system on the same disk |
 | Wi-Fi | Works on a real laptop with an Intel 9560. Other Intel cards and MediaTek MT7921/MT7922 are tested in simulation only |
 | Touchpad | PS/2 pads, with gestures on those from Synaptics and Elan. I2C precision touchpads with Intel chipsets. The gestures and the I2C driver are tested in simulation only. I2C pads in AMD laptops don't work yet |

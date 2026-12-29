@@ -58,7 +58,7 @@ static int g_fullAt = 0;                // which of the two has the whole screen
 // ---------------------------------------------------------------------------
 // Windows. The first one holds the terminals as tabs, the second one the browsers.
 // ---------------------------------------------------------------------------
-enum Kind : uint8_t { W_TERM, W_WEB, W_FILES, W_PICTURE, W_SETTINGS, W_TASKS, W_CODE };
+enum Kind : uint8_t { W_TERM, W_WEB, W_FILES, W_PICTURE, W_SETTINGS, W_TASKS, W_CODE, W_READ };
 enum { TERM, WEB, TABBED };              // these windows
 struct Win { Kind kind; bool open, min, max; Rect r, was; Folder* folder; Picture32 *whole, *fit; char title[64]; };
 static const int WINS = 10;
@@ -556,7 +556,7 @@ static void arrow(int cx, int cy, int dx, int dy, uint32_t rgb) {
     int s = F / 3;
     for (int i = -s; i <= s; i++) { int k = i < 0 ? -i : i; V->fill(cx + (dx ? dx * (s / 2 - k) : i), cy + (dy ? dy * (s / 2 - k) : i), 2 * U, 2 * U, rgb); }
 }
-static AppKind appOf(const Win& w) { return w.kind == W_TASKS ? APP_TASKS : w.kind == W_CODE ? APP_CODE : APP_SETTINGS; }
+static AppKind appOf(const Win& w) { return w.kind == W_TASKS ? APP_TASKS : w.kind == W_CODE ? APP_CODE : w.kind == W_READ ? APP_READ : APP_SETTINGS; }
 static bool isApp(const Win& w) { return w.kind >= W_SETTINGS; }
 static void drawFiles(int at) {
     Win& w = g_wins[at];
@@ -645,7 +645,7 @@ static void drawWindow(int at) {
     }
     const char* title = w.kind == W_FILES ? folderTitle(*w.folder) : w.title;
     int s = F * 5 / 4, x = r.x + F * 3 / 4;
-    icon(w.kind == W_PICTURE ? I_IMAGE : w.kind == W_TASKS ? I_TASKS : w.kind == W_SETTINGS ? I_TOOLS : w.kind == W_CODE ? I_EDIT : folderIsTrash(*w.folder) ? I_TRASH : I_FOLDER, x, r.y + (g_titleH - s) / 2, s);
+    icon(w.kind == W_PICTURE ? I_IMAGE : w.kind == W_TASKS ? I_TASKS : w.kind == W_SETTINGS ? I_TOOLS : w.kind == W_CODE ? I_EDIT : w.kind == W_READ ? I_PDF : folderIsTrash(*w.folder) ? I_TRASH : I_FOLDER, x, r.y + (g_titleH - s) / 2, s);
     sayIn(x + s + F / 2, baseIn(r.y, g_titleH), title, g_front_ == at ? STRONG : SOFT, winButton(w, 0).x - x - s - F * 3 / 2);
     int part = partOf(at);
     if (w.kind == W_FILES) drawFiles(at); else if (w.kind == W_PICTURE) drawPicture(at); else appDraw(appOf(w), within(w), part >= P_ITEM ? part - P_ITEM : 0);
@@ -1092,7 +1092,7 @@ static void drawList() {
         const Rect c = listCell(i);
         const bool on = i == g_list.pick;
         if (on) box(c, 5 * U, PICK);
-        const Icon sign = w.kind == W_WEB ? I_WEB : w.kind == W_TERM ? I_TERM : w.kind == W_PICTURE ? I_IMAGE : w.kind == W_TASKS ? I_TASKS : w.kind == W_SETTINGS ? I_TOOLS : w.kind == W_CODE ? I_EDIT : I_FOLDER;
+        const Icon sign = w.kind == W_WEB ? I_WEB : w.kind == W_TERM ? I_TERM : w.kind == W_PICTURE ? I_IMAGE : w.kind == W_TASKS ? I_TASKS : w.kind == W_SETTINGS ? I_TOOLS : w.kind == W_CODE ? I_EDIT : w.kind == W_READ ? I_PDF : I_FOLDER;
         const char* name = w.kind == W_WEB ? "Browser" : w.kind == W_TERM ? "Terminal" : w.kind == W_FILES ? folderTitle(*w.folder) : w.title;
         icon(sign, c.x + (c.w - F * 3) / 2, c.y + F * 3 / 4, F * 3, w.min ? 130 : 255);
         const int room = c.w - F, wide = width(name);
@@ -1611,8 +1611,8 @@ static void openApp(Kind kind) { // there is one of each
     g_wins[at].open = false;
     windowMoves(at, [&] {
         g_wins[at].open = true;
-        copyText(g_wins[at].title, sizeof(g_wins[at].title), kind == W_TASKS ? "Task manager" : kind == W_CODE ? "MrHakEditor" : "Settings");
-        if (kind == W_CODE) place(g_wins[at], W * 78 / 100, workRect().h * 90 / 100); else place(g_wins[at], F * 52, F * 40);
+        copyText(g_wins[at].title, sizeof(g_wins[at].title), kind == W_TASKS ? "Task manager" : kind == W_CODE ? "MrHakEditor" : kind == W_READ ? "Document" : "Settings");
+        if (kind == W_CODE || kind == W_READ) place(g_wins[at], W * 78 / 100, workRect().h * 90 / 100); else place(g_wins[at], F * 52, F * 40);
         focus(at);
         paintAll();
         return at;
@@ -1620,6 +1620,11 @@ static void openApp(Kind kind) { // there is one of each
 }
 static void taskManager() { openApp(W_TASKS); }
 void ui::openCode(const char* path) { codeOpen(path); openApp(W_CODE); paint({0, 0, W, H}); }
+void ui::openReader(const char* path) {
+    readerOpen(path);
+    openApp(W_READ);
+    for (Win& w : g_wins) if (w.open && w.kind == W_READ) { copyText(w.title, sizeof(w.title), FileSystem::baseName(path)); paint(w.r); }
+}
 const char* ui::clipText() { return g_clip ? g_clip : ""; }
 static char* g_clips[12];               // what was copied, the newest first; g_clip is the first one
 static int g_clipCount = 0;
@@ -2967,7 +2972,7 @@ static void wheel(int by, int x, int y) {
     int at = g_full ? g_fullAt : windowAt(x, y);
     if (at == WEB) viewEvent(2, by + 128, x, y);
     else if (at == TERM) V->view(by * 3);
-    else if (at >= TABBED && isApp(g_wins[at])) { appWheel(appOf(g_wins[at]), by); paint(g_wins[at].r); }
+    else if (at >= TABBED && isApp(g_wins[at])) { appWheel(appOf(g_wins[at]), by, x); paint(g_wins[at].r); }
     else if (at > 0 && g_wins[at].folder) { g_wins[at].folder->scroll -= by * F * 4; paint(g_wins[at].r); }
 }
 
@@ -3230,6 +3235,7 @@ static void deskTask(void*) {
         if (g_slide.on && V->pointerOn && !g_drag) { int at = slideAt(g_mouseX, g_mouseY); if (at != g_slide.hot) { g_slide.hot = at; paint(g_slide.r); } }
         if (g_air.on && V->pointerOn) { int at = airAt(g_mouseX, g_mouseY); if (at != g_air.hot) { g_air.hot = at; paint(g_air.r); } }
         airDone();
+        if (readerNews() && !g_locked) for (Win& w : g_wins) if (w.open && !w.min && w.kind == W_READ) paint(within(w));
         storeCheck();
         listCheck();
         keys();

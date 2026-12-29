@@ -280,6 +280,7 @@ static void drawArt(Art& a, Icon k) {
         case I_MUSIC: folderArt(a); noteArt(a, deep, -4, -2); break;
         case I_FILE: sheetArt(a); break;
         case I_TEXT: sheetArt(a); for (int i = 0; i < 5; i++) flatly(a, Stick{80, 98 + i * 25, i == 4 ? 132 : 174, 98 + i * 25, 5}, PENCIL); break;
+        case I_PDF: sheetArt(a); flatly(a, Round{58, 132, 140, 52, 6}, 0xC8372D); for (int i = 0; i < 3; i++) flatly(a, Stick{84 + i * 34, 146, 84 + i * 34, 170, 8}, 0xFFFFFF); break;
         case I_CODE: sheetArt(a);
             for (int i = 0; i < 2; i++) { int s = i ? 1 : -1, x = 128 + s * 26; flatly(a, Stick{x, 112, x + s * 26, 144, 8}, SEA); flatly(a, Stick{x + s * 26, 144, x, 176, 8}, SEA); }
             flatly(a, Stick{136, 104, 120, 184, 6}, RUST); break;

@@ -507,7 +507,7 @@ static bool scan(Jpeg& j, const uint8_t* s, size_t n) {
     }
     return true;
 }
-static Picture32* decodeJpeg(const uint8_t* d, size_t n, const char** problem) {
+Picture32* decodeJpeg(const uint8_t* d, size_t n, const char** problem, bool inks) {
     *problem = "damaged JPEG";
     Jpeg* m = static_cast<Jpeg*>(kmallocAny(sizeof(Jpeg)));
     if (!m) return nullptr;
@@ -515,7 +515,8 @@ static Picture32* decodeJpeg(const uint8_t* d, size_t n, const char** problem) {
     Jpeg& j = *m;
     j.end = d + n;
     Picture32* p = nullptr;
-    bool any = false, plain = false; // plain: RGB as it is
+    bool any = false, plain = false; // plain: no brightness and colour, but RGB or CMYK as it is
+    int transform = -1;
     int scans = 0;
     for (size_t i = 2; i + 4 <= n;) {
         if (d[i] != 0xFF) { i++; continue; }
@@ -543,7 +544,7 @@ static Picture32* decodeJpeg(const uint8_t* d, size_t n, const char** problem) {
             q += total;
             makeHuff(h);
         } else if (k == 0xDD && len >= 2) j.restart = s[0] << 8 | s[1];
-        else if (k == 0xEE && len >= 12 && memcmp(s, "Adobe", 5) == 0) plain = s[11] == 0;
+        else if (k == 0xEE && len >= 12 && memcmp(s, "Adobe", 5) == 0) transform = s[11];
         else if (k == 0xC0 || k == 0xC1 || k == 0xC2) {
             if (j.parts || len < 6 || s[0] != 8) break;
             j.progressive = k == 0xC2;
@@ -598,6 +599,7 @@ static Picture32* decodeJpeg(const uint8_t* d, size_t n, const char** problem) {
             kfree(c.c);
             c.c = nullptr;
         }
+        plain = transform == 0 || (transform < 0 && (j.parts == 4 || (j.part[0].id == 'R' && j.part[1].id == 'G' && j.part[2].id == 'B')));
         if (ok) for (int y = 0; y < j.h; y++) {
             const uint8_t* row[4] = {};
             for (int z = 0; z < j.parts; z++) row[z] = j.part[z].out + static_cast<size_t>(y * j.part[z].v / j.vMax) * static_cast<size_t>(j.part[z].bw) * 8;
@@ -609,6 +611,8 @@ static Picture32* decodeJpeg(const uint8_t* d, size_t n, const char** problem) {
                 if (j.parts >= 3) {
                     if (plain) { g = v[1]; b = v[2]; }
                     else { int cb = v[1] - 128, cr = v[2] - 128; r = clamp8(v[0] + ((91881 * cr + 32768) >> 16)); g = clamp8(v[0] - ((22554 * cb + 46802 * cr + 32768) >> 16)); b = clamp8(v[0] + ((116130 * cb + 32768) >> 16)); }
+                    if (j.parts == 4 && !plain) { r = 255 - r; g = 255 - g; b = 255 - b; }
+                    if (j.parts == 4 && inks) { to[x] = static_cast<uint32_t>(r) << 24 | static_cast<uint32_t>(g) << 16 | static_cast<uint32_t>(b) << 8 | static_cast<uint32_t>(v[3]); continue; }
                     if (j.parts == 4) { r = r * v[3] / 255; g = g * v[3] / 255; b = b * v[3] / 255; }
                 }
                 to[x] = 0xFF000000 | static_cast<uint32_t>(r) << 16 | static_cast<uint32_t>(g) << 8 | static_cast<uint32_t>(b);
@@ -632,7 +636,7 @@ Picture32* decodeImage(const uint8_t* d, size_t n, const char** problem) {
         if (p->source) { memcpy(p->source, d, n); p->source[n] = 0; p->sourceLen = n; }
         return p;
     }
-    if (n > 4 && d[0] == 0xFF && d[1] == 0xD8) return decodeJpeg(d, n, problem);
+    if (n > 4 && d[0] == 0xFF && d[1] == 0xD8) return decodeJpeg(d, n, problem, false);
     *problem = "this kind of picture is not supported";
     return nullptr;
 }

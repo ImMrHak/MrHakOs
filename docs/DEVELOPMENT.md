@@ -222,6 +222,8 @@ MrHakOS/
         ├── browser.cpp              # The browser: window, loading, forms, cookies
         ├── html.cpp, css.cpp, layout.cpp, paint.cpp  # Its engine
         ├── image.cpp, webp.cpp, svg.cpp, color.cpp  # Pictures
+        ├── pdf.cpp, pdf_*.inc      # PDF documents: file, fonts, drawing; tables from scripts/make_pdf_tables.py
+        ├── reader.cpp              # The window that shows them
         ├── wasm.cpp                      # WebAssembly for web pages
         ├── js_*.cpp                 # JavaScript: parser, compiler, interpreter, library
         ├── dom.cpp, dom/*.js        # What scripts see of a page
@@ -368,6 +370,8 @@ Movement: `moving(change)` in `desktop.cpp` runs a change while `ui::paint` only
 The first window holds the terminals and the second one the browsers, each with its own tabs (`Console::web` says where a tab belongs). `browser` typed in a terminal opens the browser window.
 
 `code.cpp` is MrHakEditor. A text is one piece of memory; where its lines start and in what state each begins is kept beside it. `land.cpp` works out the hills behind the desktop, whose lines the boot animation draws too.
+
+PDF documents: `pdf.cpp` knows nothing of windows; `include/pdf.hpp` is all of it that others see. It keeps shared state, so only one task may call it: `reader.cpp` has a task that opens, draws, searches and copies, and hands finished pages (`Sheet`) to the window. That task has a large stack because forms and patterns nest. `stopped()` ends the drawing of a page nobody wants any more. The shape code in `include/shapes.hpp` is shared with `svg.cpp`.
 
 Files in `WARY` (Makefile) read data from strangers and are built with stack protection: a random number set by `guardStacks()` at the start. A changed number ends the program. New parsers belong in that list.
 

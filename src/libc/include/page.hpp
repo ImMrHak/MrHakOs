@@ -325,6 +325,7 @@ bool inflate(const uint8_t* d, size_t n, Buffer& out, size_t limit); // raw defl
 size_t gunzipPart(const uint8_t* d, size_t n, Buffer& out, size_t limit); // one gzip member: how long it was, 0 = damaged
 bool gunzip(const uint8_t* d, size_t n, Buffer& out, size_t limit);  // gzip or zlib
 Picture32* decodeImage(const uint8_t* d, size_t n, const char** problem); // PNG, JPEG, GIF, WebP, SVG
+Picture32* decodeJpeg(const uint8_t* d, size_t n, const char** problem, bool inks); // inks: one with four colours is given as 0xCCMMYYKK, as it is stored
 Picture32* scaleImage(const Picture32* from, int w, int h);
 void freeImage(Picture32*& p);
 

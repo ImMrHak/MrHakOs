@@ -69,7 +69,7 @@ static Icon iconOf(const Node* n, const char* path) {
         if (startsWith(path, HOME_DIR)) for (auto& k : KNOWN) if (strcmp(path + strlen(HOME_DIR), k.path) == 0) return k.icon;
         return I_FOLDER;
     }
-    static const struct { const char* end; Icon icon; } ENDS[] = {{".png", I_IMAGE}, {".jpg", I_IMAGE}, {".jpeg", I_IMAGE}, {".gif", I_IMAGE}, {".webp", I_IMAGE}, {".svg", I_IMAGE}, {".wav", I_SOUND}, {".m4a", I_SOUND}, {".mp4", I_FILM}, {".html", I_WEB}, {".htm", I_WEB}, {".bin", I_FILE}, {".gz", I_FILE}, {".zip", I_FILE}};
+    static const struct { const char* end; Icon icon; } ENDS[] = {{".png", I_IMAGE}, {".jpg", I_IMAGE}, {".jpeg", I_IMAGE}, {".gif", I_IMAGE}, {".webp", I_IMAGE}, {".svg", I_IMAGE}, {".wav", I_SOUND}, {".m4a", I_SOUND}, {".mp4", I_FILM}, {".pdf", I_PDF}, {".html", I_WEB}, {".htm", I_WEB}, {".bin", I_FILE}, {".gz", I_FILE}, {".zip", I_FILE}};
     char low[16];
     uint32_t l = static_cast<uint32_t>(strlen(n->name)), from = l > 15 ? l - 15 : 0;
     for (uint32_t i = from; i <= l; i++) low[i - from] = lowerChar(n->name[i]);
@@ -501,6 +501,7 @@ void fileOpen(const char* p) {
         it.icon = iconOf(n, p);
     }
     if (it.icon == I_IMAGE) { openPicture(p); return; }
+    if (it.icon == I_PDF) { openReader(p); return; }
     if (it.icon == I_SOUND || it.icon == I_FILM) { command("play", p, ""); return; }
     AsUser me;
     const Node* n = g_fs.find(p);
@@ -508,6 +509,13 @@ void fileOpen(const char* p) {
     if (n->special) { command("less", p, "; exit"); return; }
     if (!stickOnly(n)) for (size_t k = 0; k < n->data.len && k < 512; k++) if (!n->data.data[k]) { deskSay("No program here opens this kind of file"); return; }
     openCode(p);
+}
+const char* fileRead(const char* p, Buffer& out) {
+    AsUser me;
+    const Node* n = g_fs.find(p);
+    if (!n || n->dir) return "It is no longer there";
+    if (!FileSystem::may(n, FileSystem::R)) return "You may not read this file";
+    return g_fs.read(p, out);
 }
 const char* pictureSave(const char* name, const Buffer& data, char* path, uint32_t cap) {
     AsUser me;
