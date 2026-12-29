@@ -1,0 +1,67 @@
+MrHakOS License (all rights reserved)
+
+Copyright (c) 2025-2026 Mohamed Hakkou (https://github.com/ImMrHak)
+All rights reserved.
+
+"The Work" means everything in this repository and everything built from it:
+source code, scripts, documentation, pictures, the name MrHakOS and its logo.
+It does not include the third-party material listed in THIRD-PARTY.md, which
+stays under the terms of its owners. "The Author" is Mohamed Hakkou.
+
+This is not an open source license. The Work is shown in public so that people
+can read it and try it. That does not make it free to take.
+
+1. What you may do
+
+   a. Read the Work in its official repository.
+   b. Download, build and run an unmodified copy of it for yourself, to try it,
+      without earning money from it.
+   c. Send bug reports, ideas and changes to the official repository, and make
+      the private or GitHub copies that are needed for that and nothing else.
+   d. Use the features of GitHub that its Terms of Service allow for public
+      repositories, such as viewing and forking inside GitHub.
+
+2. What you may not do without written permission from the Author
+
+   a. Copy, publish, share, mirror or redistribute the Work or any part of it,
+      in source or built form, except as section 1 allows.
+   b. Change it, translate it, or make other works from it or from parts of it,
+      except to prepare a contribution under section 1c.
+   c. Use any part of its code in another project, whatever that project's
+      license is.
+   d. Sell, rent, sublicense or otherwise make money with it, or use it in a
+      product or service.
+   e. Present it as your own, or remove or change the name of the Author, this
+      license or any notice in it.
+   f. Use the name MrHakOS, its logo or the Author's name for another project,
+      or in a way that suggests the Author supports it.
+   g. Use it to train, test or fill the data sets of machine learning systems.
+   h. Use it to build malware, to break into, damage or watch systems without
+      the permission of their owners, or for anything else against the law.
+
+3. Contributions
+
+   You keep the copyright of what you contribute. By sending it you confirm
+   that you have the right to do so, and you give the Author a permanent,
+   worldwide, free and irrevocable right to use, change, publish and license
+   it as part of the Work, under these or other terms.
+
+4. End of these permissions
+
+   Everything section 1 allows ends at once if you break these terms. You must
+   then delete all copies you have. The Author keeps every other right.
+
+5. What the law allows anyway
+
+   Nothing here takes away rights that the law gives you and that a license
+   cannot limit.
+
+6. No warranty
+
+   THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+   PARTICULAR PURPOSE AND NONINFRINGEMENT. AS FAR AS THE LAW ALLOWS, THE AUTHOR
+   IS NOT LIABLE FOR ANY CLAIM, LOSS OF DATA, DAMAGE OR OTHER LIABILITY THAT
+   COMES FROM THE WORK OR ITS USE.
+
+For permission, open an issue at https://github.com/ImMrHak/MrHakOs/issues

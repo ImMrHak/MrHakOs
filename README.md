@@ -10,6 +10,7 @@
 Starts from a USB stick. Runs in memory and forgets everything when you switch it off.
 
 [![Version 12.1](https://img.shields.io/badge/version-12.1-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
+[![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c)](LICENSE)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
 [![Boot: UEFI and BIOS](https://img.shields.io/badge/boot-UEFI%20%7C%20BIOS-0f766e)](#put-it-on-a-usb-stick)
@@ -196,13 +197,19 @@ Issues and pull requests are welcome.
 
 - **Found a bug or have an idea?** [Open an issue](https://github.com/ImMrHak/MrHakOs/issues/new). For hardware
   problems, add your PC's model and a photo of `sys log | tail -n 30`.
-- **Sending code?** Keep changes small, run `make smoke`, and don't copy code from other projects: everything in
-  this repository is written from scratch.
+- **Sending code?** Keep changes small, run `make smoke`, and don't copy code from other projects. The [license](LICENSE) says
+  what happens with code you send.
 - **Tried it on a real PC?** Tell us what worked, even if everything did. That helps a lot.
 
 ## Author
 
 Made by **Mohamed Hakkou** ([@ImMrHak](https://github.com/ImMrHak)).
 
-The files in `firmware/` belong to their makers and come under their own terms. So do the programs that `pkg` installs:
-they come unchanged from Alpine Linux, each with its own licence. MrHakOS isn't connected to Alpine Linux.
+## License
+
+Copyright © Mohamed Hakkou. **All rights reserved.** This isn't open source: you may read the code and run it
+unchanged to try it, but copying, changing, sharing, selling or reusing it needs written permission. The details are in
+[LICENSE](LICENSE).
+
+Firmware and fonts belong to their makers and come under their own terms, listed in [THIRD-PARTY.md](THIRD-PARTY.md).
+So do the programs that `pkg` installs: they come unchanged from Alpine Linux, each with its own licence. MrHakOS isn't connected to Alpine Linux.
