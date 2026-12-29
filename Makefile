@@ -150,6 +150,8 @@ OBJS := \
 	$(BUILD_DIR)/svg.o \
 	$(BUILD_DIR)/pdf.o \
 	$(BUILD_DIR)/reader.o \
+	$(BUILD_DIR)/jukebox.o \
+	$(BUILD_DIR)/tune.o \
 	$(BUILD_DIR)/h264.o \
 	$(BUILD_DIR)/aac.o \
 	$(BUILD_DIR)/player.o \
@@ -265,6 +267,8 @@ X64_OBJS := \
 	$(BUILD_DIR)/svg64.o \
 	$(BUILD_DIR)/pdf64.o \
 	$(BUILD_DIR)/reader64.o \
+	$(BUILD_DIR)/jukebox64.o \
+	$(BUILD_DIR)/tune64.o \
 	$(BUILD_DIR)/h26464.o \
 	$(BUILD_DIR)/aac64.o \
 	$(BUILD_DIR)/player64.o \
@@ -327,11 +331,11 @@ CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := reader shot stick aml power keep settings touch touch_i2c gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := jukebox reader shot stick aml power keep settings touch touch_i2c gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point, motion.cpp mixes many pixels at once; nothing else may use those registers.
-DRAWS := svg pdf color motion
+DRAWS := tune svg pdf color motion
 $(DRAWS:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS := $(filter-out -mgeneral-regs-only,$(X64_CXXFLAGS)) -Os -fno-math-errno
 $(DRAWS:%=$(BUILD_DIR)/%.o): CXX := $(filter-out -mgeneral-regs-only,$(CXX)) -msse2
 $(DRAWS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Os -fno-math-errno
@@ -357,7 +361,7 @@ $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 
 # What reads data from strangers checks its stack before it returns: see fault.cpp.
-WARY := image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick
+WARY := tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick
 $(WARY:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 $(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 
@@ -377,6 +381,7 @@ $(BUILD_DIR)/paint.o $(BUILD_DIR)/paint64.o: $(SRC_DIR)/libc/font_web.inc $(SRC_
 $(BUILD_DIR)/ui.o $(BUILD_DIR)/ui64.o: $(SRC_DIR)/libc/font_ui.inc
 $(BUILD_DIR)/browser.o $(BUILD_DIR)/browser64.o: $(SRC_DIR)/libc/devtools.inc
 $(BUILD_DIR)/desktop.o $(BUILD_DIR)/desktop64.o: $(SRC_DIR)/libc/desktop_pane.inc
+$(BUILD_DIR)/tune.o $(BUILD_DIR)/tune64.o: $(SRC_DIR)/libc/mp3_tables.inc
 $(BUILD_DIR)/pdf.o $(BUILD_DIR)/pdf64.o: $(wildcard $(SRC_DIR)/libc/pdf_*.inc)
 
 .PHONY: all wifi-firmware usb-image release-iso all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean

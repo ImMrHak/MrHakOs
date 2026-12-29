@@ -2,7 +2,7 @@
 #include <page.hpp>
 #include <media.hpp>
 
-// Plays one <video> or <audio>: takes MP4 files apart, decodes in time, keeps
+// Plays one <video> or <audio>: takes MP4 files (and those that are only sound) apart, decodes in time, keeps
 // picture and sound together. Knows neither the network nor the screen.
 
 static const int MOST_AHEAD = 16;
@@ -16,7 +16,7 @@ struct MediaSample {
     uint8_t set;                // of MediaTrack::sets
     bool key;                   // can be decoded without those before
 };
-struct MediaSet { uint8_t* d; uint32_t n; int w, h; };
+struct MediaSet { uint8_t* d; uint32_t n; int w, h; TuneKind kind; }; // kind: of sound
 struct MediaTrack {
     bool here, moved, needKey;  // moved: samples came or went, so `next` has to be found again
     List<MediaSample> s;        // by dts
@@ -37,6 +37,8 @@ struct Feed {                   // where samples come from: the file, or a Sourc
     int set[2];
     int64_t offset, from, to, group; // timestampOffset, the append window, and where the next group goes in order
     int64_t shift[2];           // from the edit list
+    bool looked;                // whether it is nothing but sound
+    TuneFile tune;              // if it is
     uint64_t skip;              // bytes of a box nobody needs, still to come
 };
 struct Player {
@@ -70,7 +72,7 @@ struct Player {
     Feed feeds[4];
     MediaTrack video, sound;
     H264 *h264, *before;                    // before: of the size it had until now
-    Aac* aac;
+    Tune* tune;
     struct Voice* voice;
     int voiceRate;
     int64_t written;                        // sound up to here was handed on
@@ -101,4 +103,4 @@ void playerPause(Player& p);
 void playerSeek(Player& p, int64_t to);
 bool playerWork(Player& p, uint32_t ms);                        // a small piece; true: there is more to do now
 Picture32* playerPicture(Player& p, int w, int h);              // of this moment, in this size
-bool playerKnows(const char* type);                             // a MIME type with codecs
+bool playerKnows(const char* type, bool file = true);           // a MIME type with codecs; file: not fed by scripts

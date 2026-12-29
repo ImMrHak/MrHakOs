@@ -114,7 +114,7 @@ dns gmail.com mx
 - The bar above a folder shows where you are. Click a part of it to go there, or click the empty space behind it (or press Ctrl+L) to type a path: Tab completes, Enter goes, Esc cancels.
 - Right-click a title bar to minimise, maximise or close, and the terminal to copy, paste or open a tab.
 - Right-click a file or folder to open, cut, copy, rename or delete it, or to see its properties. Right-click a picture to use it as the background.
-- Double-click opens: folders in a window, text in MrHakEditor, PDF documents in the reader, pictures in their own window, sound and video in `play`.
+- Double-click opens: folders in a window, text in MrHakEditor, PDF documents in the reader, pictures in their own window, music and films in the player.
 - Drag files onto a folder to move them, or onto the trash to delete them. Right-click a file in the trash to restore it.
 - What is on the desktop is in `~/Desktop`, so files made in the terminal appear there too.
 - Files live in memory, so folders you create are gone after switching off, unless you [keep your files](#keep-your-files).
@@ -646,6 +646,24 @@ and exFAT work, with or without partitions, up to four at once.
 - A file is held in memory while it is copied or open, so it must fit there. On FAT, files end at 4 GB.
 - Links and rights cannot be kept on a stick, and names cannot have `: * ? " < > |` in them.
 - The stick the system started from is not shown.
+
+### Music and films
+
+Double-click a song or a film. The player shows the other songs of the folder at the right and goes on with the next one by itself, also behind other windows. Closing it stops the music.
+
+| Keys | What they do |
+|---|---|
+| Space | play or pause |
+| Left, Right / PgUp, PgDn | 5 seconds / one minute back or on |
+| Up, Down, M | louder, quieter, silent |
+| N, P | next one, the one before |
+| F or F11, Esc | full screen, and back; a double-click on a film does the same |
+| R, L | this one again and again; show or hide the list |
+
+- Music: MP3, FLAC, M4A, AAC and WAV. Films: MP4, M4V and MOV with H.264 pictures and AAC sound.
+- Not yet: Ogg, Opus, WMA, MKV, WebM, AVI, H.265 and AV1.
+- A file is held in memory while it plays, so it must fit there.
+- In the terminal, `play FILE` does without a window.
 
 ### PDF documents
 

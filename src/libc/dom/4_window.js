@@ -664,7 +664,7 @@ class MediaSource extends EventTarget {
         ownerOf = (m, e) => { if (m.#e) return false; m.#e = e; later(() => { if (m.#e === e) { m.#state = 'open'; tell(m, 'sourceopen'); } }); return true; };
         closeIt = m => { if (!m.#e) return; m.#e = null; m.#state = 'closed'; for (const b of m.#all.splice(0)) gone(b); m.#lists(); later(() => tell(m, 'sourceclose')); };
     }
-    static isTypeSupported(t) { return /codecs/i.test(t) && film(null, 0, String(t)); } static canConstructInDedicatedWorker = false;
+    static isTypeSupported(t) { return /codecs/i.test(t) && film(null, 0, String(t), 1); } static canConstructInDedicatedWorker = false;
     #lists() { setList(this.sourceBuffers, this.#all); setList(this.activeSourceBuffers, this.#all); }
     #open() { if (this.#state !== 'open') throw oops('InvalidStateError', 'the source is not open'); if (this.#all.some(b => b.updating)) throw oops('InvalidStateError', 'a buffer is still at work'); }
     get readyState() { return this.#state; } get duration() { return this.#e ? film(this.#e, 1)[4] : NaN; } set duration(v) { v = +v; if (!(v >= 0)) throw new TypeError('a length was expected'); this.#open(); film(this.#e, 19, v); }

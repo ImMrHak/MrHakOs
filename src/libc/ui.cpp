@@ -340,6 +340,12 @@ static void drawArt(Art& a, Icon k) {
         case G_SAVE: flatly(a, [](int u, int v) { return Round{36, 36, 184, 184, 10}(u, v) && !Round{56, 56, 144, 144, 2}(u, v); }, WHITE); flatly(a, [](int u, int v) { return Round{84, 46, 84, 62, 2}(u, v); }, WHITE); flatly(a, Stick{86, 160, 170, 160, t}, WHITE); break;
         case G_FIND: flatly(a, Hoop{110, 110, 68, t + 2}, WHITE); flatly(a, Stick{160, 160, 218, 218, t + 3}, WHITE); break;
         case G_PLUS: flatly(a, Stick{128, 48, 128, 208, t + 1}, WHITE); flatly(a, Stick{48, 128, 208, 128, t + 1}, WHITE); break;
+        case G_PAUSE: flatly(a, Round{68, 48, 40, 160, 6}, WHITE); flatly(a, Round{148, 48, 40, 160, 6}, WHITE); break;
+        case G_NEXT: flatly(a, Tri{56, 48, 172, 128, 56, 208}, WHITE); flatly(a, Round{176, 48, 26, 160, 4}, WHITE); break;
+        case G_BEFORE: flatly(a, Tri{200, 208, 84, 128, 200, 48}, WHITE); flatly(a, Round{54, 48, 26, 160, 4}, WHITE); break;
+        case G_AGAIN: flatly(a, [&](int u, int v) { return Hoop{128, 136, 74, t}(u, v) && !(u > 128 && v < 120); }, WHITE); flatly(a, Tri{124, 28, 124, 100, 176, 64}, WHITE); break;
+        case G_LIST: for (int i = 0; i < 3; i++) { flatly(a, Stick{96, 68 + i * 60, 212, 68 + i * 60, t}, WHITE); flatly(a, Round{38, 58 + i * 60, 22, 22, 6}, WHITE); } break;
+        case G_WHOLE: for (int i = 0; i < 4; i++) { const int x = i & 1 ? 208 : 48, y = i & 2 ? 208 : 48, dx = i & 1 ? -54 : 54, dy = i & 2 ? -54 : 54; flatly(a, Stick{x, y, x + dx, y, t}, WHITE); flatly(a, Stick{x, y, x, y + dy, t}, WHITE); } break;
         default: break;
     }
 }

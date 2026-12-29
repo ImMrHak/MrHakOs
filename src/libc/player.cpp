@@ -47,13 +47,13 @@ static int64_t scaled(int64_t v, uint32_t scale) { // to millionths
     if (!scale) return 0;
     return v / scale * SECOND + v % scale * SECOND / scale;
 }
-static int addSet(MediaTrack& t, const uint8_t* d, size_t n, int w, int h) {
+static int addSet(MediaTrack& t, const uint8_t* d, size_t n, int w, int h, TuneKind kind = TUNE_AAC) {
     for (int i = 0; i < t.setCount; i++) if (t.sets[i].n == n && memcmp(t.sets[i].d, d, n) == 0) return i;
     if (t.setCount == 64 || !n || n > 4096) return -1;
     uint8_t* c = static_cast<uint8_t*>(kmallocAny(n));
     if (!c) return -1;
     memcpy(c, d, n);
-    t.sets[t.setCount] = {c, static_cast<uint32_t>(n), w, h};
+    t.sets[t.setCount] = {c, static_cast<uint32_t>(n), w, h, kind};
     return t.setCount++;
 }
 static bool soundSetup(Bytes b, Bytes* out) { // the part of an esds that the decoder wants
@@ -188,8 +188,8 @@ static bool readMoov(Player& p, Feed& f, Bytes b) {
             while (nextBox(x, &k, &trex)) { if (k != name4("trex")) continue; trex.at = 4; if (trex.u32() != f.id[i]) continue; trex.u32(); f.span[i] = trex.u32(); f.size[i] = trex.u32(); f.flags[i] = trex.u32(); }
         }
     }
-    if (!f.has[0] && !f.has[1]) { playerFail(p, 4, coded ? "This is copy-protected" : "The film is in a format that this browser does not know"); return false; }
-    if (strange && f.file) { playerFail(p, 4, "The film is in a format that this browser does not know"); return false; }
+    if (!f.has[0] && !f.has[1]) { playerFail(p, 4, coded ? "This is copy-protected" : "This file is in a format that is not known here"); return false; }
+    if (strange && f.file) { playerFail(p, 4, "This file is in a format that is not known here"); return false; }
     if (f.file && pieces) length = 0; // what it says is often only the first piece
     if (p.duration < 0 || (p.duration == FOREVER && length)) { p.duration = length ? length : pieces ? FOREVER : 0; say(p, "durationchange"); }
     if (f.file && !pieces) for (int i = 0; i < 2; i++) { const MediaTrack& t = i ? p.sound : p.video; if (t.s.n) { int64_t end = t.s.at[t.s.n - 1].dts + t.s.at[t.s.n - 1].span; if (!length && end > p.duration) p.duration = end; } }
@@ -392,13 +392,29 @@ void playerFile(Player& p, const uint8_t* d, size_t n, bool all) {
     p.fileLen = n;
     if (!f.used) { f = Feed(); f.used = f.file = true; f.to = FOREVER; }
     if (f.broken || p.problem) return;
-    while (f.base < n && n - f.base >= 16) {
+    if (!f.looked) { const int is = tuneLook(f.tune, d, n, all); if (is < 0) return; f.looked = true; }
+    if (f.tune.known) { // nothing but sound
+        TuneFile& t = f.tune;
+        MediaTrack& s = p.sound;
+        if (!s.here) {
+            if (addSet(s, t.config, t.configLen, 0, 0, t.kind) < 0) { playerFail(p, 2, "Not enough memory"); return; }
+            s.here = true;
+            p.duration = t.total ? scaled(t.total, static_cast<uint32_t>(t.rate)) : FOREVER;
+        }
+        TunePiece k;
+        while (tuneNext(t, d, n, all, &k)) {
+            const int64_t at = scaled(t.next - t.skip, static_cast<uint32_t>(t.rate));
+            t.next += k.moments;
+            if (!addSample(s, {nullptr, k.at, k.size, static_cast<int32_t>(scaled(t.next - t.skip, static_cast<uint32_t>(t.rate)) - at), at, at, 0, true})) break;
+        }
+    }
+    while (!f.tune.known && f.base < n && n - f.base >= 16) {
         Bytes b = {d, n, f.base};
         uint64_t size = b.u32();
         uint32_t kind = b.u32();
         if (size == 1) size = b.u64(); else if (!size) size = all ? n - f.base : ~0ull >> 8;
         size_t head = b.at - f.base;
-        if (!f.base && kind != name4("ftyp") && kind != name4("moov") && kind != name4("mdat") && kind != name4("free") && kind != name4("skip") && kind != name4("wide") && kind != name4("styp")) { f.broken = true; playerFail(p, 4, "The film is in a format that this browser does not know"); return; }
+        if (!f.base && kind != name4("ftyp") && kind != name4("moov") && kind != name4("mdat") && kind != name4("free") && kind != name4("skip") && kind != name4("wide") && kind != name4("styp")) { f.broken = true; playerFail(p, 4, "This file is in a format that is not known here"); return; }
         if (size < head) { f.broken = true; break; }
         bool read = kind == name4("moov") || kind == name4("moof");
         if (read && size > n - f.base) break;
@@ -414,7 +430,7 @@ void playerFile(Player& p, const uint8_t* d, size_t n, bool all) {
     }
     if (all && !p.whole) {
         p.whole = p.over = true;
-        if (!p.video.here && !p.sound.here) playerFail(p, 4, "The film is damaged or in a format that this browser does not know");
+        if (!p.video.here && !p.sound.here) playerFail(p, 4, "This file is damaged or in a format that is not known here");
         else if (p.duration == FOREVER || !p.duration) { for (int i = 0; i < 2; i++) { const MediaTrack& t = i ? p.sound : p.video; if (t.s.n) { int64_t e = t.s.at[t.s.n - 1].dts + t.s.at[t.s.n - 1].span; if (p.duration == FOREVER || e > p.duration) p.duration = e; } } say(p, "durationchange"); }
     }
 }
@@ -452,9 +468,9 @@ void playerReset(Player& p) {
     if (p.h264) h264Close(p.h264);
     if (p.before) h264Close(p.before);
     p.before = p.showFrom = nullptr;
-    if (p.aac) aacClose(p.aac);
+    if (p.tune) tuneClose(p.tune);
     if (p.voice) soundClose(p.voice);
-    p.h264 = nullptr; p.aac = nullptr; p.voice = nullptr;
+    p.h264 = nullptr; p.tune = nullptr; p.voice = nullptr;
     for (Feed& f : p.feeds) { f.pend.release(); f.coming.release(); f = Feed(); }
     for (int i = 0; i < 2; i++) {
         MediaTrack& t = i ? p.sound : p.video;
@@ -494,7 +510,7 @@ Player* playerOf(Page& page, Elem* n) {
 static int seekPlace(const MediaTrack& t, bool video, int64_t time) {
     int i = after(t, time) - 1;
     if (i < 0) return 0;
-    if (video) while (i > 0 && !(t.s.at[i].key && t.s.at[i].pts <= time)) i--; else if (i > 0) i--; // sound needs the one before to start cleanly
+    if (video) while (i > 0 && !(t.s.at[i].key && t.s.at[i].pts <= time)) i--; else { const int back = t.setCount && t.sets[0].kind == TUNE_MP3 ? 10 : 1; i = i > back ? i - back : 0; } // sound needs the one before to start cleanly, and MP3 leaves part of a frame in earlier ones
     return i;
 }
 void playerSeek(Player& p, int64_t to) {
@@ -508,7 +524,7 @@ void playerSeek(Player& p, int64_t to) {
     say(p, "seeking");
     letGo(p);
     if (p.h264) h264Flush(p.h264);
-    if (p.aac) aacFlush(p.aac);
+    if (p.tune) tuneFlush(p.tune);
     if (p.voice) { soundRun(p.voice, false); soundClear(p.voice); }
     p.written = -1;
     p.video.next = seekPlace(p.video, true, to);
@@ -593,25 +609,26 @@ static bool decodeSound(Player& p) {
     const uint8_t* d = bytesOf(p, s);
     if (!d) return false;
     if (s.set != t.set) {
-        Aac* a = aacOpen(t.sets[s.set].d, t.sets[s.set].n);
+        Tune* a = tuneOpen(t.sets[s.set].kind, t.sets[s.set].d, t.sets[s.set].n);
         if (!a) { if (!p.video.here) playerFail(p, 3, "This kind of sound is unknown"); t.next = t.s.n; t.here = false; return false; }
-        if (p.aac) aacClose(p.aac);
-        p.aac = a;
+        if (p.tune) tuneClose(p.tune);
+        p.tune = a;
         t.set = s.set;
     }
-    int rate = static_cast<int>(static_cast<int64_t>(aacRate(p.aac)) * p.rate / 1000);
+    int rate = static_cast<int>(static_cast<int64_t>(tuneRate(p.tune)) * p.rate / 1000);
     if (!p.voice) { p.voice = soundOpen(rate); p.voiceRate = rate; if (!p.voice) return false; }
     if (rate != p.voiceRate) { soundRate(p.voice, rate); p.voiceRate = rate; }
-    if (soundRoom(p.voice) < 2048) return false;
-    int16_t out[2048];
-    int n = aacDecode(p.aac, d, s.size, out);
+    const int most = tuneMost(p.tune);
+    if (soundRoom(p.voice) < most + 1024) return false;
+    const int16_t* out;
+    int n = tuneDecode(p.tune, d, s.size, &out);
     t.next++;
     t.last = s.dts;
     if (s.pts + s.span <= p.time - 5000 && p.written < 0) return true; // only to get the decoder going
     if (p.written >= 0 && s.pts + s.span / 2 < p.written) return true;  // that was played already
-    if (p.written >= 0 && s.pts > p.written + 20000) { int64_t gap = (s.pts - p.written) * aacRate(p.aac) / SECOND; int room = soundRoom(p.voice) - 1024; soundWrite(p.voice, nullptr, gap < room ? static_cast<int>(gap) : room); }
-    if (n < 0) soundWrite(p.voice, nullptr, 1024); else soundWrite(p.voice, out, n);
-    p.written = s.pts + static_cast<int64_t>(1024) * SECOND / aacRate(p.aac);
+    if (p.written >= 0 && s.pts > p.written + 20000) { int64_t gap = (s.pts - p.written) * tuneRate(p.tune) / SECOND; int room = soundRoom(p.voice) - most; soundWrite(p.voice, nullptr, gap < room ? static_cast<int>(gap) : room); }
+    if (n < 0) soundWrite(p.voice, nullptr, n = static_cast<int>(static_cast<int64_t>(s.span) * tuneRate(p.tune) / SECOND)); else soundWrite(p.voice, out, n);
+    p.written = s.pts + static_cast<int64_t>(n) * SECOND / tuneRate(p.tune);
     return true;
 }
 static void retire(Player& p) { // the decoder of an earlier size, once nothing of it is needed
@@ -656,7 +673,7 @@ bool playerWork(Player& p, uint32_t ms) {
     if (running) {
         p.time += static_cast<int64_t>(passed < 500 ? passed : 500) * p.rate;
         if (p.voice && p.written > 0 && soundQueued(p.voice) > 0) {
-            int64_t heard = p.written - static_cast<int64_t>(soundQueued(p.voice)) * SECOND / aacRate(p.aac), off = heard - p.time;
+            int64_t heard = p.written - static_cast<int64_t>(soundQueued(p.voice)) * SECOND / tuneRate(p.tune), off = heard - p.time;
             if (off > 90000 || off < -90000) p.time = heard > 0 ? heard : 0; else p.time += off / 8;
             if (p.time < 0) p.time = 0;
         }
@@ -718,10 +735,12 @@ Picture32* playerPicture(Player& p, int w, int h) {
     videoToPixels(*p.show, p.pic->px + y * w + x, iw, ih, w);
     return p.pic;
 }
-bool playerKnows(const char* t) { // video/mp4; codecs="avc1.4d401e, mp4a.40.2"
+bool playerKnows(const char* t, bool file) { // video/mp4; codecs="avc1.4d401e, mp4a.40.2"
     char s[200];
     copyText(s, sizeof(s), t);
     for (char* c = s; *c; c++) if (*c >= 'A' && *c <= 'Z') *c = static_cast<char>(*c + 32);
+    static const char* const ALONE[] = {"audio/mpeg", "audio/mp3", "audio/flac", "audio/x-flac", "audio/wav", "audio/x-wav", "audio/wave", "audio/aac"};
+    if (file) for (const char* a : ALONE) if (startsWith(s, a)) return true;
     if (!startsWith(s, "video/mp4") && !startsWith(s, "audio/mp4") && !startsWith(s, "audio/x-m4a") && !startsWith(s, "video/x-m4v")) return false;
     const char* c = findText(s, "codecs");
     if (!c) return true;

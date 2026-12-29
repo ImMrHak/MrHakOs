@@ -69,7 +69,7 @@ static Icon iconOf(const Node* n, const char* path) {
         if (startsWith(path, HOME_DIR)) for (auto& k : KNOWN) if (strcmp(path + strlen(HOME_DIR), k.path) == 0) return k.icon;
         return I_FOLDER;
     }
-    static const struct { const char* end; Icon icon; } ENDS[] = {{".png", I_IMAGE}, {".jpg", I_IMAGE}, {".jpeg", I_IMAGE}, {".gif", I_IMAGE}, {".webp", I_IMAGE}, {".svg", I_IMAGE}, {".wav", I_SOUND}, {".m4a", I_SOUND}, {".mp4", I_FILM}, {".pdf", I_PDF}, {".html", I_WEB}, {".htm", I_WEB}, {".bin", I_FILE}, {".gz", I_FILE}, {".zip", I_FILE}};
+    static const struct { const char* end; Icon icon; } ENDS[] = {{".png", I_IMAGE}, {".jpg", I_IMAGE}, {".jpeg", I_IMAGE}, {".gif", I_IMAGE}, {".webp", I_IMAGE}, {".svg", I_IMAGE}, {".wav", I_SOUND}, {".mp3", I_SOUND}, {".flac", I_SOUND}, {".aac", I_SOUND}, {".m4v", I_FILM}, {".mov", I_FILM}, {".m4a", I_SOUND}, {".mp4", I_FILM}, {".pdf", I_PDF}, {".html", I_WEB}, {".htm", I_WEB}, {".bin", I_FILE}, {".gz", I_FILE}, {".zip", I_FILE}};
     char low[16];
     uint32_t l = static_cast<uint32_t>(strlen(n->name)), from = l > 15 ? l - 15 : 0;
     for (uint32_t i = from; i <= l; i++) low[i - from] = lowerChar(n->name[i]);
@@ -502,7 +502,7 @@ void fileOpen(const char* p) {
     }
     if (it.icon == I_IMAGE) { openPicture(p); return; }
     if (it.icon == I_PDF) { openReader(p); return; }
-    if (it.icon == I_SOUND || it.icon == I_FILM) { command("play", p, ""); return; }
+    if (it.icon == I_SOUND || it.icon == I_FILM) { openPlayer(p); return; }
     AsUser me;
     const Node* n = g_fs.find(p);
     if (!n || !FileSystem::may(n, FileSystem::R)) { deskSay("You may not read this file"); return; }

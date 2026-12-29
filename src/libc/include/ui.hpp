@@ -52,7 +52,7 @@ void center(const char* t, int cx, int base, uint32_t rgb, Size s = NORMAL, int 
 int baseIn(int y, int h);
 
 enum Icon : uint8_t { I_NONE, I_FOLDER, I_HOME, I_DOCS, I_DOWN, I_PICS, I_DESK, I_MUSIC, I_FILE, I_TEXT, I_IMAGE, I_SOUND, I_FILM, I_WEB, I_TERM, I_TASKS, I_TRASH, I_TRASHFULL, I_DRIVE, I_USER, I_TOOLS, I_CODE, I_EDIT, I_PDF,
-    G_LOGO, G_LOOK, G_SOUND, G_NET, G_SHIELD, G_MOUSE, G_CELL, G_CLOCK, G_USER, G_BOX, G_INFO, G_HOME, G_DESK, G_DOCS, G_DOWN, G_MUSIC, G_PICS, G_DRIVE, G_TRASH, G_FOLDER, G_PLAY, G_SAVE, G_FIND, G_PLUS, ICONS };
+    G_LOGO, G_LOOK, G_SOUND, G_NET, G_SHIELD, G_MOUSE, G_CELL, G_CLOCK, G_USER, G_BOX, G_INFO, G_HOME, G_DESK, G_DOCS, G_DOWN, G_MUSIC, G_PICS, G_DRIVE, G_TRASH, G_FOLDER, G_PLAY, G_SAVE, G_FIND, G_PLUS, G_PAUSE, G_NEXT, G_BEFORE, G_AGAIN, G_LIST, G_WHOLE, ICONS };
 void glyph(Icon which, int x, int y, int size, uint32_t rgb, int alpha = 255); // the G_ ones: signs in one colour
 void icon(Icon which, int x, int y, int size, int alpha = 255);
 
@@ -74,6 +74,8 @@ const char* clipText();                 // what was copied last
 void clipSet(const char* text, size_t n);
 void openPicture(const char* path);
 void openReader(const char* path);       // a PDF document
+void openPlayer(const char* path);       // music or a film
+void wholeScreen();                      // the window in front: all of the screen, and back
 void nextWallpaper();
 bool wallpaperFrom(const char* path);
 void aboutThis();
@@ -99,12 +101,12 @@ extern bool g_swapButtons, g_holdMenu;
 // ---------------------------------------------------------------------------
 // apps.cpp: what is in the windows "Settings" and "Task manager"; the editor is in code.cpp
 // ---------------------------------------------------------------------------
-enum AppKind { APP_SETTINGS, APP_TASKS, APP_CODE, APP_READ };
+enum AppKind { APP_SETTINGS, APP_TASKS, APP_CODE, APP_READ, APP_PLAY };
 void appDraw(AppKind app, const Rect& c, int hot);
 int appAt(AppKind app, const Rect& c, int x, int y); // the control there, 0: none
 void appPress(AppKind app, const Rect& c, int x, int y);
 void appDrag(AppKind app, const Rect& c, int x, int y);
-void appWheel(AppKind app, int by, int x);
+void appWheel(AppKind app, const Rect& c, int by, int x);
 void appKey(AppKind app, char k);
 void appClosed(AppKind app);
 void endChosen();
@@ -132,6 +134,21 @@ void readerPress(const Rect& c, int x, int y);
 void readerDrag(const Rect& c, int x, int y);
 void readerWheel(int by, int x);
 void readerKey(char k);
+
+// ---------------------------------------------------------------------------
+// jukebox.cpp: music and films
+// ---------------------------------------------------------------------------
+void jukeOpen(const char* path);
+void jukeClosed();
+bool jukeNews(const Rect& c, Rect* what); // something of the window has to be painted
+void jukeMoved();                       // the pointer
+void jukeDraw(const Rect& c, int hot);
+int jukeAt(const Rect& c, int x, int y);
+void jukePress(const Rect& c, int x, int y);
+void jukeDrag(const Rect& c, int x);
+void jukeDrop();
+void jukeWheel(const Rect& c, int by, int x);
+void jukeKey(char k);
 
 bool codeFile(const char* name);        // a program or something like it, by its ending
 

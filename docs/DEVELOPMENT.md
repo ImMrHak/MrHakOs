@@ -222,6 +222,8 @@ MrHakOS/
         ├── browser.cpp              # The browser: window, loading, forms, cookies
         ├── html.cpp, css.cpp, layout.cpp, paint.cpp  # Its engine
         ├── image.cpp, webp.cpp, svg.cpp, color.cpp  # Pictures
+        ├── tune.cpp, mp3_tables.inc # Sound files: MP3, FLAC, WAV, AAC, and the names in them; tables from scripts/make_mp3_tables.py
+        ├── jukebox.cpp             # The window that plays music and films
         ├── pdf.cpp, pdf_*.inc      # PDF documents: file, fonts, drawing; tables from scripts/make_pdf_tables.py
         ├── reader.cpp              # The window that shows them
         ├── wasm.cpp                      # WebAssembly for web pages
@@ -370,6 +372,8 @@ Movement: `moving(change)` in `desktop.cpp` runs a change while `ui::paint` only
 The first window holds the terminals and the second one the browsers, each with its own tabs (`Console::web` says where a tab belongs). `browser` typed in a terminal opens the browser window.
 
 `code.cpp` is MrHakEditor. A text is one piece of memory; where its lines start and in what state each begins is kept beside it. `land.cpp` works out the hills behind the desktop, whose lines the boot animation draws too.
+
+Sound: `tune.cpp` cuts a sound file into pieces (`tuneLook`, `tuneNext`), which `player.cpp` takes as the samples of a sound track, so seeking and timing are the same as for MP4, in web pages and in the player window alike. `tuneDecode` hides which decoder is at work. `jukebox.cpp` keeps a `Player` going in a task of its own.
 
 PDF documents: `pdf.cpp` knows nothing of windows; `include/pdf.hpp` is all of it that others see. It keeps shared state, so only one task may call it: `reader.cpp` has a task that opens, draws, searches and copies, and hands finished pages (`Sheet`) to the window. That task has a large stack because forms and patterns nest. `stopped()` ends the drawing of a page nobody wants any more. The shape code in `include/shapes.hpp` is shared with `svg.cpp`.
 

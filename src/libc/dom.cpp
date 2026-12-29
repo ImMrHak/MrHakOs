@@ -908,7 +908,7 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
     {"play", FN { // node, what, more: see `film` in 4_window.js
         Dom& d = domOf(vm);
         int what = jsInt32(vm, a[1]);
-        if (what == 0) { Text t(vm, a[2]); return ofBool(t.ok && playerKnows(t.c())); }
+        if (what == 0) { Text t(vm, a[2]); return ofBool(t.ok && playerKnows(t.c(), !jsInt32(vm, a[3]))); }
         Elem* n = elemOf(a[0]);
         Player* p = n ? playerOf(*d.p, n) : nullptr;
         if (!p) return UNDEF;

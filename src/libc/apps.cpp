@@ -541,21 +541,23 @@ static void go(AppKind app, Mode mode, const Rect& c, int x, int y, int what) {
     if (app == APP_TASKS) tasks(c); else settings(c);
 }
 // A press can have the whole screen drawn (a new background): it goes on where it was.
-void appDraw(AppKind app, const Rect& c, int hot) { if (app == APP_CODE) { codeDraw(c, hot); return; } if (app == APP_READ) { readerDraw(c, hot); return; } auto was = q; go(app, DRAW, c, 0, 0, hot); q = was; }
-int appAt(AppKind app, const Rect& c, int x, int y) { if (app == APP_CODE) return codeAt(c, x, y); if (app == APP_READ) return readerAt(c, x, y); go(app, FIND, c, x, y, 0); return q.want; }
+void appDraw(AppKind app, const Rect& c, int hot) { if (app == APP_CODE) { codeDraw(c, hot); return; } if (app == APP_READ) { readerDraw(c, hot); return; } if (app == APP_PLAY) { jukeDraw(c, hot); return; } auto was = q; go(app, DRAW, c, 0, 0, hot); q = was; }
+int appAt(AppKind app, const Rect& c, int x, int y) { if (app == APP_CODE) return codeAt(c, x, y); if (app == APP_READ) return readerAt(c, x, y); if (app == APP_PLAY) return jukeAt(c, x, y); go(app, FIND, c, x, y, 0); return q.want; }
 void appPress(AppKind app, const Rect& c, int x, int y) {
     if (app == APP_CODE) { codePress(c, x, y); return; }
     if (app == APP_READ) { readerPress(c, x, y); return; }
+    if (app == APP_PLAY) { jukePress(c, x, y); return; }
     int what = appAt(app, c, x, y);
     g_dragging = what;
     if (g_fieldOn >= 0 && app == APP_SETTINGS) g_fieldOn = -1;
     if (what) go(app, PRESS, c, x, y, what);
 }
-void appDrag(AppKind app, const Rect& c, int x, int y) { if (app == APP_CODE) codeDrag(c, x, y); else if (app == APP_READ) readerDrag(c, x, y); else if (app == APP_SETTINGS && (g_pageAt == S_SOUND || g_pageAt == S_ENERGY) && g_dragging == PAGES + 1) go(app, PRESS, c, x, y, g_dragging); }
-void appWheel(AppKind app, int by, int x) { if (app == APP_CODE) codeWheel(by); else if (app == APP_READ) readerWheel(by, x); else if (app == APP_TASKS) { g_first -= by * 3; if (g_first < 0) g_first = 0; } else { g_setScroll -= by * F * 3; if (g_setScroll < 0) g_setScroll = 0; } }
+void appDrag(AppKind app, const Rect& c, int x, int y) { if (app == APP_CODE) codeDrag(c, x, y); else if (app == APP_READ) readerDrag(c, x, y); else if (app == APP_PLAY) jukeDrag(c, x); else if (app == APP_SETTINGS && (g_pageAt == S_SOUND || g_pageAt == S_ENERGY) && g_dragging == PAGES + 1) go(app, PRESS, c, x, y, g_dragging); }
+void appWheel(AppKind app, const Rect& c, int by, int x) { if (app == APP_CODE) codeWheel(by); else if (app == APP_READ) readerWheel(by, x); else if (app == APP_PLAY) jukeWheel(c, by, x); else if (app == APP_TASKS) { g_first -= by * 3; if (g_first < 0) g_first = 0; } else { g_setScroll -= by * F * 3; if (g_setScroll < 0) g_setScroll = 0; } }
 void appKey(AppKind app, char k) {
     if (app == APP_CODE) { codeKey(k); return; }
     if (app == APP_READ) { readerKey(k); return; }
+    if (app == APP_PLAY) { jukeKey(k); return; }
     if (app == APP_TASKS) {
         if (k == KEY_UP) stepTask(-1);
         else if (k == KEY_DOWN) stepTask(1);
@@ -578,5 +580,5 @@ void appKey(AppKind app, char k) {
     else if (k == KEY_PGUP) { g_setScroll -= F * 12; if (g_setScroll < 0) g_setScroll = 0; }
     else if (k == '\t' && g_pageAt == S_USER) g_fieldOn = userHasPassword(DEFAULT_USER) ? 0 : 1;
 }
-void appClosed(AppKind app) { if (app == APP_SETTINGS) forgetWords(); else if (app == APP_READ) readerClosed(); }
+void appClosed(AppKind app) { if (app == APP_SETTINGS) forgetWords(); else if (app == APP_READ) readerClosed(); else if (app == APP_PLAY) jukeClosed(); }
 }
