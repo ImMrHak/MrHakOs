@@ -63,6 +63,7 @@ struct Device {
     bool keyboard, mouse;
     uint8_t keyEp;                          // doorbell target of its interrupt endpoint
     uint8_t last[8];
+    uint8_t keyFace, lights;                // the interface of its keys; the lights that are on, 0xFF: not known
     uint8_t* page[2];
     uint8_t mouseEp;
     Ring control, keys, moves;
@@ -354,6 +355,8 @@ static void startInput(Controller* c, Device* d, const uint8_t* conf, uint32_t l
     if (ids[0]) {
         d->keyboard = true;
         d->keyEp = static_cast<uint8_t>(ids[0]);
+        d->keyFace = static_cast<uint8_t>(number[0]);
+        d->lights = 0xFF;
         askReport(c, d);
         Serial::writeString("[usb] keyboard ready\n");
         deskSay("Keyboard connected");
@@ -842,7 +845,17 @@ static void usbTask(void*) {
             if (hub) hub->hubUp &= ~(1u << d->parentPort); else k.c->handled &= ~(1u << d->rootPort);
             forget(k.c, d);
         }
-        sleepMs(300);
+        for (int turn = 0; turn < 10; turn++) { // the lights follow the lock keys quickly
+            for (int i = 0; i < g_controllerCount; i++) for (Device* d : g_controllers[i]->devices) {
+                const uint8_t want = keyLights();
+                if (!d || !d->slot || !d->keyboard || !d->keyEp || d->lights == want) continue;
+                d->lights = want;       // one without lights refuses: asked once
+                d->buffer()[0] = want & 2 ? 1 : 0;
+                if (want & 4) d->buffer()[0] |= 2;
+                request(g_controllers[i], d, 0x21, 0x09, 0x0200, d->keyFace, 1);
+            }
+            sleepMs(30);
+        }
     }
 }
 void usbStart() { taskStart(usbTask, nullptr, "usb", 32u << 10); }

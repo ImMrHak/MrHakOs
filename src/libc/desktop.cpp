@@ -85,6 +85,7 @@ static void event(uint8_t kind, int value) {
     g_eventIn = next;
 }
 bool deskKey(int key) { if (g_active) event(E_KEY, key); return g_active; }
+void deskScroll(int by) { if (g_active && by) event(E_WHEEL, by + 128); }
 void deskMouse(int dx, int dy, int buttons, int wheel) {
     if (!g_active) return;
     auto faster = [](int d) { int a = d < 0 ? -d : d; return a > 12 ? d * 2 : a > 5 ? d * 3 / 2 : d; };
@@ -944,6 +945,8 @@ static void drawGhost() {
 }
 static void drawAir();
 static void drawSlide();
+static void drawList();
+static bool listOpen();
 static bool panelOpen();
 static Rect panelPlace();
 static void scene(const Rect& r) {
@@ -967,6 +970,31 @@ static void scene(const Rect& r) {
     if (g_menu.on) drawMenu();
     if (airOpen()) drawAir();
     if (slideOpen()) drawSlide();
+    if (listOpen()) drawList();
+}
+// The list of windows: Alt+Tab, or three fingers on the touchpad.
+static struct { bool on, stays; int at[WINS], count, pick; } g_list; // stays: until one is chosen, not until Alt is released
+static bool listOpen() { return g_list.on; }
+static Rect listCell(int i) { // -1: all of it
+    const int w = F * 9, h = F * 13 / 2, most = (W - 4 * F) / w, across = g_list.count < most ? g_list.count : most, down = (g_list.count + across - 1) / across;
+    const Rect all = {(W - across * w) / 2 - F, (H - down * h) / 2 - F, across * w + 2 * F, down * h + 2 * F};
+    return i < 0 ? all : Rect{all.x + F + i % across * w, all.y + F + i / across * h, w, h};
+}
+static void drawList() {
+    const Rect all = listCell(-1);
+    shadow(all);
+    panel(all, 8 * U, PANEL);
+    for (int i = 0; i < g_list.count; i++) {
+        const Win& w = g_wins[g_list.at[i]];
+        const Rect c = listCell(i);
+        const bool on = i == g_list.pick;
+        if (on) box(c, 5 * U, PICK);
+        const Icon sign = w.kind == W_WEB ? I_WEB : w.kind == W_TERM ? I_TERM : w.kind == W_PICTURE ? I_IMAGE : w.kind == W_TASKS ? I_TASKS : w.kind == W_SETTINGS ? I_TOOLS : w.kind == W_CODE ? I_EDIT : I_FOLDER;
+        const char* name = w.kind == W_WEB ? "Browser" : w.kind == W_TERM ? "Terminal" : w.kind == W_FILES ? folderTitle(*w.folder) : w.title;
+        icon(sign, c.x + (c.w - F * 3) / 2, c.y + F * 3 / 4, F * 3, w.min ? 130 : 255);
+        const int room = c.w - F, wide = width(name);
+        sayIn(wide < room ? c.x + (c.w - wide) / 2 : c.x + F / 2, baseIn(c.y + c.h - F * 2, F * 3 / 2), name, on ? WHITE : TEXT, room);
+    }
 }
 static Rect onScreen(Rect r) {
     if (r.x < 0) { r.w += r.x; r.x = 0; }
@@ -1121,7 +1149,7 @@ static bool isHidden(int win) {
     if (tabSeen(win)) {
         Rect a = win == WEB ? viewRect() : g_full ? Rect{0, 0, W, H} : g_area;
         if ((g_menu.on && meet(g_menu.r, a)) || (panelOpen() && meet(panelPlace(), a))) hidden = true;
-        if (g_quiet || g_asking || g_drag == D_PULL || g_frame.w || g_snap.w || (g_noteMs && meet(noteArea(), a))) hidden = true;
+        if (g_quiet || g_asking || g_list.on || g_drag == D_PULL || g_frame.w || g_snap.w || (g_noteMs && meet(noteArea(), a))) hidden = true;
         if (!g_full) {
             if (meet(g_bar, a) || (g_spot >= S_DOCK && g_spot < S_DOCK + APPS && meet(dockLabel(g_spot - S_DOCK), a))) hidden = true;
             if (a.x < 0 || a.x + a.w > W || a.y + a.h > H) hidden = true;
@@ -1158,7 +1186,7 @@ void deskSay(const char* text) {
 // ---------------------------------------------------------------------------
 static void keysTo(Console* c) { g_front = c; }
 static void keysNow() { // who gets what is typed
-    bool tab = g_front_ >= 0 && g_front_ < TABBED && tabSeen(g_front_) && !g_menu.on && !g_asking && !panelOpen();
+    bool tab = g_front_ >= 0 && g_front_ < TABBED && tabSeen(g_front_) && !g_menu.on && !g_asking && !g_list.on && !panelOpen();
     keysTo(tab ? g_shows[g_front_] : &g_deskKeys);
 }
 static void showText() { V->show(termSeen() ? &g_shown->grid : nullptr); }
@@ -1279,6 +1307,74 @@ static void toggleFull() {
         fitTerminal();
         paintAll();
         return g_front_;
+    });
+}
+
+static void listEnd(int take) { // -1: none of them
+    if (!g_list.on) return;
+    g_list.on = false;
+    const Rect r = withShadow(listCell(-1));
+    const int at = take >= 0 && take < g_list.count ? g_list.at[take] : -1;
+    paint(r);
+    keysNow();
+    if (at >= 0 && g_wins[at].open) raise(at);
+}
+static void listStep(int by, bool stays) {
+    if (g_list.on && by) g_list.pick = (g_list.pick + by + g_list.count) % g_list.count;
+    else if (g_list.on) { listEnd(-1); return; }
+    else {
+        g_list.count = 0;
+        for (int i = g_orders - 1; i >= 0; i--) g_list.at[g_list.count++] = g_order[i]; // the newest first
+        if (!g_list.count) return;
+        // From one window to the one before it; from the empty desktop to the newest.
+        g_list.pick = !by || g_front_ < 0 ? 0 : by > 0 ? (g_list.count > 1 ? 1 : 0) : g_list.count - 1;
+        g_list.on = true;
+        g_list.stays = stays;
+        keysNow();
+    }
+    paint(withShadow(listCell(-1)));
+}
+static void listCheck() { // a window in it has closed by itself
+    for (int i = 0; g_list.on && i < g_list.count; i++) if (!g_wins[g_list.at[i]].open) listEnd(-1);
+}
+// Everything small, and back again.
+static void showDesk() {
+    static uint32_t hidden = 0;
+    uint32_t now = 0;
+    for (int i = 0; i < g_orders; i++) if (!g_wins[g_order[i]].min) now |= 1u << g_order[i];
+    if (!now && !hidden) return;
+    if (g_full) toggleFull();
+    moving([&] {
+        for (int i = 0; i < WINS; i++) if (g_wins[i].open && (now ? now : hidden) >> i & 1) g_wins[i].min = now != 0;
+        g_spot = S_NONE;
+        focusNext();
+        paintAll();
+    }, 180);
+    hidden = now;
+}
+// The Windows key with an arrow: to a half of the screen, large, back, small.
+static void toSide(int key) {
+    if (g_front_ < 0 || g_drag) return;
+    const int at = g_front_;
+    if (g_full) { if (key == DESK_DOWN) toggleFull(); return; }
+    Win& w = g_wins[at];
+    if (w.min) return;
+    if (key == DESK_UP) { if (!w.max) maximise(at); return; }
+    const Rect a = workRect(), left = {a.x, a.y, a.w / 2, a.h}, right = {a.x + a.w / 2, a.y, a.w - a.w / 2, a.h};
+    auto is = [&](const Rect& r) { return w.r.x == r.x && w.r.y == r.y && w.r.w == r.w && w.r.h == r.h; };
+    const bool half = is(left) || is(right);
+    if (key == DESK_DOWN) {
+        if (w.max) maximise(at);
+        else if (half && w.was.w) windowMoves(at, [&] { reshape(at, w.was); paintAll(); return at; });
+        else minimise(at);
+        return;
+    }
+    windowMoves(at, [&] {
+        if (!w.max && !half) w.was = w.r;
+        w.max = false;
+        reshape(at, key == DESK_LEFT ? left : right);
+        paintAll();
+        return at;
     });
 }
 
@@ -2377,6 +2473,12 @@ static void press(int button, int x, int y) {
         else if (g_spot == S_OFF) act(A_OFF);
         return;
     }
+    if (g_list.on) {
+        int hit = -1;
+        for (int i = 0; i < g_list.count; i++) if (inside(listCell(i), x, y)) hit = i;
+        listEnd(button ? -1 : hit);
+        return;
+    }
     if (g_menu.on) {
         int i = menuAt(x, y);
         if (i >= 0) act(g_menu.item[i].act);
@@ -2691,6 +2793,11 @@ static void opening() {
 static void keys() {
     while (char k = getLastKey()) {
         if (g_locked) { loginKey(k); if (g_front != &g_deskKeys) break; }
+        else if (g_list.on) {
+            if (k == KEY_RIGHT || k == '\t' || k == KEY_DOWN) listStep(1, true);
+            else if (k == KEY_LEFT || k == KEY_UP) listStep(-1, true);
+            else listEnd(k == '\n' ? g_list.pick : -1);
+        }
         else if (g_menu.on) {
             if (k == KEY_DOWN || k == '\t') menuStep(1);
             else if (k == KEY_UP) menuStep(-1);
@@ -2708,6 +2815,15 @@ static void keys() {
     }
 }
 static void deskKeyPressed(int value) {
+    if (value == DESK_SWITCHED) { listEnd(g_list.pick); return; }
+    if (value == DESK_UNSWITCH) { listEnd(-1); return; }
+    if (g_asking && value != DESK_LOCK) { if (value != DESK_MENU && value != DESK_CONTEXT) return; }
+    if (value == DESK_SWITCH || value == DESK_SWITCHBACK || value == DESK_ALL) {
+        closeMenu();
+        if (!g_drag) listStep(value == DESK_SWITCH ? 1 : value == DESK_ALL ? 0 : -1, value == DESK_ALL);
+        return;
+    }
+    listEnd(-1);
     if (value == DESK_MENU) { if (g_menu.on) closeMenu(); else if (!g_asking) mainMenu(); return; }
     if (value == DESK_CONTEXT) { menuKey(); return; }
     if (value == DESK_BACK || value == DESK_FORWARD) { if (g_front_ == WEB && shownView()) consolePush(g_page, value == DESK_BACK ? KEY_PGUP : KEY_PGDN); else if (g_front_ == TERM) V->view(value == DESK_BACK ? V->lines() / 2 : -V->lines() / 2); return; }
@@ -2719,7 +2835,12 @@ static void deskKeyPressed(int value) {
     else if (value == DESK_BEFORE) step(-1);
     else if (value == DESK_LOCK) lock();
     else if (value == DESK_TASKS) taskManager();
-    else if (value == DESK_SWITCH) { if (g_orders) raise(g_front_ < 0 ? g_order[g_orders - 1] : g_order[0]); }
+    else if (value == DESK_SHOW) showDesk();
+    else if (value >= DESK_LEFT && value <= DESK_DOWN) toSide(value);
+    else if (value == DESK_FILES) openFolder(HOME_DIR);
+    else if (value == DESK_TERMINAL) newTab();
+    else if (value == DESK_WEB) deskBrowser(nullptr);
+    else if (value == DESK_SETTINGS) openSettings();
     else if (value == DESK_CLOSE) { if (g_front_ >= TABBED) closeWindow(g_front_); else if (g_front_ >= 0 && g_shows[g_front_]) shutTab(*g_shows[g_front_]); }
     else tabNumber(tabsNow(), value - DESK_TAB);
 }
@@ -2776,6 +2897,7 @@ static void deskTask(void*) {
         if (g_slide.on && V->pointerOn && !g_drag) { int at = slideAt(g_mouseX, g_mouseY); if (at != g_slide.hot) { g_slide.hot = at; paint(g_slide.r); } }
         if (g_air.on && V->pointerOn) { int at = airAt(g_mouseX, g_mouseY); if (at != g_air.hot) { g_air.hot = at; paint(g_air.r); } }
         airDone();
+        listCheck();
         keys();
         wantedTab();
         clearInterruptRequest();

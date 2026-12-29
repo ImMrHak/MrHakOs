@@ -16,6 +16,7 @@
 #include <text.hpp>
 #include <top.hpp>
 #include <tormode.hpp>
+#include <touch.hpp>
 #include <ui.hpp>
 #include <users.hpp>
 
@@ -242,7 +243,11 @@ static void mouse() {
     if (k >= 0) g_pointerSpeed = k;
     if (toggle("Swap left and right", "For the left hand", g_swapButtons)) g_swapButtons = !g_swapButtons;
     if (toggle("Hold to open the menu", "Press and keep still: the same as a right click", g_holdMenu)) g_holdMenu = !g_holdMenu;
+    if (toggle("Tap to click", "One finger clicks, two fingers right click", g_touchTap)) g_touchTap = !g_touchTap;
+    if (toggle("The page follows the fingers", "Off: it moves the other way", g_touchNatural)) g_touchNatural = !g_touchNatural;
+    fact("Touchpad", g_touchName ? g_touchName : "None that tells where the fingers are");
     q.y += F / 2;
+    remark("Two fingers scroll, apart or together they zoom, sideways they go back and forward. Three fingers sideways or up show the windows, down the empty desktop.");
     remark("More ways to the right-click menu: Ctrl with a click on an empty place, the Menu key, or Shift with F10.");
 }
 static void timePage() {

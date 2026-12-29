@@ -11,9 +11,9 @@
 #include <stdint.h>
 #include <io.hpp>
 #include <serial.hpp>
+#include <touch.hpp>
 #include <memory.hpp>
 #include <heap.hpp>
-#include <pci.hpp>
 
 #if defined(__x86_64__)
 // 64-bit IDT entry format
@@ -61,7 +61,11 @@ static IDTDesc32 idtDesc32;
 static volatile bool alt_pressed = false;
 volatile bool shift_pressed = false;
 static volatile bool ctrl_pressed = false;
-static volatile bool caps_lock = false;
+static volatile bool caps_lock = false, num_lock = true; // the number pad types numbers at the start
+static volatile bool win_pressed = false, win_used = false; // the Windows key; it was part of a combination
+static volatile bool tabbing = false;   // the list of windows is open until Alt is released
+static volatile uint32_t g_typedMs = 0; // when a letter was typed last
+static volatile bool g_lightHeard = false; // the keyboard took a byte
 static bool g_background = false;
 static volatile bool extended_scancode = false;
 static volatile uint32_t g_keyboard_irq_scancodes = 0;
@@ -227,6 +231,8 @@ static char controlKey(char c) {
 bool keyCtrl() { return ctrl_pressed; }
 bool keyShift() { return shift_pressed; }
 bool keyCaps() { return caps_lock; }
+uint8_t keyLights() { return static_cast<uint8_t>((num_lock ? 2 : 0) | (caps_lock ? 4 : 0)); }
+uint32_t keyTyped() { return g_typedMs; }
 void allowSuspend(bool on) { Console* c = console(); if (taskCurrent() == c->foreground) { c->maySuspend = on; c->suspend = false; } }
 // Only where the task holds nothing that others need.
 static void suspendIfAsked() {
@@ -270,6 +276,9 @@ void serialKey(char c) {
 
 static void mousePut(uint8_t b);
 static void mousePoll();
+static volatile bool g_mouse = false, g_mouseAsked = false; // it works; the task waits for answers
+static uintptr_t keysOff();
+static void keysOn(uintptr_t flags);
 bool interruptRequested() {
     termTick();
     pollKeyboard();
@@ -286,8 +295,37 @@ void clearInterruptRequest() { console()->interrupted = false; }
 void setBackgroundWork(bool on) { g_background = on; }
 bool keyWaiting() { const Console* c = console(); return c->head != c->tail; }
 
+// Arrows and the keys around them; the number pad has the same ones without Num Lock.
+static char movingKey(uint8_t scancode) {
+    switch (scancode) {
+        case 0x48: return KEY_UP;
+        case 0x50: return KEY_DOWN;
+        case 0x4B: return alt_pressed ? static_cast<char>(KEY_BACK) : ctrl_pressed ? static_cast<char>(KEY_WORD_LEFT) : static_cast<char>(KEY_LEFT);
+        case 0x4D: return alt_pressed ? static_cast<char>(KEY_FORWARD) : ctrl_pressed ? static_cast<char>(KEY_WORD_RIGHT) : static_cast<char>(KEY_RIGHT);
+        case 0x47: return KEY_HOME;
+        case 0x4F: return KEY_END;
+        case 0x49: return KEY_PGUP;
+        case 0x51: return KEY_PGDN;
+        case 0x53: return KEY_DEL;
+        default:   return 0;
+    }
+}
+// Together with the Windows key. arrow: with the E0 prefix.
+static bool windowsKey(uint8_t scancode, bool arrow) {
+    static const struct { uint8_t code; bool arrow; uint8_t what; } MAP[] = {
+        {0x4B, true, DESK_LEFT}, {0x4D, true, DESK_RIGHT}, {0x48, true, DESK_UP}, {0x50, true, DESK_DOWN}, {0x20, false, DESK_SHOW}, {0x0F, false, DESK_ALL},
+        {0x12, false, DESK_FILES}, {0x26, false, DESK_LOCK}, {0x14, false, DESK_TERMINAL}, {0x13, false, DESK_TERMINAL}, {0x30, false, DESK_WEB}, {0x17, false, DESK_SETTINGS}};
+    win_used = true;
+    for (auto& m : MAP) if (m.code == scancode && m.arrow == arrow) return deskKey(m.what);
+    return false;
+}
+
 static bool processKeyboardScancode(uint8_t scancode) {
-    if (scancode == 0xE0 || scancode == 0xE1) {
+    static uint8_t skip = 0, lock = 0;  // of the Pause key; the lock key that is held down
+    if (scancode == 0xFA) { g_lightHeard = true; return false; } // no key has this number
+    if (skip) { skip--; return false; }
+    if (scancode == 0xE1) { skip = 2; return false; }
+    if (scancode == 0xE0) {
         extended_scancode = true;
         return false;
     }
@@ -297,24 +335,18 @@ static bool processKeyboardScancode(uint8_t scancode) {
     if (extended_scancode) {
         extended_scancode = false;
         if (scancode == 0x1D || scancode == 0x9D) ctrl_pressed = scancode == 0x1D; // right Ctrl
-        if (scancode == 0x5B || scancode == 0x5C) { deskKey(DESK_MENU); return false; }
+        if (scancode == 0x5B || scancode == 0x5C) { if (!win_pressed) win_used = false; win_pressed = true; return false; }
+        if (scancode == 0xDB || scancode == 0xDC) { if (win_pressed && !win_used) deskKey(DESK_MENU); win_pressed = false; return false; } // alone
+        if (scancode == 0xB8) { alt_pressed = false; if (tabbing) { tabbing = false; deskKey(DESK_SWITCHED); } } // right Alt
+        if (win_pressed && !(scancode & 0x80) && scancode != 0x2A && scancode != 0x36 && windowsKey(scancode, true)) return false;
         if (scancode == 0x5D) { deskKey(DESK_CONTEXT); return false; } // the Menu key
         if (scancode == 0x49 && shift_pressed) { deskKey(DESK_BACK); return false; }
         if (scancode == 0x51 && shift_pressed) { deskKey(DESK_FORWARD); return false; }
         if (scancode & 0x80) {
             return false;
         }
-        char special = 0;
-        switch (scancode) {
-            case 0x48: special = KEY_UP;    break;
-            case 0x50: special = KEY_DOWN;  break;
-            case 0x4B: special = alt_pressed ? static_cast<char>(KEY_BACK) : ctrl_pressed ? static_cast<char>(KEY_WORD_LEFT) : static_cast<char>(KEY_LEFT);   break;
-            case 0x4D: special = alt_pressed ? static_cast<char>(KEY_FORWARD) : ctrl_pressed ? static_cast<char>(KEY_WORD_RIGHT) : static_cast<char>(KEY_RIGHT); break;
-            case 0x47: special = KEY_HOME;  break;
-            case 0x4F: special = KEY_END;   break;
-            case 0x49: special = KEY_PGUP;  break;
-            case 0x51: special = KEY_PGDN;  break;
-            case 0x53: special = KEY_DEL;   break;
+        char special = movingKey(scancode);
+        if (!special) switch (scancode) {
             case 0x1C: special = '\n';      break; // keypad Enter
             case 0x35: special = '/';       break;
             case 0x30: soundVolume(g_volume + 5, false); return false; // the keys for loudness
@@ -338,7 +370,13 @@ static bool processKeyboardScancode(uint8_t scancode) {
         ctrl_pressed = scancode == 0x1D;
         return false;
     }
-    if (scancode == 0x38 || scancode == 0xB8) { alt_pressed = scancode == 0x38; return false; }
+    if (scancode == 0x38 || scancode == 0xB8) {
+        alt_pressed = scancode == 0x38;
+        if (!alt_pressed && tabbing) { tabbing = false; deskKey(DESK_SWITCHED); }
+        return false;
+    }
+    if (win_pressed && !(scancode & 0x80) && windowsKey(scancode, false)) return false;
+    if (tabbing && scancode == 0x01) { tabbing = false; deskKey(DESK_UNSWITCH); return false; } // Alt+Tab, Esc
     if (scancode == 0x44 && shift_pressed) { deskKey(DESK_CONTEXT); return false; }  // Shift+F10
     if (scancode == 0x57) { deskKey(DESK_FULL); return false; }                       // F11
     if (ctrl_pressed && shift_pressed && scancode == 0x01 && deskKey(DESK_TASKS)) return false; // Ctrl+Shift+Esc
@@ -346,17 +384,25 @@ static bool processKeyboardScancode(uint8_t scancode) {
     if (ctrl_pressed && scancode == 0x14 && deskKey(DESK_NEW)) return false;          // Ctrl+T
     if (ctrl_pressed && alt_pressed && scancode == 0x26 && deskKey(DESK_LOCK)) return false; // Ctrl+Alt+L
     if (alt_pressed && !ctrl_pressed && scancode >= 0x02 && scancode < 0x02 + CONSOLES && deskKey(DESK_TAB + scancode - 0x02)) return false;
-    if (alt_pressed && scancode == 0x0F && deskKey(DESK_SWITCH)) return false;        // Alt+Tab
+    if (alt_pressed && scancode == 0x0F && deskKey(shift_pressed ? DESK_SWITCHBACK : DESK_SWITCH)) { tabbing = true; return false; } // Alt+Tab
     if (alt_pressed && scancode == 0x3E && deskKey(DESK_CLOSE)) return false;         // Alt+F4
     if (scancode == 0x3C && g_front == &g_deskKeys) { enqueueKey(static_cast<char>(KEY_NAME)); return true; } // F2
     if (g_front->web && (scancode == 0x58 || (ctrl_pressed && shift_pressed && scancode == 0x17))) { enqueueKey(static_cast<char>(KEY_TOOLS)); return true; } // F12, Ctrl+Shift+I
-    if (scancode == 0x3A) caps_lock = !caps_lock;
+    if (scancode == 0x3A || scancode == 0x45) { // a key held down repeats itself, the lock changes once
+        if (lock != scancode) { if (scancode == 0x3A) caps_lock = !caps_lock; else num_lock = !num_lock; }
+        lock = scancode;
+        return false;
+    }
+    if (scancode == (lock | 0x80)) lock = 0;
     if (scancode & 0x80) {
         return false;
     }
 
+    g_typedMs = timerMillis();
     char key = shift_pressed ? scancode_to_ascii_shifted[scancode]
                              : scancode_to_ascii[scancode];
+    if (scancode >= 0x47 && scancode <= 0x53 && scancode != 0x4A && scancode != 0x4E) // the number pad
+        key = num_lock && !shift_pressed ? "789-456+1230."[scancode - 0x47] : movingKey(scancode);
     if (ctrl_pressed && (scancode == 0x0D || scancode == 0x4E)) key = static_cast<char>(KEY_BIGGER);
     if (ctrl_pressed && (scancode == 0x0C || scancode == 0x4A)) key = static_cast<char>(KEY_SMALLER);
     if (ctrl_pressed && scancode == 0x0B) key = static_cast<char>(KEY_USUAL);
@@ -437,9 +483,36 @@ char getLastKey() {
 
 void keyboardScancode(uint8_t code) { processKeyboardScancode(code); }
 
+// The lights of a keyboard at the PS/2 port, also of those built into laptops: ED, then
+// which ones; it confirms each byte with FA. One step at a time, nobody waits for it.
+static void showLights() {
+    static uint8_t shown = 0xFF, asked = 0, step = 0, failed = 0;
+    static uint32_t since = 0;
+    const uint8_t want = keyLights();
+    if (step && g_lightHeard) {
+        if (step == 2) { shown = asked; step = 0; failed = 0; return; }
+    } else if (step) {
+        if (timerMillis() - since < 300) return;
+        step = 0;
+        if (++failed >= 3) { failed = 0; shown = want; } // it has none
+        return;
+    } else if (want == shown || !g_timer_live) return;
+    uintptr_t flags = keysOff();
+    const uint8_t status = inb(0x64);
+    if (status != 0xFF && !(status & 3)) {
+        g_lightHeard = false;
+        since = timerMillis();
+        if (!step) asked = want;
+        outb(0x60, step ? asked : 0xED);
+        step++;
+    } else if (status == 0xFF) { shown = want; step = 0; }
+    keysOn(flags);
+}
+
 bool pollKeyboard() {
     usbPoll();
     mousePoll();
+    if (!g_mouseAsked) showLights();
     // Once IRQ1 works, the ISR owns the data port; polling would double-read.
     if (g_keyboard_irq_seen) {
         return false;
@@ -474,8 +547,7 @@ bool pollKeyboard() {
 // port puts them into g_mouseIn. A touchpad can be slow, busy with a finger or
 // asleep when we first ask, so a task keeps asking until it answers.
 // ---------------------------------------------------------------------------
-static volatile bool g_mouse = false, g_mouseAsked = false; // it works; the task waits for answers
-static bool g_mouseWheel = false;
+static bool g_mouseWheel = false, g_mousePad = false; // g_mousePad: it tells where the fingers are
 static volatile uint8_t g_mouseIn[64], g_mouseHead = 0, g_mouseTail = 0;
 static uint8_t g_mousePart[4], g_mouseParts = 0;
 static uint32_t g_mouseMs = 0;
@@ -500,6 +572,15 @@ static int mouseTake() {
     return b;
 }
 static void mouseByte(uint8_t b) {
+    if (g_mousePad) {
+        const bool strange = touchPs2Byte(b);
+        g_mouseMs = timerMillis();
+        if (g_mouseParts > 2) g_mouseParts = 0;
+        if (strange && b == 0xAA) { g_mousePart[0] = b; g_mouseParts = 1; } // it starts anew?
+        else if (g_mouseParts == 1 && !b) { g_mousePart[1] = b; g_mouseParts = 2; }
+        else g_mouseParts = 0;
+        return;
+    }
     if (timerMillis() - g_mouseMs > 100) g_mouseParts = 0; // out of step: start again
     g_mouseMs = timerMillis();
     if (!g_mouseParts && !(b & 8)) return;
@@ -521,6 +602,7 @@ static void mousePoll() {
         if (!mine) break;
     }
     if (g_mouseAsked) return;
+    touchTick();
     for (int b; (b = mouseTake()) >= 0;) if (g_mouse) mouseByte(static_cast<uint8_t>(b));
 }
 // The next byte from the mouse, or -1.
@@ -584,6 +666,9 @@ static bool mouseSetup(bool reset) {
         mouseHear(100); // its number
     } else mouseTell(0xF5); // quiet, please
     if (!mouseTell(0xF6)) return false;
+    static const Ps2 PORT = {mouseTell, mouseHear};
+    if ((g_mousePad = touchPs2Start(PORT))) return true;
+    if (!mouseTell(0xF6)) return false;
     static const uint8_t KNOCK[] = {0xF3, 200, 0xF3, 100, 0xF3, 80}; // asks for a wheel
     for (uint8_t k : KNOCK) mouseTell(k);
     g_mouseWheel = mouseTell(0xF2) && mouseHear(100) == 3;
@@ -603,17 +688,13 @@ static void mouseTask(void*) {
             Serial::writeString("[mouse] the mouse started anew\n");
             tries = 0;
         } else if (!tries) {
-            PciDeviceInfo i2c;
             Serial::writeString("[mouse] no answer from a PS/2 mouse yet; asking again\n");
-            if ((Pci::findClass(0x0C, 0x80, &i2c) || Pci::findClass(0x11, 0x80, &i2c)) && i2c.vendorId == 0x8086) {
-                Serial::writeString("[mouse] there is an I2C controller, "); Serial::writeHex16(i2c.deviceId);
-                Serial::writeString("; the touchpad may be there\n");
-            }
         }
         taskSleep(tries < 6 ? 500 : 10000);
     }
 }
 void mouseStart() {
+    if (!g_touchOff) touchI2cStart();
     if (!g_timer_live || inb(0x64) == 0xFF) { Serial::writeString("[mouse] this machine has no PS/2 port\n"); return; }
     taskStart(mouseTask, nullptr, "mouse", 16u << 10);
 }

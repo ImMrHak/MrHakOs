@@ -7,6 +7,8 @@
 // References: ACPI 6.5 chapters 4, 5 and 16; Intel SDM volume 3 chapter 11.
 
 static const uint8_t* g_fadt = nullptr;
+static const uint8_t* g_list = nullptr; // of all tables
+static bool g_listWide = false;
 
 static uint32_t get32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t get64(const uint8_t* p) { uint64_t v; memcpy(&v, p, 8); return v; }
@@ -37,11 +39,26 @@ void acpiInit(uintptr_t mbi) {
     bool wide = root[15] >= 2 && get64(root + 24);
     const uint8_t* list = at(wide ? get64(root + 24) : get32(root + 16));
     if (!list || get32(list + 4) > 4096) return;
+    g_list = list;
+    g_listWide = wide;
     for (uint32_t i = 36, step = wide ? 8 : 4; i + step <= get32(list + 4); i += step) {
         const uint8_t* t = at(wide ? get64(list + i) : get32(list + i));
         if (t && !memcmp(t, "FACP", 4)) g_fadt = t;
     }
     Serial::writeString(g_fadt ? "[acpi] tables found\n" : "[acpi] no fixed table\n");
+}
+
+static const uint8_t* programs() { // the DSDT
+    if (!g_fadt) return nullptr;
+    return get32(g_fadt + 4) >= 148 && get64(g_fadt + 140) ? at(get64(g_fadt + 140)) : at(get32(g_fadt + 40));
+}
+void acpiTables(void (*look)(const uint8_t* table, uint32_t size)) {
+    auto show = [&](const uint8_t* t) { if (t && get32(t + 4) > 36 && get32(t + 4) < 4u << 20) look(t, get32(t + 4)); };
+    show(programs());
+    if (g_list) for (uint32_t i = 36, step = g_listWide ? 8 : 4; i + step <= get32(g_list + 4); i += step) {
+        const uint8_t* t = at(g_listWide ? get64(g_list + i) : get32(g_list + i));
+        if (t && !memcmp(t, "SSDT", 4)) show(t);
+    }
 }
 
 // A register described by a "generic address": in I/O space or in memory.
@@ -64,7 +81,7 @@ void acpiPlan(AcpiPlan& plan) {
         plan.resetValue = g_fadt[128];
         plan.canReset = true;
     }
-    const uint8_t* dsdt = len >= 148 && get64(g_fadt + 140) ? at(get64(g_fadt + 140)) : at(get32(g_fadt + 40));
+    const uint8_t* dsdt = programs();
     if (!dsdt) return;
     // Name(_S5_, Package { typeA, typeB, ... }) says what to write.
     uint32_t size = get32(dsdt + 4);

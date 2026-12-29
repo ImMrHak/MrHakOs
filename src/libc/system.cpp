@@ -1,3 +1,4 @@
+#include <touch.hpp>
 #include <gpu.hpp>
 #include <desktop.hpp>
 #include <install.hpp>
@@ -88,6 +89,7 @@ static int sysDevices(int, char**) {
     }
     out("\033[1mUSB\033[0m\n");
     int status = usbList();
+    out("\033[1mTouchpad\033[0m\n  %s\n", g_touchName ? g_touchName : "none that tells where the fingers are");
     out("\033[1mKeyboard\033[0m\n  %u key events by interrupt, %u by polling or USB\n", keyboardIrqScancodes(), keyboardPolledScancodes());
     return status;
 }

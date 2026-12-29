@@ -1,4 +1,5 @@
 // MrHakOS Kernel in C++
+#include <touch.hpp>
 #include <install.hpp>
 #include <gpu.hpp>
 #include <sound.hpp>
@@ -157,6 +158,7 @@ extern "C" void kernel_main(unsigned int mb_magic, unsigned int mb_info_addr) {
         const Glass s = vga.glass(0);
         gpuStart(s.base, s.pitch, vga.pixelWidth(), vga.pixelHeight());
     }
+    g_touchOff = have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.nopad");
     deskPrepare(&vga);
     splashStage("Ready");
     splashEnd(deskFits(&vga));

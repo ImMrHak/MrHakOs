@@ -14,6 +14,8 @@ struct AcpiPlan {
     uint16_t portA, portB, smi;
     uint8_t sleep[12], reset[12];   // registers as the tables describe them
 };
+// Shows the tables with the firmware's programs (DSDT and SSDTs).
+void acpiTables(void (*look)(const uint8_t* table, uint32_t size));
 void acpiPlan(AcpiPlan& plan);
 void acpiPowerOff(const AcpiPlan& plan); // returns if the machine did not switch off
 void acpiReset(const AcpiPlan& plan);    // returns if there is no reset register

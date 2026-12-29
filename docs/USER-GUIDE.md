@@ -136,11 +136,35 @@ dns gmail.com mx
 | Windows key | menu: files, terminal, browser, task manager, settings, background, full screen, lock, restart, switch off |
 | Ctrl+T, Ctrl+D | open a tab, close it |
 | Ctrl+Tab, Alt+1 to Alt+8 | go to another tab |
-| Alt+Tab, Alt+F4 | next window, close the window |
+| Alt+Tab | list of the open windows while Alt is held: Tab and the arrows move on, Shift+Tab goes back, Esc leaves it |
+| Alt+F4 | close the window |
+| Windows+Tab | the same list, and it stays until you choose |
+| Windows+D | show the empty desktop, and the windows again |
+| Windows+Left, Right | put the window on one half of the screen |
+| Windows+Up, Down | as large as possible; back, then away |
+| Windows+E, T, R, B, I, L | files, terminal (T and R), browser, settings, lock |
 | F11 | full screen |
 | Ctrl+Shift+Esc | task manager (or click the CPU and MEM gauges in the bar) |
 | Ctrl+Alt+L | lock (asks for a password once `user password` has set one) |
 | Shift+Page Up, Page Down, wheel | look back |
+
+**Lock keys.** Caps Lock and Num Lock switch their lights on the keyboard. Num Lock is on at the start, so the number pad types numbers; without it, or with Shift, its keys are the arrows, Home, End, Page Up, Page Down and Del.
+
+**Touchpad**
+
+| Fingers | Does |
+|---|---|
+| One: move, tap, tap and then hold | the pointer, a click, drag |
+| Two: up or down | scroll |
+| Two: tap, or press the pad | right click |
+| Two: left or right | forward and back in the browser and in folders |
+| Two: apart or together | larger and smaller |
+| Three: left or right | the list of windows, like Alt+Tab; lifting them chooses |
+| Three: up | the list, and it stays |
+| Three: down | show the empty desktop, and the windows again |
+| Three: tap | middle click |
+
+This needs a pad that tells where the fingers are: Synaptics and Elan pads at the PS/2 port, and precision touchpads on an I2C bus of an Intel chipset. `sys devices` and Settings, Mouse, say what was found. Any other pad works as a plain mouse. Tapping and the direction of scrolling can be changed in Settings, Mouse. If the pointer does not move any more, choose the safe start in the start menu, or add `mrhakos.nopad` to the `multiboot2` line: then a pad at the PS/2 port stays a plain mouse. `sys log` has lines with `[touch]` that say how far it got.
 
 **Keys:** Tab completes, the right arrow takes the grey suggestion, Up/Down walk the history, Ctrl+R searches it, Ctrl and `+` or `-` changes the size of the letters, PgUp/PgDn scroll, Ctrl+C stops a command, Ctrl+L clears.
 

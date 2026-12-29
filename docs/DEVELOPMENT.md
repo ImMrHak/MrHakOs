@@ -85,7 +85,7 @@ MrHakOS 14.1  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
-`make run32-net` and `make run64-net` include a network card. At boot the system only asks the local network for an address. To skip that too, add `mrhakos.nonet` to the GRUB `multiboot2` line. `mrhakos.nousb` leaves the USB controllers alone, `mrhakos.nogpu` the graphics card.
+`make run32-net` and `make run64-net` include a network card. At boot the system only asks the local network for an address. To skip that too, add `mrhakos.nonet` to the GRUB `multiboot2` line. `mrhakos.nousb` leaves the USB controllers alone, `mrhakos.nogpu` the graphics card, `mrhakos.nopad` the touchpad's own language and the I2C buses.
 
 ## Build System
 
@@ -228,6 +228,7 @@ MrHakOS/
         ├── sound.cpp, play.cpp      # Intel HD Audio; the commands volume and play
         ├── chime.cpp, motion.cpp    # The system sounds; pictures on the move
         ├── gpu.cpp                  # Graphics cards; the driver for Intel
+        ├── touch.cpp, touch_i2c.cpp # Touchpads: gestures and PS/2 pads; pads on an I2C bus
         ├── fault.cpp                # Ends a command that made a mistake, instead of the system; stack checks
         ├── privacy.cpp              # Trackers, tracking marks, which site is which
         ├── onion.cpp                # .onion sites
@@ -346,6 +347,8 @@ Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` secti
 `desktop.cpp` runs in its own task: welcome page, login screen, Wi-Fi panel (scanning and joining run in a task called `wifi`), wallpaper, bar, dock, windows, menus and dialogs. `files.cpp` holds the folders: icons, selection, renaming, copy and paste, drag and drop, and the trash (`~/.local/share/Trash`). `ui.cpp` draws the shapes, letters and icons that both use. The picture is put together in memory and only the changed part goes to the screen. File actions run as the normal user, never as root.
 
 Graphics cards: every card shows the framebuffer the firmware set up, and the processor mixes the pictures with SSE2 (`motion.cpp`, the only part of the desktop that may use those registers). `gpu.cpp` finds the cards and has a driver for the graphics built into Intel processors of generations 8 and 9 (about 2014 to 2020), written after Intel's public Programmer's Reference Manuals: the blitter copies finished pictures to the screen while the processor computes the next one (`Vga::send`). It is used only after it has copied test pictures in memory without a mistake; if it ever stops answering, the processor draws again. It has been tested against a software model of the engine, not yet on a real card. Cards of AMD and NVIDIA need signed programs of their makers and have no driver. `sys graphics` shows what is used and how long a picture takes.
+
+Touchpads: `touchMoved` in `touch.cpp` gets the places of all fingers in hundredths of a millimetre and makes movements, clicks and gestures of them; it does not know what kind of pad they come from. Pads at the PS/2 port are asked at the start whether they are from Synaptics or Elan (versions 3 and 4, after the description in the Linux documentation) and then send packets of six bytes. `touch_i2c.cpp` looks at the I2C controllers of Intel chipsets (slots 15, 16, 17 and 19 of bus 0), takes the address of the pad from the firmware's tables or tries the usual ones, reads its HID descriptor and switches it to finger mode. It asks for reports by itself, because the interrupt line differs from laptop to laptop. All of this was tested against models of the pads and of the controller, not yet on a real one.
 
 Movement: `moving(change)` in `desktop.cpp` runs a change while `ui::paint` only collects what it would draw, then turns the old picture into the new one (`motion.cpp`, only the part that changed, by the clock). `windowMoves` works out from the window before and after whether it opens, closes, goes to the dock or changes its size. Calls inside another one join it. It ends early when a button is pressed, and without memory or a clock interrupt the change is simply shown. The dock and the messages move in `motions()` and stop nobody. The short sounds are made at once by `cueMake` in `chime.cpp` and played by the mixer, so `cuePlay` never waits.
 

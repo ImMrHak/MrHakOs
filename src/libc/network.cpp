@@ -37,7 +37,8 @@ static const uint32_t ZERO_IP = 0u;
 
 // 32 KiB ring: must hold a full TCP receive window arriving in one burst.
 static const uint16_t RTL_RING = 32768;
-static uint8_t rtlRxBuffer[32768 + 16 + 1536] __attribute__((aligned(16)));
+static uint8_t* rtlRxBuffer = nullptr;   // only for a card that needs it
+static const size_t RTL_RX_BYTES = 32768 + 16 + 1536;
 static uint8_t txFrame[1536] __attribute__((aligned(4)));
 
 static const uint8_t NIC_NONE = 0;
@@ -242,10 +243,15 @@ void Network::initRtl8139(const PciDeviceInfo& device) {
             if ((inb(static_cast<uint16_t>(info.ioBase + 0x37)) & 0x10) == 0) break;
         }
 
+        if (!rtlRxBuffer) {
+            const uintptr_t raw = reinterpret_cast<uintptr_t>(kmalloc(RTL_RX_BYTES + 16));
+            if (!raw) return;
+            rtlRxBuffer = reinterpret_cast<uint8_t*>((raw + 15) & ~static_cast<uintptr_t>(15));
+        }
         uint32_t rxBufferPhys = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(rtlRxBuffer));
         rxOffset = 0;
         txIndex = 0;
-        memset(rtlRxBuffer, 0, sizeof(rtlRxBuffer));
+        memset(rtlRxBuffer, 0, RTL_RX_BYTES);
         outl(static_cast<uint16_t>(info.ioBase + 0x30), rxBufferPhys);
 
         // Accept broadcast, physical-match, and ARP/IP multicast-ish packets.

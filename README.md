@@ -189,7 +189,7 @@ More in the [user guide](docs/USER-GUIDE.md).
 | Start from USB | Works on a real laptop. UEFI and BIOS both tested in virtual machines |
 | Install on a disk | NVMe, SATA (AHCI) and USB disks, tested in virtual machines only. No eMMC, no old IDE, no disks with 4096-byte sectors, and not next to another system on the same disk |
 | Wi-Fi | Works on a real laptop with an Intel 9560. Other Intel cards and MediaTek MT7921/MT7922 are tested in simulation only |
-| Touchpad | PS/2 touchpads. Those connected by I2C, common in newer laptops, don't work yet |
+| Touchpad | PS/2 pads, with gestures on those from Synaptics and Elan. I2C precision touchpads with Intel chipsets. The gestures and the I2C driver are tested in simulation only. I2C pads in AMD laptops don't work yet |
 | Sound | Works in virtual machines, not yet confirmed on a real PC |
 | Video | H.264 with AAC. No VP9, AV1 or copy-protected video. YouTube stops after about 40 seconds |
 | Websites | Most sites we tried open: Wikipedia, Reddit, GitHub, Amazon, IMDb, Stack Overflow, Pinterest, TikTok, X, Instagram, Twitch, Kick, TradingView, CoinGecko, Steam, YouTube and others. Small flaws in the layout are common. WebAssembly programs run, charts and drawings on a canvas are shown. Some sites do not work: eBay and the New York Times turn the browser away, WhatsApp and Discord are tested up to their login pages. There is no WebGL. YouTube refuses most Tor addresses |

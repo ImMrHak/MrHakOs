@@ -60,6 +60,8 @@ void allowSuspend(bool on);
 // While on, any key press also counts as an interrupt, so that work done while
 // the prompt is idle never makes the user wait.
 void setBackgroundWork(bool on);
+uint8_t keyLights();                // which locks are on, as a PS/2 keyboard wants to hear it: 2 Num, 4 Caps
+uint32_t keyTyped();                // when a letter was typed last
 void mouseStart();                  // look for a PS/2 mouse
 void rebootMachine() __attribute__((noreturn)); // at once, for a system that is broken; else eraseMemory
 struct AcpiPlan;
