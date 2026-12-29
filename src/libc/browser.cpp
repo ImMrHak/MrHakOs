@@ -816,7 +816,7 @@ struct Shown { Elem* n; Res* r; bool told; }; // told: scripts know that it is t
 struct Behind { Fit* f; Res* r; };
 struct Known { const char *url, *base; Res* r; };
 struct Drawn { Elem* n; uint32_t stamp; Picture32* pic; };
-struct Built { Page page; List<Shown> pictures; List<Behind> backs; List<Known> known; List<Drawn> drawings; bool styled = false, waiting = false; int css = -1, width = 0, zoom = 0; }; // what the styles were made for
+struct Built { Page page; List<Shown> pictures, sheets; List<Behind> backs; List<Known> known; List<Drawn> drawings; bool styled = false, waiting = false; int css = -1, width = 0, zoom = 0; }; // what the styles were made for
 
 static void addSheet(Doc* d, Page& p, Res* r, int depth, bool* waiting) {
     if (!r || depth > 5) return;
@@ -837,6 +837,7 @@ static void style(Doc* d, Built& b, int width, int zoom, bool* waiting) {
     p.zoom = zoom;
     lookFresh(p);
     *waiting = false;
+    b.sheets.n = 0;
     auto sheetsIn = [&](Elem* top) {
     for (Elem* n = top; n; n = nextNode(n, top)) {
         if (n->tag == T_STYLE && n->first && isOn(p, n)) {
@@ -848,7 +849,13 @@ static void style(Doc* d, Built& b, int width, int zoom, bool* waiting) {
             text.release();
         } else if (n->tag == T_LINK && !d->internal) {
             const char *rel = attrOf(n, "rel"), *href = attrOf(n, "href");
-            if (rel && href && findText(rel, "stylesheet") && !findText(rel, "alternate") && !attrOf(n, "disabled") && isOn(p, n)) addSheet(d, p, resource(d, baseOf(d, p), href, true), 0, waiting);
+            if (rel && href && findText(rel, "stylesheet") && !findText(rel, "alternate") && !attrOf(n, "disabled")) { // one for another medium comes as well: scripts wait for it and then turn it on
+                Res* r = resource(d, baseOf(d, p), href, true);
+                if (isOn(p, n)) addSheet(d, p, r, 0, waiting);
+                if (!p.scripts || n->loads > 1) continue;
+                n->loads = 1;
+                if (!r || r->state >= R_DONE) if (Shown* s = b.sheets.add()) *s = {n, r, false}; // scripts hear of it once it counts
+            }
         }
     }
     };
@@ -991,6 +998,7 @@ static void drop(Built*& b) {
     b->backs.release();
     b->known.release();
     b->pictures.release();
+    b->sheets.release();
     b->page.release();
     memset(static_cast<void*>(b), 0, sizeof(*b));
     kfree(b);
@@ -2100,6 +2108,11 @@ static void runScripts(Ui& u) { // once in every round of the window
         u.built->pictures.at[i].told = true;
         if (s.r && s.r->pic && !s.n->image) s.n->image = s.r->pic; // so that they can ask for its size
         domLoaded(*u.dom, s.n, s.r && s.r->state == R_DONE);
+    }
+    for (int i = 0; i < u.built->sheets.n; i++) {
+        const Shown s = u.built->sheets.at[i];
+        if (!s.told && s.n->loads == 1) domLoaded(*u.dom, s.n, s.r && s.r->state == R_DONE);
+        if (i < u.built->sheets.n) u.built->sheets.at[i].told = true;
     }
     if (!u.visible) return;
     if (u.toldW != pageW(u) || u.toldH != pageH(u)) { u.toldW = pageW(u); u.toldH = pageH(u); domPlaced(*u.dom, 2); }

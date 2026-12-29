@@ -832,10 +832,10 @@ static Picture32* drawn(Page& p, Elem* svg, int w, int h, uint32_t color, int fo
 Picture32* svgDraw(Page& p, Elem* svg, int w, int h) { return svg->style ? drawn(p, svg, w, h, svg->style->color, svg->style->fontSize, svg->style->face) : nullptr; }
 
 // How wide and high it would like to be. Zero: it does not say.
+static bool boxOf(const Elem* svg, F q[4]) { const char* v = attr(svg, "viewBox"); return v && number(v, &q[0]) && number(v, &q[1]) && number(v, &q[2]) && number(v, &q[3]) && q[2] > 0 && q[3] > 0; }
 void svgSize(const Elem* svg, int* w, int* h) {
-    const char* v = attr(svg, "viewBox");
     F q[4] = {}, bw = 0, bh = 0;
-    bool box = v && number(v, &q[0]) && number(v, &q[1]) && number(v, &q[2]) && number(v, &q[3]) && q[2] > 0 && q[3] > 0;
+    const bool box = boxOf(svg, q);
     const char *x = attr(svg, "width"), *y = attr(svg, "height");
     if (x && !findText(x, "%")) bw = lengthOf(x, 0, 0);
     if (y && !findText(y, "%")) bh = lengthOf(y, 0, 0);
@@ -891,10 +891,12 @@ Picture32* svgFile(const uint8_t* d, size_t n, int w, int h, uint32_t* onto) { /
         svgSize(svg, &ownW, &ownH);
         if (ownW <= 0) ownW = 300;
         if (ownH <= 0) ownH = 150;
-        if (!attr(svg, "viewBox")) { // so that it can be made in any size
+        if (F q[4]; !boxOf(svg, q)) { // none, or one that makes no sense: so that it can be made in any size
             char box[48];
             formatText(box, sizeof(box), "0 0 %d %d", ownW, ownH);
-            putAttr(*p, svg, "viewBox", box);
+            Attr* held = svg->attrs;
+            while (held && !sameNoCase(held->name, "viewBox")) held = held->next;
+            if (const char* good = held ? p->look.copy(box, strlen(box)) : nullptr) held->value = good; else putAttr(*p, svg, "viewBox", box);
         }
         if (!w || !h) { w = ownW; h = ownH; while (static_cast<int64_t>(w) * h > 4000000) { w /= 2; h /= 2; } }
         out = drawn(*p, svg, w > 0 ? w : 1, h > 0 ? h : 1, svg->style ? svg->style->color : 0xFF000000, 16, 0, onto);

@@ -333,7 +333,7 @@ handlers(EventSource.prototype, 'open message error');
 // others at once (importScripts) is started anew when they are here, as long as nothing came from it.
 const WORKER = $.me[3][0] === '\x01', BEFORE = new Set(Reflect.ownKeys(G)), crew = new Map(); // by the number of its page
 let mailWorker;
-const WORKERS = Object.keys(KINDS).join(' ') + ' DOMException EventTarget URL URLSearchParams Blob File FileReader FileList FormData Headers Request Response fetch XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget AbortController AbortSignal ReadableStream WritableStream TransformStream TextDecoderStream TextEncoderStream TextEncoder TextDecoder atob btoa structuredClone WebSocket EventSource Worker MessageChannel MessagePort BroadcastChannel Crypto SubtleCrypto CryptoKey ImageData OffscreenCanvas Performance PerformanceObserver PerformanceEntry DOMRect DOMMatrix DOMPoint FontFace createImageBitmap CountQueuingStrategy ByteLengthQueuingStrategy webkitURL indexedDB IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBCursor IDBCursorWithValue IDBIndex IDBObjectStore IDBDatabase IDBFactory scheduler TaskScheduler';
+const WORKERS = Object.keys(KINDS).join(' ') + ' DOMException EventTarget URL URLSearchParams Blob File FileReader FileList FormData Headers Request Response fetch XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget AbortController AbortSignal ReadableStream WritableStream TransformStream TextDecoderStream TextEncoderStream TextEncoder TextDecoder atob btoa structuredClone WebAssembly Cache CacheStorage caches WebSocket EventSource Worker MessageChannel MessagePort BroadcastChannel Crypto SubtleCrypto CryptoKey ImageData OffscreenCanvas Performance PerformanceObserver PerformanceEntry DOMRect DOMMatrix DOMPoint FontFace createImageBitmap CountQueuingStrategy ByteLengthQueuingStrategy webkitURL indexedDB IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBCursor IDBCursorWithValue IDBIndex IDBObjectStore IDBDatabase IDBFactory scheduler TaskScheduler';
 class Worker extends EventTarget {
     #e = null; #id = 0; #url; #type; #name; #books = {}; #sent = []; #up = false; #heard = false; #end = false;
     static {
@@ -1014,6 +1014,24 @@ class IDBFactory {
 const STORES = { IDBKeyRange, IDBRequest, IDBOpenDBRequest, IDBVersionChangeEvent, IDBTransaction, IDBCursor, IDBCursorWithValue, IDBIndex, IDBObjectStore, IDBDatabase, IDBFactory };
 for (const n in STORES) tag(STORES[n], n);
 const indexedDB = new IDBFactory(HOLDS);
+// Copies of answers that a page keeps: like everything else, only until it goes.
+class Cache {
+    #l = [];
+    static #same = (q, r, o) => { const a = new URL(q.url), b = new URL(r.url); a.hash = b.hash = ''; if (o.ignoreSearch) a.search = b.search = ''; return a.href === b.href && (o.ignoreMethod || q.method === 'GET'); };
+    static #ask = q => q instanceof Request ? q : new Request(q);
+    #find(q, o = {}) { if (q === undefined) return this.#l; q = Cache.#ask(q); return this.#l.filter(e => Cache.#same(q, e[0], o)); }
+    async match(q, o) { return (await this.matchAll(q, o))[0]; } async matchAll(q, o) { return this.#find(q, o).map(e => e[1].clone()); } async keys(q, o) { return this.#find(q, o).map(e => e[0]); }
+    async put(q, r) { q = Cache.#ask(q); if (q.method !== 'GET' || r.status === 206) throw new TypeError('this cannot be kept'); const kept = r.clone(); await r.arrayBuffer(); await this.delete(q); this.#l.push([q, kept]); }
+    async delete(q, o) { const gone = new Set(this.#find(q, o)); this.#l = this.#l.filter(e => !gone.has(e)); return gone.size > 0; }
+    async addAll(l) { const r = await Promise.all([...l].map(async q => { q = Cache.#ask(q); const a = await fetch(q); if (!a.ok) throw new TypeError('the answer was not right'); return [q, a]; })); for (const [q, a] of r) await this.put(q, a); } async add(q) { await this.addAll([q]); }
+}
+class CacheStorage {
+    #m = new Map();
+    async open(n) { n = String(n); let c = this.#m.get(n); if (!c) this.#m.set(n, c = new Cache()); return c; } async has(n) { return this.#m.has(String(n)); } async delete(n) { return this.#m.delete(String(n)); } async keys() { return [...this.#m.keys()]; }
+    async match(q, o = {}) { for (const [n, c] of this.#m) if (o.cacheName === undefined || o.cacheName === n) { const r = await c.match(q, o); if (r) return r; } }
+}
+const caches = new CacheStorage();
+hide(G, { Cache, CacheStorage }); getters(G, { caches: () => caches });
 hide(G, { ...STORES }); getters(G, { indexedDB: () => indexedDB });
 
 // ---- Things that this computer does not give to pages, and some small ones ----
@@ -1061,9 +1079,68 @@ const scroller = add => (x, y) => { const v = $.view(), o = x && typeof x === 'o
 const SVGS = {};
 for (const n of ['SVGGraphicsElement', 'SVGSVGElement', 'SVGPathElement', 'SVGGElement', 'SVGTextElement', 'SVGUseElement', 'SVGCircleElement', 'SVGRectElement', 'SVGLineElement', 'SVGImageElement']) SVGS[n] = { [n]: class extends SVGElement {} }[n];
 class SVGAnimatedString {} class SVGAnimatedLength {}
+// WebAssembly: the work is done in wasm.cpp, which knows modules, memories, tables and globals by numbers.
+const WebAssembly = (() => {
+    const numbers = new WeakMap(), known = [new Map(), new Map(), new Map()], TYPES = { i32: 0, i64: 1, f32: 2, f64: 3, anyfunc: 4, funcref: 4, externref: 5 };
+    const type = t => { if (!(t in TYPES)) throw new TypeError('this kind of value is not known'); return TYPES[t]; };
+    const num = (o, c) => { if (!(o instanceof c) || !numbers.has(o)) throw new TypeError('a WebAssembly.' + c.name + ' was expected'); return numbers.get(o); };
+    const keep = (o, n, kind) => { numbers.set(o, n); if (kind !== undefined) known[kind].set(n, o); };
+    const shown = (n, kind, c) => { let o = known[kind].get(n); if (!o) keep(o = Object.create(c.prototype), n, kind); return o; };
+    const size = v => { v = Number(v); if (!(v >= 0 && v < 4294967296)) throw new TypeError('this is not a size'); return Math.trunc(v); };
+    const errors = ['CompileError', 'LinkError', 'RuntimeError'].map(n => { const c = { [n]: class extends Error {} }[n]; hide(c.prototype, { name: n }); Object.defineProperty(c, 'name', { value: n, configurable: true }); return c; }), [CompileError, LinkError, RuntimeError] = errors;
+    $.wasm(0, ...errors);
+    class Module {
+        constructor(b) { keep(this, $.wasm(1, b)); }
+        static imports(m) { const l = $.wasm(2, num(m, Module)), r = []; for (let i = 0; i < l.length; i += 3) r.push({ module: l[i], name: l[i + 1], kind: l[i + 2] }); return r; }
+        static exports(m) { const l = $.wasm(3, num(m, Module)), r = []; for (let i = 0; i < l.length; i += 2) r.push({ name: l[i], kind: l[i + 1] }); return r; }
+        static customSections(m, n) { return $.wasm(16, num(m, Module), String(n)); }
+    }
+    class Memory {
+        constructor(o) { keep(this, $.wasm(5, size(o.initial ?? o.minimum), o.maximum === undefined ? undefined : size(o.maximum)), 0); }
+        get buffer() { return $.wasm(6, num(this, Memory)); } grow(n) { return $.wasm(7, num(this, Memory), size(n)); }
+    }
+    class Table {
+        constructor(o, v) { keep(this, $.wasm(8, type(o.element), size(o.initial ?? o.minimum), o.maximum === undefined ? undefined : size(o.maximum), v), 1); }
+        get length() { return $.wasm(9, num(this, Table)); } get(i) { return $.wasm(10, num(this, Table), size(i)); } set(i, v) { $.wasm(11, num(this, Table), size(i), v); } grow(n, v) { return $.wasm(12, num(this, Table), size(n), v); }
+    }
+    class Global {
+        constructor(o, v) { keep(this, $.wasm(13, type(o.value), !!o.mutable, v), 2); }
+        get value() { return $.wasm(14, num(this, Global)); } set value(v) { $.wasm(15, num(this, Global), v); } valueOf() { return this.value; }
+    }
+    const OTHERS = { memory: [0, Memory], table: [1, Table], global: [2, Global] };
+    class Instance {
+        constructor(m, from) {
+            const n = num(m, Module), wanted = Module.imports(m);
+            if (wanted.length && (from === undefined || from === null)) throw new TypeError('this program needs imports');
+            const given = wanted.map(({ module, name, kind }) => {
+                const o = from[module];
+                if (o === null || (typeof o !== 'object' && typeof o !== 'function')) throw new TypeError(`the import ${module} is missing`);
+                const v = o[name];
+                if (kind === 'function') { if (typeof v !== 'function') throw new LinkError(`the import ${module}.${name} is not a function`); return v; }
+                const [k, c] = OTHERS[kind];
+                if (v instanceof c) return num(v, c);
+                if (k === 2 && (typeof v === 'number' || typeof v === 'bigint')) return $.wasm(18, n, wanted.filter(w => w.kind === 'global').findIndex(w => w.module === module && w.name === name), v);
+                throw new LinkError(`the import ${module}.${name} is not a ${kind}`);
+            });
+            const values = $.wasm(4, n, given), out = Object.create(null);
+            Module.exports(m).forEach(({ name, kind }, i) => { out[name] = kind === 'function' ? values[i] : shown(values[i], ...OTHERS[kind]); });
+            Object.defineProperty(this, 'exports', { value: Object.freeze(out), enumerable: true, configurable: true });
+        }
+    }
+    const compile = async b => new Module(ArrayBuffer.isView(b) ? b.slice ? b.slice() : b : b), body = async r => { r = await r; if (!(r instanceof Response)) throw new TypeError('a Response was expected'); if (!r.ok) throw new TypeError('the program could not be loaded'); return r.arrayBuffer(); };
+    const o = Object.create(Object.prototype);
+    hide(o, {
+        Module, Instance, Memory, Table, Global, CompileError, LinkError, RuntimeError, compile, validate(b) { try { new Module(b); return true; } catch (e) { if (e instanceof CompileError) return false; throw e; } },
+        async instantiate(b, from) { if (b instanceof Module) return new Instance(b, from); const module = await compile(b); return { module, instance: new Instance(module, from) }; },
+        async compileStreaming(r) { return new Module(await body(r)); }, async instantiateStreaming(r, from) { const module = new Module(await body(r)); return { module, instance: new Instance(module, from) }; }
+    });
+    for (const c of [Module, Instance, Memory, Table, Global]) tag(c, 'WebAssembly.' + c.name);
+    Object.defineProperty(o, Symbol.toStringTag, { value: 'WebAssembly', configurable: true });
+    return o;
+})();
 hide(G, {
     ...KINDS, ...H, ...SVGS, SVGAnimatedString, SVGAnimatedLength, DOMException, EventTarget, Window, Node, Element, CharacterData, Text, CDATASection, ProcessingInstruction, DocumentType, Comment, DocumentFragment, ShadowRoot, Document, HTMLDocument, XMLDocument, Attr, NamedNodeMap, NodeList, HTMLCollection, HTMLOptionsCollection: HTMLCollection, HTMLFormControlsCollection: HTMLCollection, RadioNodeList: NodeList, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, StyleSheet: CSSStyleSheet, CSSRule, CSSStyleRule: CSSRule,
-    DOMRect, DOMRectReadOnly, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, URL, webkitURL: URL, URLSearchParams, Blob, File, FileReader, FileList: class FileList {}, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestUpload: XMLHttpRequestEventTarget, XMLHttpRequestEventTarget, AbortController, AbortSignal, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, TextEncoder, TextDecoder, atob, btoa, structuredClone, WebSocket, EventSource, Worker, MessageChannel, MessagePort, BroadcastChannel,
+    DOMRect, DOMRectReadOnly, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, URL, webkitURL: URL, URLSearchParams, Blob, File, FileReader, FileList: class FileList {}, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestUpload: XMLHttpRequestEventTarget, XMLHttpRequestEventTarget, AbortController, AbortSignal, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, TextEncoder, TextDecoder, atob, btoa, structuredClone, WebAssembly, WebSocket, EventSource, Worker, MessageChannel, MessagePort, BroadcastChannel,
     MutationObserver, WebKitMutationObserver: MutationObserver, MutationRecord: class MutationRecord {}, IntersectionObserver, IntersectionObserverEntry: class IntersectionObserverEntry { get isIntersecting() { return false; } get intersectionRatio() { return 0; } }, ResizeObserver, ResizeObserverEntry: class ResizeObserverEntry {}, PerformanceObserver, Performance, PerformanceEntry: class PerformanceEntry {}, DOMParser, XMLSerializer, TreeWalker, NodeIterator: TreeWalker, NodeFilter, Range, StaticRange: Range, Selection, Storage, Location, History, Navigator, Screen, MediaQueryList, matchMedia, Crypto, SubtleCrypto, CryptoKey, CustomElementRegistry, CSS,
     Animation, KeyframeEffect, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, ImageData, OffscreenCanvas, Path2D, TimeRanges, MediaSource, SourceBuffer, SourceBufferList, MediaError, FontFace: class FontFace { constructor(f) { this.family = f; this.status = 'loaded'; this.loaded = Promise.resolve(this); } load() { return this.loaded; } },
     Image: maker('Image', 'img', (e, w, h) => { if (w !== undefined) e.width = w; if (h !== undefined) e.height = h; }), Audio: maker('Audio', 'audio', (e, s) => { if (s !== undefined) e.src = s; }), Option: maker('Option', 'option', (e, t = '', v, d, s) => { e.textContent = t; if (v !== undefined) e.value = v; if (d) e.setAttribute('selected', ''); if (s) e.selected = true; }),
@@ -1148,6 +1225,6 @@ function placed(what) {
     else if (what === 3) { resourcesIn = true; pump(); }
     lookSoon();
 }
-const pictured = (node, ok) => { tell(node, ok ? 'load' : 'error'); };
+const pictured = (node, ok) => { const f = () => tell(node, ok ? 'load' : 'error'); if (node.localName === 'link' && document.readyState === 'loading') document.addEventListener('readystatechange', f, { once: true }); else f(); };
 return [fire, due, answer, begin, inserted, removed, note, placed, pictured, back, (name, message) => oops(name, message), report, mediaTold, mailed];
 })

@@ -81,7 +81,7 @@ make run32-net
 When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 13.2  64-bit, 128M memory
+MrHakOS 13.3  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
@@ -220,7 +220,8 @@ MrHakOS/
         ├── land.cpp                 # The hills of the background and the boot animation
         ├── browser.cpp              # The browser: window, loading, forms, cookies
         ├── html.cpp, css.cpp, layout.cpp, paint.cpp  # Its engine
-        ├── image.cpp, webp.cpp, svg.cpp  # Pictures
+        ├── image.cpp, webp.cpp, svg.cpp, color.cpp  # Pictures
+        ├── wasm.cpp                      # WebAssembly for web pages
         ├── js_*.cpp                 # JavaScript: parser, compiler, interpreter, library
         ├── dom.cpp, dom/*.js        # What scripts see of a page
         ├── h264.cpp, aac.cpp, player.cpp  # Video, sound, and films as a whole

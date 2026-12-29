@@ -1,4 +1,5 @@
 #include <wireless_ath9k.hpp>
+#include <heap.hpp>
 #include <pci.hpp>
 #include <memory.hpp>
 #include <serial.hpp>
@@ -255,8 +256,8 @@ static const uint16_t ATH9K_TX_BUF_SIZE   = 2048;
 
 static Ath9kDesc ath9kRxDesc[ATH9K_RX_DESC_COUNT] __attribute__((aligned(256)));
 static Ath9kDesc ath9kTxDesc[ATH9K_TX_DESC_COUNT] __attribute__((aligned(256)));
-static uint8_t ath9kRxBuf[ATH9K_RX_DESC_COUNT][ATH9K_RX_BUF_SIZE] __attribute__((aligned(16)));
-static uint8_t ath9kTxBuf[ATH9K_TX_DESC_COUNT][ATH9K_TX_BUF_SIZE] __attribute__((aligned(16)));
+static uint8_t (*ath9kRxBuf)[ATH9K_RX_BUF_SIZE] = nullptr; // ATH9K_RX_DESC_COUNT of them, once there is such a card
+static uint8_t (*ath9kTxBuf)[ATH9K_TX_BUF_SIZE] = nullptr; // ATH9K_TX_DESC_COUNT of them, once there is such a card
 
 // ---------------------------------------------------------------------------
 // Helper functions
@@ -593,8 +594,12 @@ bool Ath9kDriver::initDma() {
     // Zero descriptors and buffers.
     memset(ath9kRxDesc, 0, sizeof(ath9kRxDesc));
     memset(ath9kTxDesc, 0, sizeof(ath9kTxDesc));
-    memset(ath9kRxBuf, 0, sizeof(ath9kRxBuf));
-    memset(ath9kTxBuf, 0, sizeof(ath9kTxBuf));
+    if (!ath9kRxBuf) ath9kRxBuf = static_cast<uint8_t (*)[ATH9K_RX_BUF_SIZE]>(kmalloc(ATH9K_RX_DESC_COUNT * ATH9K_RX_BUF_SIZE));
+    if (!ath9kRxBuf) return false;
+    memset(ath9kRxBuf, 0, ATH9K_RX_DESC_COUNT * ATH9K_RX_BUF_SIZE);
+    if (!ath9kTxBuf) ath9kTxBuf = static_cast<uint8_t (*)[ATH9K_TX_BUF_SIZE]>(kmalloc(ATH9K_TX_DESC_COUNT * ATH9K_TX_BUF_SIZE));
+    if (!ath9kTxBuf) return false;
+    memset(ath9kTxBuf, 0, ATH9K_TX_DESC_COUNT * ATH9K_TX_BUF_SIZE);
 
     // Setup RX ring.
     for (uint16_t i = 0; i < ATH9K_RX_DESC_COUNT; i++) {

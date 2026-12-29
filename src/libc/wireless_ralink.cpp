@@ -1,4 +1,5 @@
 #include <wireless_ralink.hpp>
+#include <heap.hpp>
 #include <pci.hpp>
 #include <memory.hpp>
 #include <serial.hpp>
@@ -73,8 +74,8 @@ static const uint16_t RL_BUF_SIZE      = 2048;
 
 static RalinkDesc rlTxDesc[RL_TX_DESC_COUNT] __attribute__((aligned(256)));
 static RalinkDesc rlRxDesc[RL_RX_DESC_COUNT] __attribute__((aligned(256)));
-static uint8_t rlRxBuf[RL_RX_DESC_COUNT][RL_BUF_SIZE] __attribute__((aligned(16)));
-static uint8_t rlTxBuf[RL_TX_DESC_COUNT][RL_BUF_SIZE] __attribute__((aligned(16)));
+static uint8_t (*rlRxBuf)[RL_BUF_SIZE] = nullptr; // RL_RX_DESC_COUNT of them, once there is such a card
+static uint8_t (*rlTxBuf)[RL_BUF_SIZE] = nullptr; // RL_TX_DESC_COUNT of them, once there is such a card
 
 // ---------------------------------------------------------------------------
 // 802.11 frame types
@@ -286,8 +287,12 @@ bool RalinkDriver::initDma() {
 
     memset(rlTxDesc, 0, sizeof(rlTxDesc));
     memset(rlRxDesc, 0, sizeof(rlRxDesc));
-    memset(rlTxBuf, 0, sizeof(rlTxBuf));
-    memset(rlRxBuf, 0, sizeof(rlRxBuf));
+    if (!rlTxBuf) rlTxBuf = static_cast<uint8_t (*)[RL_BUF_SIZE]>(kmalloc(RL_TX_DESC_COUNT * RL_BUF_SIZE));
+    if (!rlTxBuf) return false;
+    memset(rlTxBuf, 0, RL_TX_DESC_COUNT * RL_BUF_SIZE);
+    if (!rlRxBuf) rlRxBuf = static_cast<uint8_t (*)[RL_BUF_SIZE]>(kmalloc(RL_RX_DESC_COUNT * RL_BUF_SIZE));
+    if (!rlRxBuf) return false;
+    memset(rlRxBuf, 0, RL_RX_DESC_COUNT * RL_BUF_SIZE);
 
     // Setup RX ring.
     for (uint16_t i = 0; i < RL_RX_DESC_COUNT; i++) {

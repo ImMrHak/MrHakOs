@@ -1,6 +1,7 @@
 #include <dom.hpp>
 #include <interrupts.hpp>
 #include <js.hpp>
+#include <wasm.hpp>
 #include <player.hpp>
 #include <string.hpp>
 #include <text.hpp>
@@ -30,6 +31,7 @@ struct Dom {
     Chosen chosen[64];
     Arena selectors;
     const char* url;
+    WasmStore* wasm;
 };
 static const char MINE = 0;
 static int64_t (*g_now)();
@@ -79,8 +81,10 @@ static JsV wrap(Dom& d, Elem* e) {
     e->js = o;
     return of(o);
 }
+WasmStore*& wasmOf(Vm& vm) { return domOf(vm).wasm; }
 static void markAll(Vm& vm) {
     Dom& d = domOf(vm);
+    wasmMark(vm, d.wasm);
     for (JsV v : d.hooks) jsMark(vm, v);
     for (JsV v : d.protos) jsMark(vm, v);
     jsMark(vm, d.named);
@@ -429,6 +433,7 @@ static void attribute(Vm& vm, Elem* n, const char* name, const char* value) {
     if (old && value && strcmp(old, value) == 0 && !d.watching) { if (n->tag != T_IMG || strcmp(name, "src")) return; }
     putAttr(*d.p, n, name, value);
     if (n->tag == T_IMG && (strcmp(name, "src") == 0 || strcmp(name, "srcset") == 0)) { n->wanted = false; n->image = nullptr; n->loads = value ? 1 : 0; if (value) d.h.picture(d.h.owner, n); }
+    if (n->tag == T_LINK && (strcmp(name, "href") == 0 || strcmp(name, "rel") == 0)) n->loads = 0;
     if ((n->tag == T_VIDEO || n->tag == T_AUDIO) && value && strcmp(name, "src") == 0) { JsV v[2] = {wrap(d, n), TRUE_}; hook(d, H_MEDIA, v, 2); }
     if (n->tag == T_VIDEO && strcmp(name, "poster") == 0) n->wanted = false;
     if (n->tag == T_DETAILS && strcmp(name, "open") == 0) { n->open = value != nullptr; n->wanted = true; }
@@ -572,7 +577,7 @@ static int toCss(const Dom& d, int v) { return d.p->zoom == 100 ? v : static_cas
 static int toScreen(const Dom& d, int v) { return d.p->zoom == 100 ? v : static_cast<int>(static_cast<int64_t>(v) * d.p->zoom / 100); }
 static bool computed(Dom& d, Elem* n, const char* name, Buffer& b) {
     const Style& s = *n->style;
-    static const char* const DISPLAYS[] = {"inline", "none", "block", "inline-block", "list-item", "flex", "inline-flex", "grid", "table", "inline-table", "table-row", "table-row-group", "table-cell", "table-caption", "table-column", "contents"};
+    static const char* const DISPLAYS[] = {"inline", "none", "block", "inline-block", "list-item", "flex", "inline-flex", "grid", "inline-grid", "table", "inline-table", "table-row", "table-row-group", "table-cell", "table-caption", "table-column", "contents"};
     static const char* const ALIGNS[] = {"start", "center", "end", "stretch", "space-between", "space-around", "auto", "baseline"};
     static const char* const WHITES[] = {"normal", "nowrap", "pre", "pre-wrap", "pre-line"};
     static const char* const SIDES[] = {"top", "right", "bottom", "left"};
@@ -977,6 +982,7 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
     {"media", FN { Dom& d = domOf(vm); Text t(vm, a[0]); return ofBool(t.ok && mediaMatches(*d.p, t.c(), t.b.len)); }, 1},
     {"color", FN { Text t(vm, a[0]); uint32_t c = 0; return t.ok && cssColor(t.c(), t.b.len, 0xFF000000, &c) ? ofDouble(c) : NUL; }, 1},
     {"width", FN { Text t(vm, a[0]); return t.ok ? ofInt(textWidth(t.c(), t.b.len, jsInt32(vm, a[1]), jsInt32(vm, a[2]))) : UNDEF; }, 3},
+    {"wasm", wasmTool, 5},
     {"ink", FN { // the pixels of a board, width, height, what to draw there as SVG
         size_t n = 0;
         const int w = jsInt32(vm, a[1]), h = jsInt32(vm, a[2]);
@@ -1160,6 +1166,7 @@ Dom* domCreate(Page& p, const DomHost& h, const char* url, size_t memory) {
 void domDestroy(Dom*& d) {
     if (!d) return;
     jsDestroy(d->vm);
+    wasmDestroy(d->wasm);
     for (int i = 0; i < d->nodes.n; i++) {} // their nodes go with the page
     d->nodes.release();
     d->selectors.release();

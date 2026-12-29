@@ -411,7 +411,8 @@ static JsV typedMake(Vm& vm, Args& a) {
 }
 #define TYPED_THIS if (!isClass(a.self, O_TYPED)) return jsThrow(vm, E_TYPE, "this is not a typed array"); Obj* o = objOf(a.self); [[maybe_unused]] uint32_t n = static_cast<uint32_t>(intOf(o->slot.s[2])); [[maybe_unused]] int type = intOf(o->slot.s[3])
 static uint32_t place(Vm& vm, JsV v, uint32_t n, uint32_t none) { if (v == UNDEF) return none; double d = jsInteger(vm, v); if (d < 0) { d += n; return d < 0 ? 0 : static_cast<uint32_t>(d); } return d > n ? n : static_cast<uint32_t>(d); }
-static JsV typedInfo(Vm& vm, Args& a) { TYPED_THIS; switch (a.callee->nat.magic) { case 0: return o->slot.s[2]; case 1: return ofInt(static_cast<int32_t>(n * SIZES[type])); case 2: return o->slot.s[1]; default: return o->slot.s[0]; } }
+static JsV typedInfo(Vm& vm, Args& a) { TYPED_THIS; if (objOf(o->slot.s[0])->host.v == TRUE_ && a.callee->nat.magic < 3) return ofInt(0); // its memory moved: see growMem() in wasm.cpp
+    switch (a.callee->nat.magic) { case 0: return o->slot.s[2]; case 1: return ofInt(static_cast<int32_t>(n * SIZES[type])); case 2: return o->slot.s[1]; default: return o->slot.s[0]; } }
 static JsV typedSort(Vm& vm, Args& a) { // magic 1: into a new one
     TYPED_THIS;
     if (a[0] != UNDEF && !callable(a[0])) return jsThrow(vm, E_TYPE, "a function was expected");
@@ -597,7 +598,8 @@ void jsLibData(Vm& vm) {
     c = jsClass(vm, "ArrayBuffer", NEW_BUFFER, 1, PR_BUFFER);
     p = vm.protos[PR_BUFFER];
     jsMethod(vm, c, "isView", FN { return ofBool(isClass(a[0], O_TYPED) || isClass(a[0], O_VIEW)); }, 1);
-    jsGetter(vm, p, "byteLength", FN { size_t n = 0; if (!isClass(a.self, O_BUFFER)) return jsThrow(vm, E_TYPE, "this is not a buffer"); jsBytes(a.self, &n); return ofDouble(static_cast<double>(n)); });
+    jsGetter(vm, p, "byteLength", FN { size_t n = 0; if (!isClass(a.self, O_BUFFER)) return jsThrow(vm, E_TYPE, "this is not a buffer"); jsBytes(a.self, &n); return ofDouble(objOf(a.self)->host.v == TRUE_ ? 0 : static_cast<double>(n)); });
+    jsGetter(vm, p, "detached", FN { return ofBool(isClass(a.self, O_BUFFER) && objOf(a.self)->host.v == TRUE_); });
     jsMethod(vm, p, "slice", FN { size_t n = 0; if (!isClass(a.self, O_BUFFER)) return jsThrow(vm, E_TYPE, "this is not a buffer"); jsBytes(a.self, &n); uint32_t from = place(vm, a[0], static_cast<uint32_t>(n), 0), to = place(vm, a[1], static_cast<uint32_t>(n), static_cast<uint32_t>(n)); if (vm.thrown) return UNDEF; Obj* o = jsBuffer(vm, jsBytes(a.self, &n) + from, to > from ? to - from : 0); return o ? of(o) : UNDEF; }, 2);
     jsTag(vm, p, "ArrayBuffer");
     Obj* base = jsClass(vm, "%TypedArray%", FN { return jsThrow(vm, E_TYPE, "this class cannot be made"); }, 0, PR_TYPED);

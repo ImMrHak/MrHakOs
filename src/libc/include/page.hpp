@@ -94,7 +94,7 @@ const char* attrOf(const Elem* n, const char* name); // null if missing
 
 // Lengths: px + percent of something. Not set = auto or none.
 struct Len { int32_t px; int32_t part; bool set; int of(int base) const { return px + static_cast<int>(static_cast<int64_t>(base) * part / 10000); } };
-enum Display : uint8_t { D_INLINE, D_NONE, D_BLOCK, D_INLINE_BLOCK, D_LIST, D_FLEX, D_INLINE_FLEX, D_GRID, D_TABLE, D_INLINE_TABLE, D_ROW, D_GROUP, D_CELL, D_CAPTION, D_COLUMN, D_CONTENTS };
+enum Display : uint8_t { D_INLINE, D_NONE, D_BLOCK, D_INLINE_BLOCK, D_LIST, D_FLEX, D_INLINE_FLEX, D_GRID, D_INLINE_GRID, D_TABLE, D_INLINE_TABLE, D_ROW, D_GROUP, D_CELL, D_CAPTION, D_COLUMN, D_CONTENTS };
 enum : uint8_t { F_BOLD = 1, F_ITALIC = 2, F_MONO = 4, F_UNDER = 8, F_STRIKE = 16 };
 enum : uint8_t { AL_START, AL_CENTER, AL_END, AL_STRETCH, AL_BETWEEN, AL_AROUND, AL_AUTO, AL_BASE };
 enum : uint8_t { W_NORMAL, W_NOWRAP, W_PRE, W_PREWRAP, W_PRELINE };
@@ -155,6 +155,11 @@ struct Style {
     Len gapX, gapY;
     const char* says; uint32_t saysLen; // content: of ::before and ::after
     const char *columns, *areas, *area, *gridColumn, *gridRow; // as written
+    int32_t aspect;                  // aspect-ratio: the width for a height of 1000; 0: none
+    bool aspectOwn;                  // a picture keeps its own shape
+    const char *rowTracks, *autoCols, *autoRows;
+    uint8_t itemsAcross, selfAcross; // justify-items, justify-self
+    bool gridDown;                   // one column after the other
 };
 
 struct Rule;
@@ -291,6 +296,7 @@ bool cssState(Page& p, Elem* from, Elem* to, uint8_t bits); // the mouse or the 
 const char* cssImport(const char*& at, const char* end, Arena& a); // the next @import address of a sheet
 bool cssLength(const Page& p, const char* t, size_t n, int font, int base, int* px); // with calc(), max() and all; base: what is 100%
 bool cssColor(const char* t, size_t n, uint32_t current, uint32_t* out);
+bool cssWideColor(const char* t, size_t n, uint32_t current, uint32_t* out); // color.cpp
 bool mediaMatches(const Page& p, const char* t, size_t n);
 
 // layout.cpp

@@ -201,6 +201,10 @@ struct Layout {
         if (s.minWidth.set) w = most(w, s.minWidth.of(base) + e);
         return most(w, 0);
     }
+    int byShape(const Style& s, int base) { // the width that goes with its height, or -1
+        const int h = s.aspect && !s.width.set ? high(s.height) : -1;
+        return h < 0 ? -1 : static_cast<int>(least(static_cast<int64_t>(h) * s.aspect / 1000, static_cast<int64_t>(20000))) + (s.borderBox ? 0 : edges(s, base));
+    }
     int usedWidth(Elem* n, int base, bool shrink) { // of the border box
         const Style& s = *n->style;
         int w, h;
@@ -208,7 +212,8 @@ struct Layout {
         if (s.width.set) w = s.width.of(base) + (s.borderBox ? 0 : edges(s, base));
         else {
             w = base - margins(s, base);
-            if (shrink) { measure(n); w = least(most(n->minW, w), n->maxW); }
+            if (const int by = byShape(s, base); shrink && by >= 0) w = by;
+            else if (shrink) { measure(n); w = least(most(n->minW, w), n->maxW); }
         }
         w = limited(s, w, base);
         if (s.display == D_TABLE || s.display == D_INLINE_TABLE) { measure(n); w = most(w, n->minW); } // never narrower than what is in it
@@ -221,7 +226,7 @@ struct Layout {
         if (n->framed) { // no shape of its own to keep
             int tall = high(s.height), top = high(s.maxHeight), low = high(s.minHeight);
             *w = limited(s, (s.width.set ? s.width.of(base) : zoomed(300)) + e, base);
-            *h = (tall >= 0 ? tall : zoomed(150)) + v;
+            *h = (tall >= 0 ? tall : s.aspect ? static_cast<int>(least(static_cast<int64_t>(most(*w - e, 0)) * 1000 / s.aspect, static_cast<int64_t>(20000))) : zoomed(150)) + v;
             if (top >= 0) *h = least(*h, top + v);
             if (low >= 0) *h = most(*h, low + v);
             *w = least(most(*w, 0), 20000); *h = least(most(*h, 0), 20000);
@@ -284,6 +289,7 @@ struct Layout {
         }
         bool img = n->tag == T_IMG || isDrawing(n) || isFilm(n);
         int iw = s.width.set ? s.width.of(base) : -1, ih = high(s.height);
+        if (img && s.aspect && (iw >= 0 || ih >= 0) && !(s.aspectOwn && ownW && ownH)) { ownW = s.aspect; ownH = 1000; }
         if (iw >= 0) *w = iw + e; else if (ih >= 0 && img && ownH) *w = static_cast<int>(static_cast<int64_t>(ownW) * ih / ownH) + e; else *w = ownW + (img ? e : 0);
         int before = *w;
         *w = limited(s, *w, base);
@@ -345,13 +351,54 @@ struct Layout {
             }
             measure(c);
             int m = margins(s, 0);
-            if (s.display == D_INLINE_BLOCK || s.display == D_INLINE || s.display == D_INLINE_FLEX || s.display == D_INLINE_TABLE || s.side) {
+            if (s.display == D_INLINE_BLOCK || s.display == D_INLINE || s.display == D_INLINE_FLEX || s.display == D_INLINE_GRID || s.display == D_INLINE_TABLE || s.side) {
                 if (r.space) { r.line += s.fontSize / 4; r.space = false; }
                 endWord(r);
                 r.line += c->maxW + m;
                 r.min = most(r.min, c->minW + m);
             } else { endLine(r); r.max = most(r.max, c->maxW + m); r.min = most(r.min, c->minW + m); }
         }
+    }
+    void measureGrid(Elem* n, int* lo, int* hi) { // column by column
+        const Style& s = *n->style;
+        static const int COLS = 24;
+        Track t[COLS];
+        int low[COLS] = {}, high[COLS] = {}, cols = tracks(s, 0, t, COLS), at = 0;
+        const int gap = s.gapX.set ? s.gapX.px : 0;
+        const bool open = !cols;
+        if (!cols && s.areas) { bool in = false; for (const char* a = s.areas; *a; a++) { if (*a == '"' || *a == '\'') { if (in) break; in = true; continue; } if (in && !isBlank(*a) && (isBlank(a[1]) || a[1] == '"' || a[1] == '\'')) cols++; } cols = least(cols, COLS); }
+        for (int j = open ? 0 : cols; j < COLS; j++) t[j] = {0, 0, 0, true, false};
+        cols = most(cols, 1);
+        for (int j = 0; j < cols; j++) if (!t[j].fits && !t[j].share) low[j] = high[j] = most(t[j].px, t[j].least);
+        const bool side = s.gridDown && open && !s.areas && !s.rowTracks;
+        for (int pass = 0; pass < 2; pass++) for (Elem* c = n->first; c; c = c->next) { // those in one column first
+            int a, b, from = 0, span = 1, row, rows;
+            if (c->tag ? c->style->display == D_NONE || c->style->position == P_ABSOLUTE : allBlank(c)) continue;
+            if (!c->tag) { Run r = {}; measureText(c, r); endLine(r); a = r.min; b = r.max; }
+            else {
+                const Style& k = *c->style;
+                measure(c);
+                a = c->minW + margins(k, 0); b = c->maxW + margins(k, 0);
+                if (k.area && s.areas && findArea(s.areas, k.area, &row, &from, &rows, &span)) from++;
+                else if (k.gridColumn) lines(k.gridColumn, cols, &from, &span, s.columns, s.areas);
+            }
+            if ((span > 1) != (pass > 0)) { if (!from && !pass) at += span; continue; }
+            if (from) from--; else if (side) from = least(at++, COLS - 1); else { from = cols > 1 ? at % cols : 0; at += span; }
+            from = least(from, COLS - 1);
+            span = least(span, COLS - from);
+            cols = most(cols, from + span);
+            int last = -1;
+            for (int j = from; j < from + span; j++) if (t[j].fits || t[j].share || t[j].range) last = j;
+            if (last < 0) continue;
+            for (int j = from; j < from + span; j++) { if (j > from) { a -= gap; b -= gap; } if (j != last) { a -= low[j]; b -= high[j]; } }
+            low[last] = most(low[last], t[last].range ? t[last].least : a);
+            high[last] = most(high[last], t[last].range && !t[last].share && !t[last].fits ? most(t[last].least, least(b, t[last].px)) : b);
+        }
+        int64_t unit = 0;
+        for (int j = 0; j < cols; j++) if (t[j].share) unit = unit > high[j] * 1000ll / t[j].share ? unit : high[j] * 1000ll / t[j].share;
+        *lo = *hi = gap * (cols - 1);
+        for (int j = 0; j < cols; j++) { *lo += low[j]; *hi += most(t[j].share ? static_cast<int>(unit * t[j].share / 1000) : high[j], low[j]); }
+        *hi = least(*hi, 1 << 24);
     }
     void measure(Elem* n) {
         if (n->sized) return;
@@ -367,6 +414,7 @@ struct Layout {
             if (n->tag == T_IMG && s.maxWidth.set && s.maxWidth.part) { n->minW = 0; if (!n->maxW && n->image) n->maxW = zoomed(n->image->ownW); }
             return;
         }
+        if (const int by = byShape(s, 0); by >= 0) { n->minW = n->maxW = limited(s, by, 0); return; }
         bool isTable = s.display == D_TABLE || s.display == D_INLINE_TABLE;
         if (s.width.set && !s.width.part && !isTable) { n->minW = n->maxW = limited(s, s.width.px + (s.borderBox ? 0 : e), 0); return; }
         if (tooDeep()) return;
@@ -398,13 +446,8 @@ struct Layout {
                 if (c->style->display == D_ROW) for (Elem* k = c->first; k; k = k->next) if (k->tag) cells++;
                 hi = most(hi, c->maxW + (cells ? cells + 1 : 0) * s.cellSpacing); lo = most(lo, c->minW + (cells ? cells + 1 : 0) * s.cellSpacing);
             }
-        } else if (s.display == D_GRID) {
-            Track t[24];
-            int count = tracks(s, 0, t, 24);
-            Run r = {};
-            measureChildren(n, r);
-            endLine(r);
-            hi = r.max * most(count, 1); lo = r.min;
+        } else if (s.display == D_GRID || s.display == D_INLINE_GRID) {
+            measureGrid(n, &lo, &hi);
         } else { Run r = {}; measureChildren(n, r); endLine(r); lo = r.min; hi = r.max; }
         depth--;
         if (isTable && s.width.set && !s.width.part) hi = most(lo, s.width.px - (s.borderBox ? e : 0));
@@ -809,7 +852,7 @@ struct Layout {
         if ((++work & 255) == 0) interruptRequested();
         if (s.clear) clearSide(s.clear);
         margin(s.margin[0].of(base));
-        bool apart = s.display == D_FLEX || s.display == D_GRID || s.display == D_TABLE || s.clip || s.scroll || isReplaced(n) || s.display == D_CAPTION;
+        bool apart = s.display == D_FLEX || s.display == D_GRID || s.display == D_TABLE || s.clip || s.scroll || s.aspect || isReplaced(n) || s.display == D_CAPTION;
         int left = x0, right = x1;
         if (apart) {
             flush();
@@ -913,6 +956,8 @@ struct Layout {
         const int inside = p.items.n;
         int top = s.padding[0].of(w) + s.border[0], bottom = s.padding[2].of(w) + s.border[2], x0 = x + s.padding[3].of(w) + s.border[3], x1 = most(x + w - s.padding[1].of(w) - s.border[1], x0);
         int extra = s.borderBox ? 0 : top + bottom, given = high(s.height), upper = high(s.maxHeight), lower = high(s.minHeight), fixed = tall >= 0 ? tall : given >= 0 ? given + extra : -1, limit = upper >= 0 ? upper + extra : 1 << 30;
+        const bool shaped = fixed < 0 && s.aspect && !s.height.set;
+        if (shaped) fixed = most(static_cast<int>(least((static_cast<int64_t>(w) - (s.borderBox ? 0 : edges(s, w))) * 1000 / s.aspect, static_cast<int64_t>(1 << 24))) + extra, 0);
         int16_t outer = clip;
         bool cut = s.clip;
         if (cut && p.clips.n < 30000) {
@@ -923,9 +968,9 @@ struct Layout {
         }
         own.y = y + top;
         int least1 = lower >= 0 ? lower + extra : 0, inner = fixed >= 0 ? fixed - top - bottom : least1 ? least1 - top - bottom : -1;
-        Inside in(*this, fixed >= 0 && s.display != D_GRID && s.display != D_TABLE && s.display != D_INLINE_TABLE ? most(fixed - top - bottom, 0) : -1);
+        Inside in(*this, fixed >= 0 && s.display != D_GRID && s.display != D_INLINE_GRID && s.display != D_TABLE && s.display != D_INLINE_TABLE ? most(fixed - top - bottom, 0) : -1);
         if (s.display == D_FLEX || s.display == D_INLINE_FLEX) flex(n, x0, x1, inner);
-        else if (s.display == D_GRID) grid(n, x0, x1);
+        else if (s.display == D_GRID || s.display == D_INLINE_GRID) grid(n, x0, x1, inner);
         else if (s.display == D_TABLE || s.display == D_INLINE_TABLE) table(n, x0, x1, inner);
         else {
             if (s.display == D_LIST && s.list) { marker = n; markerX = s.rtl ? x1 : x0; }
@@ -934,10 +979,11 @@ struct Layout {
         flush();
         for (int i = 0; i < own.floatCount; i++) own.y = most(own.y, own.floats[i].y1);
         int h = own.y + bottom - y;
-        if (fixed >= 0 && (h < fixed || tall < 0 || (s.clip && !s.scroll)) && (h < fixed || (s.display != D_CELL && s.display != D_TABLE && s.display != D_INLINE_TABLE && s.display != D_ROW))) h = fixed; // what does not fit sticks out
+        if (shaped && !s.clip) h = most(h, least(fixed, limit)); // grows with what is in it
+        else if (fixed >= 0 && (h < fixed || tall < 0 || (s.clip && !s.scroll)) && (h < fixed || (s.display != D_CELL && s.display != D_TABLE && s.display != D_INLINE_TABLE && s.display != D_ROW))) h = fixed; // what does not fit sticks out
         if (s.clip && h > limit) h = limit;
         h = most(h, least1);
-        if (n->tag == T_BUTTON && s.display != D_FLEX && s.display != D_INLINE_FLEX && s.display != D_GRID && h > own.y + bottom - y + 1) move(inside, p.items.n, 0, (h - (own.y + bottom - y)) / 2); // in the middle
+        if (n->tag == T_BUTTON && s.display != D_FLEX && s.display != D_INLINE_FLEX && s.display != D_GRID && s.display != D_INLINE_GRID && h > own.y + bottom - y + 1) move(inside, p.items.n, 0, (h - (own.y + bottom - y)) / 2); // in the middle
         clip = outer;
         setFrame(k, s, x, y, w, h);
         if (s.position != P_STATIC) place(waits, x + s.border[3], y + s.border[0], w - s.border[1] - s.border[3], h - s.border[0] - s.border[2]);
@@ -963,7 +1009,7 @@ struct Layout {
             int bx = s.inset[3].set ? x + s.inset[3].of(w) + ml : s.inset[1].set ? x + w - s.inset[1].of(w) - mr - bw : k.x + ml;
             if (s.inset[3].set && s.inset[1].set && !s.margin[3].set && !s.margin[1].set) bx = x + (w - bw) / 2;
             int by = s.inset[0].set ? y + s.inset[0].of(h) + s.margin[0].of(w) : s.inset[2].set ? y : k.y + s.margin[0].of(w);
-            int tall = s.height.set && s.height.part ? s.height.of(h) : !s.height.set && s.inset[0].set && s.inset[2].set && !isReplaced(k.n) ? most(h - s.inset[0].of(h) - s.inset[2].of(h), 0) : -1;
+            int tall = s.height.set && s.height.part ? s.height.of(h) : !s.height.set && s.inset[0].set && s.inset[2].set && !isReplaced(k.n) ? most(h - s.inset[0].of(h) - s.inset[2].of(h) - s.margin[0].of(w) - s.margin[2].of(w), 0) : -1;
             int bh;
             if (isReplaced(k.n)) bh = anyBox(k.n, bx, by, bw); else bh = box(k.n, bx, by, bw, tall);
             if (!s.inset[0].set && s.inset[2].set) move(start, p.items.n, 0, h - s.inset[2].of(h) - bh - s.margin[2].of(w));
@@ -1139,7 +1185,7 @@ struct Layout {
         if (!*t || *t == '/') return false;
         *at = t;
         int deep = 0;
-        while (*t && (deep || (!isBlank(*t) && *t != '/'))) { if (*t == '(' || *t == '[') deep++; if (*t == ')' || *t == ']') deep--; t++; }
+        while (*t && (deep || (!isBlank(*t) && *t != '/'))) { if (*t == '(' || *t == '[') deep++; const bool close = *t == ')' || *t == ']'; t++; if (close && --deep <= 0) break; }
         *n = static_cast<size_t>(t - *at);
         return true;
     }
@@ -1177,9 +1223,11 @@ struct Layout {
         return k;
     }
     int gridWidth = 0;
-    int tracks(const Style& s, int W, Track* out, int cap) {
-        int n = 0, gap = s.gapX.set ? s.gapX.of(W) : 0;
-        const char *t = s.columns, *w;
+    static size_t firstOf(const char* t) { const char* w; size_t n = 0; return partOf(t, &w, &n) ? n : 0; }
+    int tracks(const Style& s, int W, Track* out, int cap) { return tracksOf(s.columns, s.gapX.set ? s.gapX.of(W) : 0, W, out, cap); }
+    int tracksOf(const char* t, int gap, int W, Track* out, int cap) {
+        int n = 0;
+        const char* w;
         size_t m;
         gridWidth = W;
         while (t && n < cap && partOf(t, &w, &m)) {
@@ -1284,9 +1332,9 @@ struct Layout {
         *row = r0; *col = c0; *rows = r1 - r0 + 1; *cols = most(c1 - c0 + 1, 1);
         return true;
     }
-    void grid(Elem* n, int x0, int x1) {
+    void grid(Elem* n, int x0, int x1, int H) { // H: the height it has, or -1
         const Style& s = *n->style;
-        static const int COLS = 24, ROWS = 600;
+        static const int COLS = 24, ROWS = 600, SAID = 60;
         List<Child> list;
         collect(n, list, x0);
         Track t[COLS];
@@ -1294,11 +1342,16 @@ struct Layout {
         if (!cols) {
             if (s.areas) { int c = 0; bool in = false; for (const char* a = s.areas; *a; a++) { if (*a == '"' || *a == '\'') { if (in) break; in = true; continue; } if (in && !isBlank(*a) && (isBlank(a[1]) || a[1] == '"' || a[1] == '\'')) c++; } cols = most(1, least(c, COLS)); }
             else cols = 1;
-            for (int i = 0; i < cols; i++) t[i] = {0, 1000, 0, false, false};
+            for (int i = 0; i < cols; i++) t[i] = s.areas && cols > 1 ? Track{0, 0, 0, true, false} : Track{0, 1000, 0, false, false};
         }
         const int written = cols; // -1 is the last of these
         const bool open = !s.columns && !s.areas;
-        auto want = [&](int c) { if (open && c > 1) t[0] = track("auto", 4); while (cols < c && cols < COLS) t[cols++] = track("auto", 4); }; // columns that nobody described
+        Track rt[SAID];
+        const int said = tracksOf(s.rowTracks, gapY, most(H, 0), rt, SAID); // rows with a size of their own
+        gridWidth = W;
+        const char* more = s.autoCols ? s.autoCols : "auto";
+        const size_t moreLen = strlen(more);
+        auto want = [&](int c) { if (open && (c > 1 || s.autoCols)) t[0] = track(more, moreLen); while (cols < c && cols < COLS) t[cols++] = track(more, moreLen); }; // columns that nobody described
         if (s.areas) { int c = 0; bool in = false; for (const char* a = s.areas; *a; a++) { if (*a == '"' || *a == '\'') { in = !in; if (in) c = 0; continue; } if (in && !isBlank(*a) && (isBlank(a[1]) || a[1] == '"' || a[1] == '\'')) want(++c); } }
         struct Place { int start, span, row, rows; bool set; };
         auto placeOf = [&](const Style& k) {
@@ -1310,14 +1363,14 @@ struct Layout {
             if (n > 1) { // row / column / row / column
                 char text[2][140];
                 for (int i = 0; i < 2; i++) { size_t m = 0; for (int j = i; j < n && j < 4; j += 2) { if (j > 1) text[i][m++] = '/'; size_t z = size[j] < 60 ? size[j] : 60; memcpy(text[i] + m, part[j], z); m += z; } text[i][m] = '\0'; }
-                lines(text[0], 1, &q.row, &q.rows, nullptr, s.areas, false);
+                lines(text[0], most(said, 1), &q.row, &q.rows, s.rowTracks, s.areas, false);
                 if (n > 1) lines(text[1], written, &q.start, &q.span, s.columns, s.areas);
                 return q;
             }
             if (k.area && s.areas && findArea(s.areas, k.area, &q.row, &q.start, &q.rows, &q.span)) { q.set = true; return q; }
             if (k.gridColumn) lines(k.gridColumn, written, &q.start, &q.span, s.columns, s.areas);
             else if (k.area && s.columns) lines(k.area, written, &q.start, &q.span, s.columns);
-            if (k.gridRow) lines(k.gridRow, 1, &q.row, &q.rows, nullptr, s.areas, false);
+            if (k.gridRow) lines(k.gridRow, most(said, 1), &q.row, &q.rows, s.rowTracks, s.areas, false);
             return q;
         };
         for (int i = 0; i < list.n; i++) { Place q = placeOf(*list.at[i].n->style); want((q.set ? q.start : most(q.start - 1, 0)) + q.span); }
@@ -1337,9 +1390,24 @@ struct Layout {
             c.cols = least(c.cols, cols);
             c.rows = least(c.rows, 50);
             uint32_t mask = (1u << c.cols) - 1;
-            if (start >= 0) {
+            if (start >= 0 && s.gridDown && !startRow && !start) { // down first, then the next column
+                const int deep = most(most(said, 1), c.rows);
+                int r = row, q = col;
+                for (;;) {
+                    if (r + c.rows > deep) { r = 0; q++; }
+                    want(q + c.cols);
+                    if (q + c.cols > cols) { q = cols - c.cols; r = least(rows, ROWS - c.rows - 1); break; } // no more columns: below
+                    bool taken = false;
+                    for (int j = 0; j < c.rows; j++) if (used[r + j] & mask << q) taken = true;
+                    if (!taken) break;
+                    r++;
+                }
+                c.row = r; c.col = q;
+                if (r < deep) { row = r + c.rows; col = q; }
+            } else if (start >= 0) {
                 int r = startRow ? least(startRow - 1, ROWS - 60) : row, q = start ? least(start - 1, cols - c.cols) : startRow ? 0 : col;
                 for (;;) {
+                    if (s.gridDown && startRow && !start) want(q + c.cols);
                     if (q + c.cols > cols) { q = start ? least(start - 1, cols - c.cols) : 0; r++; }
                     if (r + c.rows >= ROWS) { r = ROWS - c.rows - 1; break; }
                     bool taken = false;
@@ -1384,9 +1452,10 @@ struct Layout {
         for (int i = 0; i < list.n; i++) {
             Child& c = list.at[i];
             const Style& k = *c.n->style;
-            int w = start[c.col + c.cols] - gapX - start[c.col], ml = k.margin[3].set ? k.margin[3].of(w) : 0, bw = usedWidth(c.n, w, isReplaced(c.n)), over = w - bw - margins(k, w);
+            int w = start[c.col + c.cols] - gapX - start[c.col], ml = k.margin[3].set ? k.margin[3].of(w) : 0, across = k.selfAcross == AL_AUTO ? s.itemsAcross : k.selfAcross, bw = usedWidth(c.n, w, isReplaced(c.n) || across != AL_STRETCH), over = w - bw - margins(k, w);
             c.x = start[c.col] + ml + (over > 0 && !k.margin[3].set ? !k.margin[1].set ? over / 2 : over : 0);
             if (s.rtl) c.x += x0 + x1 - 2 * start[c.col] - w;
+            if (over > 0 && k.margin[1].set && k.margin[3].set && across != AL_STRETCH) c.x = start[c.col] + ml + (across == AL_CENTER ? over / 2 : (across == AL_END) != s.rtl ? over : 0);
             c.from = p.items.n;
             c.h = anyBox(c.n, c.x, top + k.margin[0].of(w), bw) + k.margin[0].of(w) + k.margin[2].of(w);
             c.to = p.items.n;
@@ -1398,14 +1467,41 @@ struct Layout {
             for (int j = 0; j < c.rows; j++) have += height[c.row + j];
             if (c.h > have) height[c.row + c.rows - 1] += c.h - have;
         }
+        rows = most(rows, said);
+        const Track other = s.autoRows ? (gridWidth = most(H, 0), track(s.autoRows, firstOf(s.autoRows))) : Track{0, 0, 0, true, false};
+        int64_t rowShares = 0;
+        int sum = gapY * (rows - 1), unit = 0, loose = 0;
+        for (int r = 0; r < rows; r++) {
+            const Track& k = r < said ? rt[r] : other;
+            if (k.share) { rowShares += k.share; unit = most(unit, static_cast<int>(height[r] * 1000ll / k.share)); height[r] = most(height[r], k.least); }
+            else { height[r] = k.fits ? most(height[r], k.least) : k.range ? most(k.least, least(height[r], k.px)) : k.px; loose += k.fits; }
+            sum += height[r];
+        }
+        if (rowShares && H < 0) for (int r = 0; r < rows; r++) { const Track& k = r < said ? rt[r] : other; if (k.share) height[r] = most(height[r], static_cast<int>(static_cast<int64_t>(unit) * k.share / 1000)); }
+        if (rowShares && H >= 0) { // what is left of the height; none is lower than what it holds
+            int64_t open = rowShares;
+            int room = H - gapY * (rows - 1);
+            for (int r = 0; r < rows; r++) if (!(r < said ? rt[r] : other).share) room -= height[r];
+            uint32_t* full = used; // done with: marks the rows that are settled
+            memset(full, 0, static_cast<size_t>(rows) * 4);
+            for (bool again = true; again && open > 0;) {
+                again = false;
+                for (int r = 0; r < rows && open > 0; r++) { const Track& k = r < said ? rt[r] : other; if (k.share && !full[r] && most(room, 0) * static_cast<int64_t>(k.share) / open < height[r]) { full[r] = 1; room -= height[r]; open -= k.share; again = true; } }
+            }
+            for (int r = 0; r < rows && open > 0; r++) { const Track& k = r < said ? rt[r] : other; if (k.share && !full[r]) height[r] = static_cast<int>(most(room, 0) * static_cast<int64_t>(k.share) / open); }
+        }
         int y = 0;
+        if (!rowShares && H > sum && rows) {
+            if (s.content == AL_STRETCH) { if (loose) for (int r = 0; r < rows; r++) if ((r < said ? rt[r] : other).fits) height[r] += (H - sum) / loose; }
+            else if (s.content == AL_CENTER) y = (H - sum) / 2; else if (s.content == AL_END) y = H - sum;
+        }
         for (int r = 0; r < rows; r++) { at[r] = y; y += height[r] + (height[r] || r + 1 < rows ? gapY : 0); }
         for (int i = 0; i < list.n; i++) {
             Child& c = list.at[i];
             const Style& k = *c.n->style;
             int tall = at[c.row + c.rows - 1] + height[c.row + c.rows - 1] - at[c.row], align = k.self == AL_AUTO ? s.items : k.self;
             move(c.from, c.to, 0, at[c.row] + (align == AL_CENTER ? (tall - c.h) / 2 : align == AL_END ? tall - c.h : 0));
-            if (align == AL_STRETCH && !k.height.set) stretch(c.from, c.to, c.n, tall - k.margin[0].px - k.margin[2].px);
+            if (align == AL_STRETCH && !k.height.set && !k.aspect) stretch(c.from, c.to, c.n, tall - k.margin[0].px - k.margin[2].px);
         }
         sp->y = top + (rows ? at[rows - 1] + height[rows - 1] : 0);
         kfree(used);

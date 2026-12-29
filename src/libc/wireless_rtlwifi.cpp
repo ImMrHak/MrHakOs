@@ -1,4 +1,5 @@
 #include <wireless_rtlwifi.hpp>
+#include <heap.hpp>
 #include <pci.hpp>
 #include <memory.hpp>
 #include <serial.hpp>
@@ -122,8 +123,8 @@ static const uint16_t RTL_TX_BUF_SIZE   = 2048;
 
 static RtlDesc rtlRxDesc[RTL_RX_DESC_COUNT] __attribute__((aligned(256)));
 static RtlDesc rtlTxDesc[RTL_TX_DESC_COUNT] __attribute__((aligned(256)));
-static uint8_t rtlRxBuf[RTL_RX_DESC_COUNT][RTL_RX_BUF_SIZE] __attribute__((aligned(16)));
-static uint8_t rtlTxBuf[RTL_TX_DESC_COUNT][RTL_TX_BUF_SIZE] __attribute__((aligned(16)));
+static uint8_t (*rtlRxBuf)[RTL_RX_BUF_SIZE] = nullptr; // RTL_RX_DESC_COUNT of them, once there is such a card
+static uint8_t (*rtlTxBuf)[RTL_TX_BUF_SIZE] = nullptr; // RTL_TX_DESC_COUNT of them, once there is such a card
 
 // ---------------------------------------------------------------------------
 // 802.11 frame types
@@ -395,8 +396,12 @@ bool RtlwifiDriver::initDma() {
 
     memset(rtlRxDesc, 0, sizeof(rtlRxDesc));
     memset(rtlTxDesc, 0, sizeof(rtlTxDesc));
-    memset(rtlRxBuf, 0, sizeof(rtlRxBuf));
-    memset(rtlTxBuf, 0, sizeof(rtlTxBuf));
+    if (!rtlRxBuf) rtlRxBuf = static_cast<uint8_t (*)[RTL_RX_BUF_SIZE]>(kmalloc(RTL_RX_DESC_COUNT * RTL_RX_BUF_SIZE));
+    if (!rtlRxBuf) return false;
+    memset(rtlRxBuf, 0, RTL_RX_DESC_COUNT * RTL_RX_BUF_SIZE);
+    if (!rtlTxBuf) rtlTxBuf = static_cast<uint8_t (*)[RTL_TX_BUF_SIZE]>(kmalloc(RTL_TX_DESC_COUNT * RTL_TX_BUF_SIZE));
+    if (!rtlTxBuf) return false;
+    memset(rtlTxBuf, 0, RTL_TX_DESC_COUNT * RTL_TX_BUF_SIZE);
 
     // Setup RX ring.
     for (uint16_t i = 0; i < RTL_RX_DESC_COUNT; i++) {

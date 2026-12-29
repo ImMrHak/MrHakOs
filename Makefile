@@ -131,6 +131,8 @@ OBJS := \
 	$(BUILD_DIR)/js_text.o \
 	$(BUILD_DIR)/js_async.o \
 	$(BUILD_DIR)/js_data.o \
+	$(BUILD_DIR)/wasm.o \
+	$(BUILD_DIR)/color.o \
 	$(BUILD_DIR)/html.o \
 	$(BUILD_DIR)/css.o \
 	$(BUILD_DIR)/layout.o \
@@ -230,6 +232,8 @@ X64_OBJS := \
 	$(BUILD_DIR)/js_text64.o \
 	$(BUILD_DIR)/js_async64.o \
 	$(BUILD_DIR)/js_data64.o \
+	$(BUILD_DIR)/wasm64.o \
+	$(BUILD_DIR)/color64.o \
 	$(BUILD_DIR)/html64.o \
 	$(BUILD_DIR)/css64.o \
 	$(BUILD_DIR)/layout64.o \
@@ -299,7 +303,7 @@ SMALL := unix apps code pkg play sound browser onion ed25519 html image privacy 
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point; nothing else may use those registers.
-DRAWS := svg
+DRAWS := svg color
 $(DRAWS:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS := $(filter-out -mgeneral-regs-only,$(X64_CXXFLAGS)) -Os -fno-math-errno
 $(DRAWS:%=$(BUILD_DIR)/%.o): CXX := $(filter-out -mgeneral-regs-only,$(CXX)) -msse2
 $(DRAWS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Os -fno-math-errno
@@ -307,7 +311,7 @@ FILMS := h264 aac
 $(FILMS:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS := $(filter-out -mgeneral-regs-only,$(X64_CXXFLAGS)) -O2 -fno-math-errno
 $(FILMS:%=$(BUILD_DIR)/%.o): CXX := $(filter-out -mgeneral-regs-only,$(CXX)) -msse2
 $(FILMS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2 -fno-math-errno
-SCRIPTS := dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data
+SCRIPTS := dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data wasm
 $(SCRIPTS:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS := $(filter-out -mgeneral-regs-only,$(X64_CXXFLAGS)) -Oz
 $(SCRIPTS:%=$(BUILD_DIR)/%.o): CXX := $(filter-out -mgeneral-regs-only,$(CXX)) -msse2
 $(SCRIPTS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Oz
@@ -318,12 +322,12 @@ $(BUILD_DIR)/dom/ready: $(sort $(wildcard $(SRC_DIR)/libc/dom/*.js)) scripts/str
 	@touch $@
 
 # What a page keeps busy, and what draws the desktop.
-QUICK := linux linux_mem css layout js_vm js_text js_regex ui vga desktop splash chime motion erase land
+QUICK := linux linux_mem css layout js_vm wasm js_text js_regex ui vga desktop splash chime motion erase land
 $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 
 # What reads data from strangers checks its stack before it returns: see fault.cpp.
-WARY := image webp svg h264 aac html css dom js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network
+WARY := image webp svg h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network
 $(WARY:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 $(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 
