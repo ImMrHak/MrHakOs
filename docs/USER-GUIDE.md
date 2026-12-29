@@ -537,7 +537,9 @@ Turn Secure Boot off and choose the stick in the boot menu. There is no menu: it
 
 If something goes wrong, press Esc just as it starts (UEFI) or hold Shift (BIOS). That shows a safe start without USB and network.
 
-There is also a GRUB ISO:
+`make release-iso` makes the same thing as `bin/mrhakos.iso`, which also starts from a CD, real or virtual. That is the file attached to the releases. Written to a stick byte by byte it equals the stick image, and the system can be installed from it. In Rufus choose "DD image" mode. Started as a CD, `mrhak install` gets the system from the network.
+
+There is also an older kind of ISO, made by GRUB's own tool. It cannot install the system:
 
 ```bash
 # Build + verify + checksum the current real-hardware ISO

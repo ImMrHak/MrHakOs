@@ -125,6 +125,11 @@ sudo pkg install python3          # get a program: also gcc, g++, rust, go, node
 > [!CAUTION]
 > This erases everything on the stick. Check its name with `lsblk` first.
 
+The quick way: download `mrhakos.iso` from the [latest release](https://github.com/ImMrHak/MrHakOs/releases/latest) and write it with
+`sudo dd if=mrhakos.iso of=/dev/sdX bs=4M conv=fsync`, or with Rufus in "DD image" mode. It also starts as a CD in a virtual machine.
+
+To build it yourself:
+
 ```bash
 make wifi-firmware                # once: copies the Wi-Fi files from your Linux
 make usb-image

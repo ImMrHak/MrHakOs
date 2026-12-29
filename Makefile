@@ -357,7 +357,7 @@ $(BUILD_DIR)/paint.o $(BUILD_DIR)/paint64.o: $(SRC_DIR)/libc/font_web.inc $(SRC_
 $(BUILD_DIR)/ui.o $(BUILD_DIR)/ui64.o: $(SRC_DIR)/libc/font_ui.inc
 $(BUILD_DIR)/browser.o $(BUILD_DIR)/browser64.o: $(SRC_DIR)/libc/devtools.inc
 
-.PHONY: all wifi-firmware usb-image all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
+.PHONY: all wifi-firmware usb-image release-iso all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
 
 all: all32
 
@@ -599,6 +599,10 @@ iso: boot-report iso-checksum
 # A stick that starts in legacy BIOS and in UEFI mode.
 usb-image: $(KERNEL_ELF) $(LONGBOOT_ELF) $(UEFI_LOADER)
 	@python3 scripts/make_usb.py $(BUILD_DIR)/mrhakos-usb.img $(LONGBOOT_ELF) $(KERNEL_ELF) $(UEFI_LOADER) $(shell sed -n 's/.*MRHAKOS_VERSION "\(.*\)"/\1/p' $(SRC_DIR)/libc/include/kernel.hpp)
+
+# The same as a file that also starts from a CD, for virtual machines and for releases.
+release-iso: usb-image
+	@python3 scripts/make_iso.py $(BUILD_DIR)/mrhakos-usb.img $(BUILD_DIR)/mrhakos.iso
 
 grubiso: $(KERNEL_ELF) $(KERNEL64_BIN) $(LONGBOOT_ELF) check-grub-tools
 	@echo "=> Checking Multiboot2 headers in $(KERNEL_ELF) and $(LONGBOOT_ELF)"

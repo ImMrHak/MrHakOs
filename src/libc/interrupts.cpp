@@ -451,13 +451,17 @@ extern "C" void isr_timer_handler() {
     outb(0x20, 0x20);
 }
 
+static volatile int g_setupByte = -1;   // read by mousePort(); its interrupt comes later and finds the same byte again
 extern "C" void isr_keyboard_handler() {
     // Keep the ISR minimal: read the scancode, enqueue any resulting key, ack.
     // All echoing/editing happens later in the main loop when it drains the
     // queue. Doing slow VGA/serial work here previously allowed reentrancy and
     // produced duplicate characters.
     uint8_t status = inb(0x64), scancode = inb(0x60);
-    if (status != 0xFF && (status & 0x21) == 0x21) mousePut(scancode); // the mouse was faster than the key
+    const int setup = g_setupByte;
+    g_setupByte = -1;
+    if (setup == scancode && !(status & 1)) {}                         // no key
+    else if (status != 0xFF && (status & 0x21) == 0x21) mousePut(scancode); // the mouse was faster than the key
     else {
         g_keyboard_irq_scancodes++;
         g_keyboard_irq_seen = true;
@@ -647,7 +651,7 @@ static void mousePort() {
             uint8_t s = inb(0x64);
             if (!(s & 1)) continue;
             uint8_t b = inb(0x60);
-            if (s & 0x20) mousePut(b); else setup = b;
+            if (s & 0x20) mousePut(b); else g_setupByte = setup = b;
         }
     }
     if (setup >= 0 && setup & 0x20 && portFree()) {

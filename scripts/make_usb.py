@@ -36,7 +36,7 @@ menuentry "MrHakOS" {
  boot
 }
 menuentry "MrHakOS, safe start (no USB, no network, simple screen)" {
- multiboot2 /boot/$kernel.elf mrhakos.nousb mrhakos.nonet mrhakos.nogpu $way mrhakos.from=stick
+ multiboot2 /boot/$kernel.elf mrhakos.nousb mrhakos.nonet mrhakos.nogpu mrhakos.nopad $way mrhakos.from=stick
  set gfxpayload=1024x768x32,auto
  boot
 }

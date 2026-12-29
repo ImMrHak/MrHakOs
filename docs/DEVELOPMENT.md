@@ -107,6 +107,7 @@ The `Makefile` is the single source of truth for compilation, linking, and testi
 | `make usb-image` | Build `bin/mrhakos-usb.img`, a USB stick image that starts in legacy BIOS and in UEFI mode |
 | `make wifi-firmware` | Copy the Intel and MediaTek Wi-Fi firmware from this Linux system into `firmware/` (files already there stay) |
 | `make iso` | Build and verify the real-hardware GRUB ISO, write `bin/boot-report.txt`, and write `bin/mrhakos-grub.iso.sha256` |
+| `make release-iso` | Build `bin/mrhakos.iso`: the stick image that also starts from a CD (`scripts/make_iso.py`) |
 | `make grubiso` | Build a GRUB2-bootable ISO image at `bin/mrhakos-grub.iso` |
 | `make grub-assets` | Generate `bin/kernel.elf` + `bin/41_mrhakos` GRUB script |
 | `make clean` | Remove all build artifacts from `bin/` |
@@ -874,7 +875,8 @@ To publish an update, with the key that belongs to `UPDATE_KEY` in `install.cpp`
 ```bash
 make usb-image
 python3 scripts/make_update.py bin/mrhakos-usb.img KEY.pem OUTPUT_DIRECTORY   # needs python-cryptography
+make release-iso
 ```
 
-Attach `mrhakos.sys` and `mrhakos.sig` to the newest GitHub release. Keep the key out of the repository, and keep a
+Attach `mrhakos.sys`, `mrhakos.sig` and `mrhakos.iso` to the newest GitHub release. Keep the key out of the repository, and keep a
 copy: without it, installed systems accept no further updates.
