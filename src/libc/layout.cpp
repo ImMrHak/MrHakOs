@@ -428,7 +428,7 @@ struct Layout {
                 if (!c->tag) { if (!allBlank(c)) { Run r = {}; measureText(c, r); endLine(r); hi += r.max; lo += r.min; } continue; }
                 if (c->style->display == D_NONE || c->style->position == P_ABSOLUTE) continue;
                 measure(c);
-                int m = margins(*c->style, 0), min = c->style->minWidth.set || c->style->clip ? least(c->style->minWidth.px, c->minW) : c->minW;
+                const int m = margins(*c->style, 0), min = c->minW; // an item may shrink below that, the row around it does not ask for less
                 hi += (hi ? gap : 0) + c->maxW + m;
                 if (s.wrap) lo = most(lo, min + m); else lo += (lo ? gap : 0) + min + m;
             }

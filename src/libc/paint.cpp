@@ -519,12 +519,13 @@ void fitSize(const Fit& f, int w, int h, int* pw, int* ph) {
 }
 static uint32_t faded(uint32_t argb, uint8_t alpha) { return alpha == 255 ? argb : (argb & 0xFFFFFF) | ((argb >> 24) * alpha / 255) << 24; }
 static void drawBlend(Surface& s, const Clip& c, int x, int y, int w, int h, int r, const Blend& b, uint8_t alpha) {
-    int at[8];
-    for (int i = 0; i < b.count; i++) at[i] = b.at[i] >= 0 ? b.at[i] : i == 0 ? 0 : i == b.count - 1 ? 1000 : -1;
-    for (int i = 1; i < b.count; i++) if (at[i] < 0) { int e = i; while (at[e] < 0) e++; for (int k = i; k < e; k++) at[k] = at[i - 1] + (at[e] - at[i - 1]) * (k - i + 1) / (e - i + 1); } else if (at[i] < at[i - 1]) at[i] = at[i - 1];
-    int ax = b.dx < 0 ? -b.dx : b.dx, ay = b.dy < 0 ? -b.dy : b.dy;
-    int64_t len = static_cast<int64_t>(w) * ax + static_cast<int64_t>(h) * ay; // corner to corner along its direction
+    const int ax = b.dx < 0 ? -b.dx : b.dx, ay = b.dy < 0 ? -b.dy : b.dy;
+    const int64_t len = static_cast<int64_t>(w) * ax + static_cast<int64_t>(h) * ay; // corner to corner along its direction
     if (len <= 0) return;
+    int at[Blend::MOST];
+    for (int i = 0; i < b.count; i++) at[i] = b.at[i] != NOWHERE ? b.at[i] + static_cast<int>(b.px[i] * 1000000ll / len) : i == 0 ? 0 : i == b.count - 1 ? 1000 : NOWHERE;
+    if (at[b.count - 1] < at[0]) at[b.count - 1] = at[0];
+    for (int i = 1; i < b.count; i++) if (at[i] == NOWHERE) { int e = i; while (at[e] == NOWHERE) e++; for (int k = i; k < e; k++) at[k] = at[i - 1] + (at[e] - at[i - 1]) * (k - i + 1) / (e - i + 1); } else if (at[i] < at[i - 1]) at[i] = at[i - 1];
     uint32_t steps[257];
     for (int i = 0, k = 0; i <= 256; i++) {
         int t = i * 1000 / 256;
@@ -532,8 +533,10 @@ static void drawBlend(Surface& s, const Clip& c, int x, int y, int w, int h, int
         if (!k) { steps[i] = b.color[0]; continue; }
         if (k == b.count) { steps[i] = b.color[k - 1]; continue; }
         int span = at[k] - at[k - 1], part = span > 0 ? (t - at[k - 1]) * 256 / span : 256;
-        uint32_t p = b.color[k - 1], q = b.color[k], out = 0;
-        for (int sh = 0; sh < 32; sh += 8) { int m = static_cast<int>(p >> sh & 255), n = static_cast<int>(q >> sh & 255); out |= static_cast<uint32_t>(m + (n - m) * part / 256) << sh; }
+        const uint32_t p = b.color[k - 1], q = b.color[k];
+        const int pa = static_cast<int>(p >> 24) * (256 - part), qa = static_cast<int>(q >> 24) * part, all = pa + qa; // a clear colour has no say in the mixture
+        uint32_t out = static_cast<uint32_t>(all / 256) << 24;
+        for (int sh = 0; all && sh < 24; sh += 8) out |= static_cast<uint32_t>((static_cast<int>(p >> sh & 255) * pa + static_cast<int>(q >> sh & 255) * qa) / all) << sh;
         steps[i] = out;
     }
     if (r > w / 2) r = w / 2;

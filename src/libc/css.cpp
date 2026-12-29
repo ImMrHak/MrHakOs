@@ -1135,7 +1135,8 @@ static uint8_t alignOf(Bit b, uint8_t other) {
         : b.is("space-between") ? AL_BETWEEN : b.is("space-around") || b.is("space-evenly") ? AL_AROUND : b.has("baseline") ? AL_BASE : b.is("auto") ? static_cast<uint8_t>(AL_AUTO) : other;
 }
 // A picture from url(...), or a gradient.
-static bool pictureOf(Page& p, const Style& s, Bit w, Fit* f) {
+static bool lengthOf(const Around& a, Bit b, Len* out);
+static bool pictureOf(Page& p, const Around& a, const Style& s, Bit w, Fit* f) {
     size_t at = 0;
     while (at + 4 <= w.n && !Bit{w.t + at, w.n - at}.starts("url(")) at++;
     if (at + 4 <= w.n) {
@@ -1158,7 +1159,7 @@ static bool pictureOf(Page& p, const Style& s, Bit w, Fit* f) {
     memset(&b, 0, sizeof(b));
     b.dy = 1000;
     bool first = true;
-    while (nextPart(in, ',', &stop) && b.count < 8) {
+    while (nextPart(in, ',', &stop) && b.count < Blend::MOST) {
         Bit rest = stop, word;
         if (first) {
             first = false;
@@ -1175,14 +1176,15 @@ static bool pictureOf(Page& p, const Style& s, Bit w, Fit* f) {
             }
         }
         uint32_t c = 0;
-        int16_t place = -1;
+        int16_t place[2] = {NOWHERE, NOWHERE}, more[2] = {0, 0};
+        int said = 0;
         bool any = false;
         while (nextPart(rest, 0, &word)) {
-            int64_t n;
-            size_t m = readNumber(word.t, word.n, &n);
-            if (m && m + 1 == word.n && word.t[m] == '%') { if (place < 0) place = static_cast<int16_t>(n < 0 ? 0 : n > 100000 ? 1000 : n / 100); } else if (cssColor(word.t, word.n, s.color, &c)) any = true;
+            Len l;
+            if (cssColor(word.t, word.n, s.color, &c)) any = true;
+            else if (said < 2 && lengthOf(a, word, &l) && l.set) { place[said] = static_cast<int16_t>(l.part < -100000 ? -10000 : l.part > 100000 ? 10000 : l.part / 10); more[said++] = static_cast<int16_t>(l.px < -30000 ? -30000 : l.px > 30000 ? 30000 : l.px); }
         }
-        if (any) { b.color[b.count] = c; b.at[b.count++] = place; }
+        for (int i = 0; any && i < (said ? said : 1) && b.count < Blend::MOST; i++) { b.color[b.count] = c; b.px[b.count] = more[i]; b.at[b.count++] = place[i]; } // one colour can go from here to there
     }
     if (b.count < 2) return false;
     f->blend = p.look.make<Blend>();
@@ -1235,7 +1237,7 @@ static void setPicture(Page& p, const Around& a, Style& s, Bit v, Fit*& to) { //
         char place[80];
         size_t n = 0;
         while (nextPart(words, 0, &w)) {
-            if (!any && (w.has("url(") || w.has("gradient("))) { any = pictureOf(p, s, w, &f); continue; }
+            if (!any && (w.has("url(") || w.has("gradient("))) { any = pictureOf(p, a, s, w, &f); continue; }
             if (againOf(w, &f.again)) continue;
             Bit left = w, x;
             bool cut = false;
@@ -1343,7 +1345,7 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
             if (old) was = *old;
             s.back = nullptr;
             bool made = false;
-            while (!v.is("none") && nextPart(rest, ',', &w)) { Fit f; memset(static_cast<void*>(&f), 0, sizeof(f)); if (pictureOf(p, s, w, &f) && fitOf(p, s.back)) { if (old) { was.url = f.url; was.base = f.base; was.blend = f.blend; *s.back = was; } else { s.back->url = f.url; s.back->base = f.base; s.back->blend = f.blend; } made = true; break; } }
+            while (!v.is("none") && nextPart(rest, ',', &w)) { Fit f; memset(static_cast<void*>(&f), 0, sizeof(f)); if (pictureOf(p, a, s, w, &f) && fitOf(p, s.back)) { if (old) { was.url = f.url; was.base = f.base; was.blend = f.blend; *s.back = was; } else { s.back->url = f.url; s.back->base = f.base; s.back->blend = f.blend; } made = true; break; } }
             if (!made && v.has("gradient(") && !(s.background >> 24)) setBackground(s, v);
             if (!made && old) { was.url = nullptr; was.blend = nullptr; *(s.back = old) = was; }
             break;
@@ -1372,7 +1374,7 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
             Fit f;
             memset(static_cast<void*>(&f), 0, sizeof(f));
             s.masked = !v.starts("none");
-            if (s.masked && pictureOf(p, s, firstLayer(v), &f)) { if (fitOf(p, s.cut)) { s.cut->url = f.url; s.cut->base = f.base; s.cut->blend = nullptr; } } else if (s.cut) s.cut->url = nullptr;
+            if (s.masked && pictureOf(p, a, s, firstLayer(v), &f)) { if (fitOf(p, s.cut)) { s.cut->url = f.url; s.cut->base = f.base; s.cut->blend = nullptr; } } else if (s.cut) s.cut->url = nullptr;
             break;
         }
         case P_fill: case P_stroke: {

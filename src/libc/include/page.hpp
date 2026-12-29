@@ -101,7 +101,8 @@ enum : uint8_t { W_NORMAL, W_NOWRAP, W_PRE, W_PREWRAP, W_PRELINE };
 enum : uint8_t { V_BASE, V_TOP, V_MIDDLE, V_BOTTOM, V_SUB, V_SUPER };
 enum : uint8_t { P_STATIC, P_RELATIVE, P_ABSOLUTE };
 // What is drawn behind a box, or cuts its colour out.
-struct Blend { int count; int32_t dx, dy; uint32_t color[8]; int16_t at[8]; }; // a gradient towards dx, dy (thousandths); at: thousandths, -1: not said
+struct Blend { static const int MOST = 12; int count; int32_t dx, dy; uint32_t color[MOST]; int16_t at[MOST], px[MOST]; }; // a gradient towards dx, dy (thousandths); at: thousandths, NOWHERE: not said; px: and so many pixels
+static const int16_t NOWHERE = -32768;
 struct Fit { const char *url, *base; Blend* blend; Len x, y, w, h; uint8_t how, again; Picture32* pic; }; // how: 0 its own size, 1 cover, 2 contain, 3 w and h; again: 1 across, 2 down
 // What was said about the lines and areas of a drawing, for this element itself.
 enum : uint32_t { PEN_FILL = 1, PEN_STROKE = 2, PEN_WIDTH = 4, PEN_FILLPART = 8, PEN_STROKEPART = 16, PEN_RULE = 32, PEN_CLIPRULE = 64, PEN_CAP = 128, PEN_JOIN = 256, PEN_MITER = 512, PEN_DASH = 1024, PEN_DASHAT = 2048, PEN_ANCHOR = 4096,
