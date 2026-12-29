@@ -984,9 +984,10 @@ struct Layout {
         if (s.clip && h > limit) h = limit;
         h = most(h, least1);
         if (n->tag == T_BUTTON && s.display != D_FLEX && s.display != D_INLINE_FLEX && s.display != D_GRID && s.display != D_INLINE_GRID && h > own.y + bottom - y + 1) move(inside, p.items.n, 0, (h - (own.y + bottom - y)) / 2); // in the middle
-        clip = outer;
+        if (clip != outer) { Clip& c = p.clips.at[clip]; c.y1 = least(c.y1, y + h - s.border[2]); } // now its height is known
         setFrame(k, s, x, y, w, h);
-        if (s.position != P_STATIC) place(waits, x + s.border[3], y + s.border[0], w - s.border[1] - s.border[3], h - s.border[0] - s.border[2]);
+        if (s.position != P_STATIC) place(waits, x + s.border[3], y + s.border[0], w - s.border[1] - s.border[3], h - s.border[0] - s.border[2]); // cut off by this box as well
+        clip = outer;
         layer = below;
         zoom(s, items, x, y, w, h);
         shift(s, items, w, h);

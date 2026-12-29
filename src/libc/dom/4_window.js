@@ -332,14 +332,68 @@ handlers(EventSource.prototype, 'open message error');
 // A worker is a page of its own that nobody sees (wantFrame), without a document. A script that wants
 // others at once (importScripts) is started anew when they are here, as long as nothing came from it.
 const WORKER = $.me[3][0] === '\x01', BEFORE = new Set(Reflect.ownKeys(G)), crew = new Map(); // by the number of its page
-let mailWorker;
-const WORKERS = Object.keys(KINDS).join(' ') + ' DOMException EventTarget URL URLSearchParams Blob File FileReader FileList FormData Headers Request Response fetch XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget AbortController AbortSignal ReadableStream WritableStream TransformStream TextDecoderStream TextEncoderStream TextEncoder TextDecoder atob btoa structuredClone WebAssembly Cache CacheStorage caches WebSocket EventSource Worker MessageChannel MessagePort BroadcastChannel Crypto SubtleCrypto CryptoKey ImageData OffscreenCanvas Performance PerformanceObserver PerformanceEntry DOMRect DOMMatrix DOMPoint FontFace createImageBitmap CountQueuingStrategy ByteLengthQueuingStrategy webkitURL indexedDB IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBCursor IDBCursorWithValue IDBIndex IDBObjectStore IDBDatabase IDBFactory scheduler TaskScheduler';
+// ---- Locks (navigator.locks): the page keeps the table, its workers ask by mail ----
+class Lock { #n; #m; constructor(k, n, m) { if (k !== HOLDS) illegal(); this.#n = n; this.#m = m; } get name() { return this.#n; } get mode() { return this.#m; } }
+class LockManager { constructor(k) { if (k !== HOLDS) illegal(); } }
+tag(Lock, 'Lock'); tag(LockManager, 'LockManager');
+let lockBoss = null; // in a worker: how the page is asked
+const locksHeld = [], locksWait = [], lockCalls = new Map();
+let lockCount = 0;
+const lockTell = (e, what) => { if (e.who) $.post(e.who, JSON.stringify([e.id, what]), '*', 'W:lock'); else Promise.resolve().then(() => lockHeard(e.id, what)); };
+const lockFits = e => !locksHeld.some(h => h.name === e.name && (h.mode === 'exclusive' || e.mode === 'exclusive'));
+const lockPump = () => {
+    const blocked = new Set();
+    for (const e of locksWait.slice()) if (!blocked.has(e.name)) { if (lockFits(e)) { locksWait.splice(locksWait.indexOf(e), 1); locksHeld.push(e); lockTell(e, 'got'); } else blocked.add(e.name); }
+};
+const lockOut = (list, test) => { for (let i = list.length; i--;) if (test(list[i])) list.splice(i, 1); };
+const lockDesk = (who, [op, id, name, mode, how]) => { // what is asked: by the page itself (who 0) or a worker
+    const mine = e => e.who === who && e.id === id, e = { who, id, name, mode };
+    if (op === 'ask') {
+        if (how === 'steal') { for (const h of locksHeld.filter(h => h.name === name)) { locksHeld.splice(locksHeld.indexOf(h), 1); lockTell(h, 'stolen'); } locksHeld.push(e); lockTell(e, 'got'); return; }
+        if (how === 'now' && (!lockFits(e) || locksWait.some(w => w.name === name))) { lockTell(e, 'none'); return; }
+        locksWait.push(e);
+    } else if (op === 'free') { lockOut(locksHeld, mine); lockOut(locksWait, mine); }
+    else if (op === 'gone') { lockOut(locksHeld, h => h.who === who); lockOut(locksWait, h => h.who === who); }
+    else { const show = l => l.map(h => ({ name: h.name, mode: h.mode, clientId: String(h.who) })); lockTell(e, { held: show(locksHeld), pending: show(locksWait) }); return; }
+    lockPump();
+};
+const lockAsk = m => { if (lockBoss) lockBoss(m); else lockDesk(0, m); };
+const lockHeard = (id, what) => { const c = lockCalls.get(id); if (c) c(what); };
+hide(LockManager.prototype, {
+    async request(name, o, f) {
+        if (typeof o === 'function' && f === undefined) { f = o; o = {}; }
+        if (typeof f !== 'function') throw new TypeError('a function was expected');
+        name = String(name); o = o || {};
+        const mode = o.mode === undefined ? 'exclusive' : String(o.mode), signal = o.signal, id = ++lockCount;
+        if (mode !== 'exclusive' && mode !== 'shared') throw new TypeError('there is no mode ' + mode);
+        if (name.startsWith('-') || (o.steal && (o.ifAvailable || mode === 'shared')) || (signal && (o.steal || o.ifAvailable))) throw oops('NotSupportedError', 'these do not go together');
+        if (signal) signal.throwIfAborted();
+        return new Promise((ok, no) => {
+            const stop = () => { lockCalls.delete(id); lockAsk(['free', id]); no(signal.reason); };
+            if (signal) signal.addEventListener('abort', stop, { once: true });
+            lockCalls.set(id, what => {
+                if (what === 'stolen') { lockCalls.delete(id); no(oops('AbortError', 'another one took this lock')); return; }
+                if (signal) signal.removeEventListener('abort', stop);
+                const end = () => { if (lockCalls.delete(id)) lockAsk(['free', id]); };
+                new Promise(r => r(f(what === 'none' ? null : new Lock(HOLDS, name, mode)))).then(v => { end(); ok(v); }, e => { end(); no(e); });
+            });
+            lockAsk(['ask', id, name, mode, o.steal ? 'steal' : o.ifAvailable ? 'now' : '']);
+        });
+    },
+    query() { return new Promise(ok => { const id = ++lockCount; lockCalls.set(id, what => { lockCalls.delete(id); ok(what); }); lockAsk(['query', id]); }); }
+});
+let mailWorker, bossPost = null; // bossPost: in a worker, how the page is written to
+const post = (to, text, name) => { if (typeof to === 'function') to(text, name); else $.post(to, text, '*', name); };
+const WORKERS = Object.keys(KINDS).join(' ') + ' DOMException Lock LockManager EventTarget URL URLSearchParams Blob File FileReader FileList FormData Headers Request Response fetch XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget AbortController AbortSignal ReadableStream WritableStream TransformStream TextDecoderStream TextEncoderStream TextEncoder TextDecoder atob btoa structuredClone WebAssembly Cache CacheStorage caches WebSocket EventSource Worker MessageChannel MessagePort BroadcastChannel Crypto SubtleCrypto CryptoKey ImageData OffscreenCanvas Performance PerformanceObserver PerformanceEntry DOMRect DOMMatrix DOMPoint FontFace createImageBitmap CountQueuingStrategy ByteLengthQueuingStrategy webkitURL indexedDB IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBCursor IDBCursorWithValue IDBIndex IDBObjectStore IDBDatabase IDBFactory scheduler TaskScheduler';
 class Worker extends EventTarget {
     #e = null; #id = 0; #url; #type; #name; #books = {}; #sent = []; #up = false; #heard = false; #end = false;
     static {
         mailWorker = (w, kind, text) => {
             if (kind === 'up') w.#up = true;
-            else if (kind === 'say') { w.#heard = true; w.#sent.length = 0; const [data, ports] = unpack(text, w.#id); tell(w, 'message', { data, ports }, MessageEvent); }
+            else if (kind === 'say') { w.#heard = true; w.#sent.length = 0; const [data, ports] = unpack(text, w.#post); tell(w, 'message', { data, ports }, MessageEvent); }
+            else if (kind === 'port') { w.#heard = true; w.#sent.length = 0; text[0](...unpack(text[1], w.#post)); }
+            else if (kind === 'cast') spread(text, w.#id);
+            else if (kind === 'lock') lockDesk(w.#id, JSON.parse(text));
             else if (kind === 'end') w.terminate();
             else if (kind === 'need' && !w.#heard) { const u = text; w.#stop(); w.#fetch(u, () => w.#start()); }
             else if (kind === 'err') { const [message, filename, lineno] = JSON.parse(text); tell(w, 'error', { message, filename, lineno, cancelable: true }, ErrorEvent); }
@@ -364,11 +418,12 @@ class Worker extends EventTarget {
         if (this.#id <= 0) { this.#e = null; tell(this, 'error', { message: 'too many workers' }, ErrorEvent); return; }
         crew.set(this.#id, this);
         $.post(this.#id, JSON.stringify([this.#url, this.#type, this.#books]), '*', 'W:code');
-        for (const t of this.#sent) $.post(this.#id, t, '*', 'W:say');
+        for (const [t, name] of this.#sent) $.post(this.#id, t, '*', name);
         if (this.#heard) this.#sent.length = 0;
     }
-    #stop() { if (this.#e) { crew.delete(this.#id); $.frame(this.#e, '\x02'); this.#e = null; } }
-    postMessage(v, o) { if (this.#end) return; const t = pack(v, [...listOf(o)], this.#id); if (this.#e) $.post(this.#id, t, '*', 'W:say'); if (!this.#heard) this.#sent.push(t); }
+    #stop() { if (this.#e) { lockDesk(this.#id, ['gone']); crew.delete(this.#id); $.frame(this.#e, '\x02'); this.#e = null; } }
+    #post = (t, name) => { if (this.#end) return; if (this.#e) $.post(this.#id, t, '*', name); if (!this.#heard) this.#sent.push([t, name]); }; // a worker may have to start again: then it hears all of it once more
+    postMessage(v, o) { if (!this.#end) this.#post(pack(v, [...listOf(o)], this.#post), 'W:say'); }
     terminate() { this.#end = true; this.#stop(); }
 }
 handlers(Worker.prototype, 'message messageerror error');
@@ -389,7 +444,15 @@ class MessagePort extends EventTarget {
 handlers(MessagePort.prototype, 'message messageerror');
 { const d = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage'); both(MessagePort.prototype, 'onmessage', d.get, function (f) { d.set.call(this, f); this.start(); }); }
 class MessageChannel { constructor() { this.port1 = Object.setPrototypeOf(new MessagePort(), MessagePort.prototype); this.port2 = new MessagePort(); tie(this.port1, this.port2); } }
-class BroadcastChannel extends EventTarget { constructor(n) { super(); this.name = String(n); } postMessage() {} close() {} }
+// Between a page and its workers; other tabs have data of their own anyway.
+const channels = new Set();
+let sayCast = null; // in a worker: to the page, which passes it on
+const heardCast = (t, not) => { const [name, text] = JSON.parse(t); for (const c of channels) if (c !== not && c.name === name) later(() => { if (channels.has(c)) tell(c, 'message', { data: unpack(text, 0)[0], origin: originOf(here) }, MessageEvent); }); };
+const spread = (t, from, not) => { heardCast(t, not); for (const id of crew.keys()) if (id !== from) $.post(id, t, '*', 'W:cast'); if (sayCast && !from) sayCast(t); };
+class BroadcastChannel extends EventTarget {
+    constructor(n) { super(); this.name = String(n); channels.add(this); }
+    postMessage(v) { if (!channels.has(this)) throw oops('InvalidStateError', 'this channel is closed'); spread(JSON.stringify([this.name, pack(v, [], 0)]), 0, this); } close() { channels.delete(this); }
+}
 handlers(BroadcastChannel.prototype, 'message messageerror');
 // ---- Other pages: the one around this, those inside it ----
 // What they say to each other goes as a text, since each has scripts of its own.
@@ -398,7 +461,7 @@ const lent = new Map(); // ports that lead to another page, by name
 const pack = (value, list, to) => {
     const seen = new Map(), all = [], given = list.filter(p => p instanceof MessagePort), ports = given.map(p => {
         const name = $.me[0] + '.' + $.random(new Uint32Array(2)).join('.');
-        lent.set(name, lend(p, (d, l) => $.post(to, pack(d, l || [], to), '*', name)));
+        lent.set(name, lend(p, (d, l) => post(to, pack(d, l || [], to), name)));
         return name;
     });
     const put = x => {
@@ -413,14 +476,14 @@ const pack = (value, list, to) => {
         all[i] = given.includes(x) ? ['p', given.indexOf(x)] : x instanceof Date ? ['D', x.getTime()] : x instanceof RegExp ? ['X', x.source, x.flags] : x instanceof ArrayBuffer ? ['A', $.latin(new Uint8Array(x))]
             : ArrayBuffer.isView(x) ? ['V', x.constructor.name, bytes()] : x instanceof Blob ? ['B', x.type, $.latin(blobBytes(x))] : x instanceof ImageData ? ['I', x.width, x.height, $.latin(x.data)]
             : x instanceof Boolean || x instanceof Number || x instanceof String ? ['P', put(x.valueOf())] : x instanceof Map ? ['M', ...[...x].flat().map(put)] : x instanceof Set ? ['S', ...[...x].map(put)]
-            : x instanceof Error ? ['E', x.name, x.message] : Array.isArray(x) ? ['L', ...Array.from(x, put)] : ['O', ...Object.keys(x).flatMap(k => [k, put(x[k])])];
+            : secrets.has(x) ? ['K', $.latin(secrets.get(x)), JSON.stringify(x.algorithm), x.extractable, ...x.usages] : x instanceof Error ? ['E', x.name, x.message] : Array.isArray(x) ? ['L', ...Array.from(x, put)] : ['O', ...Object.keys(x).flatMap(k => [k, put(x[k])])];
         return ['r', i];
     };
     const v = put(value);
     return JSON.stringify([v, all, ports]);
 };
 const unpack = (text, from) => { // [value, ports]
-    const [v, all, names] = JSON.parse(text), made = [], ports = names.map(name => { const p = new MessagePort(); lent.set(name, borrow(p, (d, l) => $.post(from, pack(d, l || [], from), '*', name))); return p; });
+    const [v, all, names] = JSON.parse(text), made = [], ports = names.map(name => { const p = new MessagePort(); lent.set(name, borrow(p, (d, l) => post(from, pack(d, l || [], from), name))); return p; });
     const get = x => {
         if (!Array.isArray(x)) return x;
         const [k, a] = x;
@@ -428,7 +491,7 @@ const unpack = (text, from) => { // [value, ports]
         if (a in made) return made[a];
         const [t, ...r] = all[a], keep = o => made[a] = o;
         switch (t) {
-            case 'p': return keep(ports[r[0]]); case 'D': return keep(new Date(r[0] ?? NaN)); case 'X': return keep(new RegExp(r[0], r[1])); case 'A': return keep($.latin(r[0]).buffer);
+            case 'p': return keep(ports[r[0]]); case 'D': return keep(new Date(r[0] ?? NaN)); case 'K': return keep(makeKey($.latin(r[0]), JSON.parse(r[1]), r[2], r.slice(3))); case 'X': return keep(new RegExp(r[0], r[1])); case 'A': return keep($.latin(r[0]).buffer);
             case 'V': return keep(new (VIEWS[r[0]] || Uint8Array)($.latin(r[1]).buffer)); case 'B': return keep(new Blob([$.latin(r[1])], { type: r[0] })); case 'I': return keep(new ImageData(new Uint8ClampedArray($.latin(r[2]).buffer), r[0], r[1]));
             case 'P': return keep(Object(get(r[0]))); case 'E': return keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[r[0]] || Error)(r[1]));
             case 'M': { const o = keep(new Map()); for (let i = 0; i < r.length; i += 2) o.set(get(r[i]), get(r[i + 1])); return o; }
@@ -474,7 +537,7 @@ const windowOf = id => {
 };
 const mailed = (from, origin, text, port) => {
     if (port.startsWith('W:')) { if (WORKER && from === $.me[1]) workerMail(port.slice(2), text); else if (crew.has(from)) mailWorker(crew.get(from), port.slice(2), text); return; }
-    if (port) { const f = lent.get(port); if (f) f(...unpack(text, from)); return; }
+    if (port) { const f = lent.get(port); if (f) { if (crew.has(from)) mailWorker(crew.get(from), 'port', [f, text]); else f(...unpack(text, bossPost && from === $.me[1] ? bossPost : from)); } return; }
     const [data, ports] = unpack(text, from);
     tell(G, 'message', { data, origin, source: windowOf(from), ports }, MessageEvent);
 };
@@ -490,6 +553,7 @@ const structuredClone = v => {
         if (ArrayBuffer.isView(x)) return keep(new x.constructor(x.buffer.slice(x.byteOffset, x.byteOffset + x.byteLength)));
         if (x instanceof Blob || x instanceof MessagePort || x instanceof ImageData) return keep(x);
         if (x instanceof Boolean || x instanceof Number || x instanceof String) return keep(Object(x.valueOf()));
+        if (secrets.has(x)) { const k = makeKey(secrets.get(x), structuredClone(x.algorithm), x.extractable, [...x.usages]); seen.set(x, k); return k; }
         if ($.bag(x)) throw oops('DataCloneError', 'a node cannot be copied');
         if (x instanceof Map) { const r = keep(new Map()); for (const [k, w] of x) r.set(copy(k), copy(w)); return r; }
         if (x instanceof Set) { const r = keep(new Set()); for (const w of x) r.add(copy(w)); return r; }
@@ -699,7 +763,7 @@ class Navigator { constructor(k) { if (k !== HOLDS) illegal(); } } class Screen 
 const LANGS = Object.freeze(['en-US', 'en']), PLUGINS = Object.assign([], { item: () => null, namedItem: () => null, refresh: nothing });
 const PARTS = { // one of each: pages compare them
     plugins: PLUGINS, mimeTypes: PLUGINS, languages: LANGS, clipboard: { writeText: () => Promise.resolve(), readText: () => refuse(), write: () => Promise.resolve(), read: () => refuse() },
-    permissions: { query: q => Promise.resolve(Object.assign(new EventTarget(), { state: 'denied', name: q && q.name, onchange: null })) }, locks: { request: async (n, o, f) => (f || o)({ name: n, mode: 'exclusive' }), query: async () => ({ held: [], pending: [] }) },
+    permissions: { query: q => Promise.resolve(Object.assign(new EventTarget(), { state: 'denied', name: q && q.name, onchange: null })) }, locks: new LockManager(HOLDS),
     storage: { estimate: async () => ({ quota: 10737418240, usage: 0 }), persist: async () => false, persisted: async () => false }, mediaSession: { metadata: null, playbackState: 'none', setActionHandler: nothing, setPositionState: nothing },
     userActivation: { hasBeenActive: true, isActive: true }, mediaCapabilities: { decodingInfo: async c => { const v = c && c.video, a = c && c.audio, supported = !!(v || a) && !c.keySystemConfiguration && (!v || (film(null, 0, v.contentType) && v.width * v.height <= 2100000)) && (!a || film(null, 0, a.contentType)); return { supported, smooth: supported, powerEfficient: false }; } },
     userAgent: AGENT, appVersion: '5.0 (Windows)', appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko', productSub: '20100101', vendor: '', vendorSub: '', platform: 'Win32', oscpu: 'Windows NT 10.0; Win64; x64', language: 'en-US', onLine: true, cookieEnabled: true, hardwareConcurrency: 2, maxTouchPoints: 0, doNotTrack: 'unspecified', globalPrivacyControl: true, webdriver: false, pdfViewerEnabled: true, buildID: '20181001000000'
@@ -1140,7 +1204,7 @@ const WebAssembly = (() => {
 })();
 hide(G, {
     ...KINDS, ...H, ...SVGS, SVGAnimatedString, SVGAnimatedLength, DOMException, EventTarget, Window, Node, Element, CharacterData, Text, CDATASection, ProcessingInstruction, DocumentType, Comment, DocumentFragment, ShadowRoot, Document, HTMLDocument, XMLDocument, Attr, NamedNodeMap, NodeList, HTMLCollection, HTMLOptionsCollection: HTMLCollection, HTMLFormControlsCollection: HTMLCollection, RadioNodeList: NodeList, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, StyleSheet: CSSStyleSheet, CSSRule, CSSStyleRule: CSSRule,
-    DOMRect, DOMRectReadOnly, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, URL, webkitURL: URL, URLSearchParams, Blob, File, FileReader, FileList: class FileList {}, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestUpload: XMLHttpRequestEventTarget, XMLHttpRequestEventTarget, AbortController, AbortSignal, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, TextEncoder, TextDecoder, atob, btoa, structuredClone, WebAssembly, WebSocket, EventSource, Worker, MessageChannel, MessagePort, BroadcastChannel,
+    Lock, LockManager, DOMRect, DOMRectReadOnly, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, URL, webkitURL: URL, URLSearchParams, Blob, File, FileReader, FileList: class FileList {}, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestUpload: XMLHttpRequestEventTarget, XMLHttpRequestEventTarget, AbortController, AbortSignal, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, TextEncoder, TextDecoder, atob, btoa, structuredClone, WebAssembly, WebSocket, EventSource, Worker, MessageChannel, MessagePort, BroadcastChannel,
     MutationObserver, WebKitMutationObserver: MutationObserver, MutationRecord: class MutationRecord {}, IntersectionObserver, IntersectionObserverEntry: class IntersectionObserverEntry { get isIntersecting() { return false; } get intersectionRatio() { return 0; } }, ResizeObserver, ResizeObserverEntry: class ResizeObserverEntry {}, PerformanceObserver, Performance, PerformanceEntry: class PerformanceEntry {}, DOMParser, XMLSerializer, TreeWalker, NodeIterator: TreeWalker, NodeFilter, Range, StaticRange: Range, Selection, Storage, Location, History, Navigator, Screen, MediaQueryList, matchMedia, Crypto, SubtleCrypto, CryptoKey, CustomElementRegistry, CSS,
     Animation, KeyframeEffect, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, ImageData, OffscreenCanvas, Path2D, TimeRanges, MediaSource, SourceBuffer, SourceBufferList, MediaError, FontFace: class FontFace { constructor(f) { this.family = f; this.status = 'loaded'; this.loaded = Promise.resolve(this); } load() { return this.loaded; } },
     Image: maker('Image', 'img', (e, w, h) => { if (w !== undefined) e.width = w; if (h !== undefined) e.height = h; }), Audio: maker('Audio', 'audio', (e, s) => { if (s !== undefined) e.src = s; }), Option: maker('Option', 'option', (e, t = '', v, d, s) => { e.textContent = t; if (v !== undefined) e.value = v; if (d) e.setAttribute('selected', ''); if (s) e.selected = true; }),
@@ -1183,9 +1247,11 @@ if (WORKER) {
     const mail = (kind, text) => { if (need !== null) return; if (up) $.post(boss, text, '*', 'W:' + kind); else out.push([kind, text]); };
     const want = u => { need = u; $.post(boss, u, '*', 'W:need'); };
     let heard = false;
+    bossPost = (t, name) => { if (need !== null) return; heard = true; $.post(boss, t, '*', name); };
+    sayCast = t => mail('cast', t);
     hide(G, {
         WorkerGlobalScope, DedicatedWorkerGlobalScope, name: $.me[3].slice(1), location: here,
-        postMessage(v, o) { const t = pack(v, [...listOf(o)], boss); heard = true; mail('say', t); }, close() { mail('end', ''); },
+        postMessage(v, o) { const t = pack(v, [...listOf(o)], bossPost); heard = true; mail('say', t); }, close() { mail('end', ''); },
         importScripts(...list) {
             for (const x of list) {
                 const u = full(x);
@@ -1195,9 +1261,12 @@ if (WORKER) {
         }
     });
     G.addEventListener('error', e => mail('err', JSON.stringify([e.message, e.filename, e.lineno])));
+    lockBoss = m => mail('lock', JSON.stringify(m));
     workerMail = (kind, text) => {
         if (need !== null) return;
-        if (kind === 'say') { const [data, ports] = unpack(text, boss); tell(G, 'message', { data, ports }, MessageEvent); return; }
+        if (kind === 'cast') { heardCast(text); return; }
+        if (kind === 'lock') { lockHeard(...JSON.parse(text)); return; }
+        if (kind === 'say') { const [data, ports] = unpack(text, bossPost); tell(G, 'message', { data, ports }, MessageEvent); return; }
         const [url, type, all] = JSON.parse(text), ready = () => { if (need !== null) return; up = true; $.post(boss, '', '*', 'W:up'); for (const m of out.splice(0)) mail(...m); };
         books = all; hide(G, { location: new URL(url) });
         if (type === 'module') { makeModule(books[url], url).then(m => joined(m)).then(m => $.runModule(m)).then(ready, e => { report(e); ready(); }); return; }

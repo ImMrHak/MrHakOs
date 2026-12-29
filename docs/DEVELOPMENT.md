@@ -81,7 +81,7 @@ make run32-net
 When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 13.3  64-bit, 128M memory
+MrHakOS 13.4  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
