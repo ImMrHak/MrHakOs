@@ -454,7 +454,7 @@ struct Layout {
         if (isTable && s.width.set && !s.width.part) hi = most(lo, s.width.px - (s.borderBox ? e : 0));
         n->minW = limited(s, lo + e, 0);
         n->maxW = limited(s, hi + e, 0);
-        if (s.maxWidth.set && s.maxWidth.part) { n->minW = least(n->minW, lo + e); n->maxW = hi + e; }
+        if (s.maxWidth.set && s.maxWidth.part) { const int floor = s.minWidth.set && !s.minWidth.part ? s.minWidth.px + (s.borderBox ? 0 : e) : 0; n->minW = most(lo + e, floor); n->maxW = most(hi + e, floor); } // a share of a width that is not known yet
         n->maxW = most(n->maxW, n->minW);
     }
 
