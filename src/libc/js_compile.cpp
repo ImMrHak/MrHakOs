@@ -282,6 +282,7 @@ struct Compiler {
         uint32_t count = static_cast<uint32_t>(o->consts.len / 8);
         if (count * 2 >= o->seenSize) {
             uint32_t size = o->seenSize ? o->seenSize * 4 : 32;
+            while (size <= count * 2) size *= 4; // functions are constants too, and do not come through here
             uint32_t* t = static_cast<uint32_t*>(arena.get(size * 4));
             if (!t) { noMemory(); return 0; }
             o->seen = t; o->seenSize = size;
@@ -289,8 +290,8 @@ struct Compiler {
         }
         uint32_t h = static_cast<uint32_t>((v.u ^ v.u >> 21) * 0x9E3779B97F4A7C15ull >> 32) & (o->seenSize - 1);
         for (; o->seen[h]; h = (h + 1) & (o->seenSize - 1)) { uint64_t k; memcpy(&k, o->consts.data + (o->seen[h] - 1) * 8, 8); if (k == v.u) return o->seen[h] - 1; }
-        o->seen[h] = count + 1;
-        if (!o->consts.append(&v.u, 8)) noMemory();
+        if (!o->consts.append(&v.u, 8)) { noMemory(); return 0; }
+        o->seen[h] = count + 1;         // only then: a full table would be searched forever
         return count;
     }
     uint32_t text(Str* s) { return constant(of(s)); }

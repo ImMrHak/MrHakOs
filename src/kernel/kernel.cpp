@@ -108,6 +108,7 @@ extern "C" void kernel_main(unsigned int mb_magic, unsigned int mb_info_addr) {
     // address below.
     initSystemSpoofer();
     blockRealHardwareReads();
+    guardStacks();
 
     static uint8_t room[sizeof(Vga)] __attribute__((aligned(16))); // no global constructors here
     Vga& vga = *new (room) Vga(&g_consoles[0].grid);

@@ -68,7 +68,7 @@ struct WebUrl {
     bool https;
     char host[256];
     uint16_t port;
-    char path[2048];                    // with query, without fragment
+    char path[16384];                   // with query, without fragment
 };
 bool webParseUrl(const char* url, WebUrl* out);
 

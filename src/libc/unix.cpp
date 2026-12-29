@@ -396,7 +396,7 @@ static int cmdLscpu(int, char**) {
     return 0;
 }
 static int cmdNeofetch(int, char**) {
-    static const char* const ART[] = {"    .-======-.    ", "  .=+-.    .-+=.  ", " =+.          .+= ", "-+.    .--.    .+-", "+=    +####+    =+", "-+.    '--'    .+-", " =+.          .+= ", "  '=+-.    .-+='  ", "    '-======-'    "};
+    static const char* const ART[] = {"                  ", "                  ", "    ##      ##    ", "   ####    ####   ", "  ##  ##  ##  ##  ", " ##    ####    ## ", "##      ##      ##", "                  ", "                  "};
     char t[9][96] = {}, a[16], b[16];
     HeapStats h = heapStats();
     formatText(t[0], 96, "\033[96m%s\033[0m@\033[96m%s\033[0m", userName(g_cred.uid), hostName());
@@ -411,7 +411,7 @@ static int cmdNeofetch(int, char**) {
     formatText(t[6], 96, "\033[94mMemory\033[0m     %s of %s", a, b);
     formatText(t[7], 96, "\033[94mNetwork\033[0m    %s", g_net->getInfo().ipAddress ? ipText(g_net->getInfo().ipAddress) : "offline");
     copyText(t[8], 96, "\033[40m   \033[41m   \033[42m   \033[43m   \033[44m   \033[45m   \033[46m   \033[47m   \033[0m");
-    for (int i = 0; i < 9; i++) out("\033[%dm%s\033[0m  %s\n", i < 4 ? 96 : i < 6 ? 94 : 95, ART[i], t[i]);
+    for (int i = 0; i < 9; i++) out("\033[%dm%s\033[0m  %s\n", 92, ART[i], t[i]);
     return 0;
 }
 static int cmdWatch(int argc, char** argv) {

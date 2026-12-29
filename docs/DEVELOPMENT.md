@@ -81,7 +81,7 @@ make run32-net
 When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 12.1  64-bit, 128M memory
+MrHakOS 13.0  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
@@ -216,6 +216,8 @@ MrHakOS/
         ├── pkg.cpp, pkg_key.inc     # Installs Alpine packages; the key they are signed with
         ├── nettools.cpp             # net, dns, ping, traceroute, curl, nc
         ├── editor.cpp               # nano and less
+        ├── code.cpp                 # MrHakEditor
+        ├── land.cpp                 # The hills of the background and the boot animation
         ├── browser.cpp              # The browser: window, loading, forms, cookies
         ├── html.cpp, css.cpp, layout.cpp, paint.cpp  # Its engine
         ├── image.cpp, webp.cpp, svg.cpp  # Pictures
@@ -224,7 +226,7 @@ MrHakOS/
         ├── h264.cpp, aac.cpp, player.cpp  # Video, sound, and films as a whole
         ├── sound.cpp, play.cpp      # Intel HD Audio; the commands volume and play
         ├── chime.cpp, motion.cpp    # The system sounds; pictures on the move
-        ├── fault.cpp                # Ends a command that made a mistake, instead of the system
+        ├── fault.cpp                # Ends a command that made a mistake, instead of the system; stack checks
         ├── privacy.cpp              # Trackers, tracking marks, which site is which
         ├── onion.cpp                # .onion sites
         ├── iwlwifi.cpp              # Intel Wi-Fi driver
@@ -331,7 +333,7 @@ Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` secti
 
 ### Screen driver
 
-`vga.cpp` keeps the text in memory and draws only the letters that changed, into the framebuffer from the boot loader or into VGA text memory at `0xB8000`. The letters come from `font.inc`, which `scripts/gen_font.py` makes from DejaVu Sans Mono. `splash.cpp` draws the boot animation: stars that gather into a ring, the name, and a line that grows with each finished part of the start (`splashStage`).
+`vga.cpp` keeps the text in memory and draws only the letters that changed, into the framebuffer from the boot loader or into VGA text memory at `0xB8000`. The letters come from `font.inc`, which `scripts/gen_font.py` makes from DejaVu Sans Mono. `splash.cpp` draws the boot animation: the lines of a map (`land.cpp`), the M, the name, and a line that grows with each finished part of the start (`splashStage`).
 
 ---
 
@@ -344,6 +346,10 @@ Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` secti
 Movement: `moving(change)` in `desktop.cpp` runs a change while `ui::paint` only collects what it would draw, then turns the old picture into the new one (`motion.cpp`, only the part that changed, by the clock). `windowMoves` works out from the window before and after whether it opens, closes, goes to the dock or changes its size. Calls inside another one join it. It ends early when a button is pressed, and without memory or a clock interrupt the change is simply shown. The dock and the messages move in `motions()` and stop nobody. The short sounds are made at once by `cueMake` in `chime.cpp` and played by the mixer, so `cuePlay` never waits.
 
 The first window holds the terminals and the second one the browsers, each with its own tabs (`Console::web` says where a tab belongs). `browser` typed in a terminal opens the browser window.
+
+`code.cpp` is MrHakEditor. A text is one piece of memory; where its lines start and in what state each begins is kept beside it. `land.cpp` works out the hills behind the desktop, whose lines the boot animation draws too.
+
+Files in `WARY` (Makefile) read data from strangers and are built with stack protection: a random number set by `guardStacks()` at the start. A changed number ends the program. New parsers belong in that list.
 
 `apps.cpp` holds Settings and the task manager. One function describes each page; it runs to draw the page, to find what is under the pointer, and to press it (`Mode`), so there is no list of controls to keep in step.
 

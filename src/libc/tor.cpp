@@ -1,3 +1,4 @@
+#include <heap.hpp>
 #include <tor.hpp>
 #include <tor_verify.hpp>
 #include <clock.hpp>
@@ -741,24 +742,27 @@ static TcpConn* openAndRequest(const TorAuthority& a, const char* request) {
 
 // Fetch the authorities' key certificates and check the consensus signatures.
 static int verifyConsensus(int64_t now) {
-    static char certs[65536];
+    static const uint32_t ROOM = 128u << 10;
+    char* certs = static_cast<char*>(kmalloc(ROOM));
+    if (!certs) return 0; // not checked is not trusted
+    int good = 0;
     uint32_t firstAuth = rand32() % AUTHORITY_COUNT;
-    for (int n = 0; n < 4; n++) {
+    for (int n = 0; n < 4 && good < TOR_AUTHORITY_QUORUM; n++) {
         TcpConn* c = openAndRequest(AUTHORITIES[(firstAuth + n) % AUTHORITY_COUNT], "GET /tor/keys/all HTTP/1.0\r\n\r\n");
         if (!c) continue;
         uint32_t len = 0;
-        while (len < sizeof(certs) - 1) {
-            uint32_t room = sizeof(certs) - 1 - len;
+        while (len < ROOM - 1) {
+            uint32_t room = ROOM - 1 - len;
             uint32_t got = c->readSome(reinterpret_cast<uint8_t*>(certs) + len, room, 8000);
             if (got == 0) break;
             len += got;
         }
         c->close();
         certs[len] = '\0';
-        int good = consensusCountSignatures(&g_hasher, certs, now);
-        if (good >= TOR_AUTHORITY_QUORUM) return good;
+        good = consensusCountSignatures(&g_hasher, certs, now);
     }
-    return 0;
+    kfree(certs);
+    return good >= TOR_AUTHORITY_QUORUM ? good : 0;
 }
 
 bool torFetchDirectory(TorDirectory* dir, void (*progress)(const char*),

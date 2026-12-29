@@ -1,17 +1,35 @@
 #include <ui.hpp>
 #include <string.hpp>
 #include <text.hpp>
+#include <page.hpp>
 
 namespace ui {
 
 struct UiGlyph { uint16_t at; uint8_t w, h; int8_t left, top; uint8_t advance; };
 #include "font_ui.inc"
 struct UiFont { const UiGlyph* glyphs; const uint8_t* bits; char first, last; int size; };
-static const UiFont SMALL = {UI_15_G, UI_15, ' ', '~', 15}, MIDDLE = {UI_19_G, UI_19, ' ', '~', 19}, HEAD = {UI_30_G, UI_30, ' ', '~', 30}, BIG = {UI_BIG_G, UI_BIG, '0', ':', 84};
+static const UiFont SMALL = {UI_15_G, UI_15, ' ', '~', 15}, MIDDLE = {UI_19_G, UI_19, ' ', '~', 19}, SMALL_B = {UI_15B_G, UI_15B, ' ', '~', 15}, MIDDLE_B = {UI_19B_G, UI_19B, ' ', '~', 19},
+    HEAD = {UI_26_G, UI_26, ' ', '~', 26}, BIG = {UI_BIG_G, UI_BIG, '0', ':', 104};
 
 Vga* V = nullptr;
 int W, H, U, F;
-static const UiFont* g_font;
+static const UiFont *g_font, *g_bold;
+
+uint32_t BAR, TITLE, BODY, SIDE, FIELD, HOT, PANEL, LINE, EDGE, KNOB, STRONG, TEXT, SOFT, FAINT, ACCENT, PICK, PICK_HOT;
+bool g_dark = true;
+int g_accent = 0;
+static const uint32_t PICKS[ACCENTS][3] = {{0x2C7A58, 0x348C66, 0x63BC93}, {0x2B68A8, 0x3478BE, 0x6BA8E0}, {0xB4511C, 0xC75D24, 0xE58A54}, {0x9A3B4A, 0xAE4757, 0xE07F8D}, {0x565C61, 0x656C72, 0xA9B0B5}}; // chosen, under the pointer, as a line on dark ground
+uint32_t accentSample(int i) { return PICKS[i][0]; }
+void lookSet(bool dark, int accent) {
+    static uint32_t* const TO[14] = {&BAR, &TITLE, &BODY, &SIDE, &FIELD, &HOT, &PANEL, &LINE, &EDGE, &KNOB, &STRONG, &TEXT, &SOFT, &FAINT};
+    static const uint32_t SET[2][14] = {
+        {0xE7E7E3, 0xEFEFEB, 0xFBFBF9, 0xF2F2EE, 0xFFFFFF, 0xE2E3DE, 0xFDFDFB, 0xDADBD5, 0xB2B4AD, 0xC2C5BF, 0x141617, 0x2B2E2F, 0x666B6B, 0xA6A9A5},
+        {0x191A1B, 0x232526, 0x1D1F20, 0x191A1B, 0x141516, 0x303335, 0x252728, 0x333638, 0x484C4E, 0x4B4F52, 0xF4F4F2, 0xDBDCDA, 0x9A9E9F, 0x5F6365}};
+    for (int i = 0; i < 14; i++) *TO[i] = SET[dark][i];
+    g_dark = dark;
+    g_accent = accent;
+    PICK = PICKS[accent][0]; PICK_HOT = PICKS[accent][1]; ACCENT = dark ? PICKS[accent][2] : PICK;
+}
 
 void uiStart(Vga* screen) {
     V = screen;
@@ -19,7 +37,9 @@ void uiStart(Vga* screen) {
     H = static_cast<int>(V->pixelHeight());
     U = H >= 1500 ? 2 : 1;
     g_font = H / U < 860 ? &SMALL : &MIDDLE;
+    g_bold = g_font == &SMALL ? &SMALL_B : &MIDDLE_B;
     F = g_font->size * U;
+    if (!BAR) lookSet(true, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -70,7 +90,7 @@ void ring(int cx, int cy, int radius2, int thick2, uint32_t a, uint32_t b, int f
 void cross(int cx, int cy, int s, uint32_t rgb) {
     for (int i = -s; i <= s; i++) for (int k = 0; k < U + (U > 1); k++) { V->pixel(cx + i + k, cy + i, rgb); V->pixel(cx + i + k, cy - i, rgb); }
 }
-void logo(int cx, int cy, int size) { ring(cx, cy, size, size / 4 > 3 ? size / 4 : 3, C_BLUE, C_VIOLET); }
+void logo(int cx, int cy, int size, uint32_t rgb) { glyph(G_LOGO, cx - size / 2, cy - size / 2, size, rgb); }
 void powerIcon(int cx, int cy, int size, uint32_t rgb) { // size: radius in half pixels
     int t = U * 2;
     ring(cx, cy, size, t + 1, rgb, rgb, 110, 914);
@@ -85,17 +105,21 @@ void shadow(const Rect& r) {
         int top = r.y + down + 8 * U, end = r.y + r.h + down - 8 * U, left = r.x + 8 * U, right = r.x + r.w - 8 * U;
         int dx = x < left ? left - x : x >= right ? x - right + 1 : 0, dy = y < top ? top - y : y >= end ? y - end + 1 : 0;
         int far = root(static_cast<uint32_t>(dx * dx + dy * dy));
-        if (far < s) V->blend(x, y, 0, (s - far) * (s - far) * 135 / (s * s));
+        if (far < s) V->blend(x, y, 0, (s - far) * (s - far) * (g_dark ? 120 : 70) / (s * s));
     }
 }
 
 // ---------------------------------------------------------------------------
 // Letters
 // ---------------------------------------------------------------------------
-static const UiFont& fontOf(Size s) { return s == LARGE ? HEAD : s == CLOCK ? BIG : *g_font; }
+static const UiFont& fontOf(Size s) { return s == LARGE ? HEAD : s == CLOCK ? BIG : s == BOLD ? *g_bold : *g_font; }
 static int scaleOf(Size s) { return s == CLOCK && H < 1500 ? 1 : U; }
 static char letterOf(const char* t, const UiFont& f) { return *t < f.first || *t > f.last ? f.first <= '?' && f.last >= '?' ? '?' : 0 : *t; }
+// The letters of the desktop are the plain ones; a text with any others is drawn with those of the browser.
+static bool isForeign(const char* t) { for (; *t; t++) if (static_cast<uint8_t>(*t) >= 0x80) return true; return false; }
+static int foreignSize(Size s) { return fontOf(s).size * scaleOf(s) * 93 / 100; }
 int width(const char* t, Size s) {
+    if (isForeign(t)) return textWidth(t, strlen(t), foreignSize(s), s == BOLD || s == LARGE ? F_BOLD : 0, true);
     const UiFont& f = fontOf(s);
     int w = 0;
     for (; *t; t++) if ((*t & 0xC0) != 0x80) if (char c = letterOf(t, f)) w += f.glyphs[c - f.first].advance * scaleOf(s);
@@ -106,6 +130,17 @@ int say(int x, int base, const char* t, uint32_t rgb, int limit, Size s, int alp
     const int k = scaleOf(s);
     const Rect& clip = V->clipped();
     if (base + f.size * k < clip.y || base - f.size * k > clip.y + clip.h) return x + width(t, s);
+    if (isForeign(t)) {
+        const int size = foreignSize(s), face = s == BOLD || s == LARGE ? F_BOLD : 0;
+        size_t n = strlen(t);
+        while (n && x + textWidth(t, n, size, face, true) > limit) for (n--; n && (t[n] & 0xC0) == 0x80; n--) {}
+        struct Ink { uint32_t rgb; int alpha; Rect clip; } ink = {rgb, alpha, clip};
+        textDots(x, base, t, n, size, face, [](void* to, int px, int py, int cover) {
+            const Ink& i = *static_cast<Ink*>(to);
+            if (px >= i.clip.x && px < i.clip.x + i.clip.w && py >= i.clip.y && py < i.clip.y + i.clip.h) V->blend(px, py, i.rgb, cover * i.alpha / 255);
+        }, &ink);
+        return x + textWidth(t, n, size, face, true);
+    }
     for (; *t; t++) {
         if ((*t & 0xC0) == 0x80) continue; // rest of a UTF-8 character
         char c = letterOf(t, f);
@@ -189,102 +224,143 @@ struct Tri { int x0, y0, x1, y1, x2, y2; bool operator()(int u, int v) const { /
     return (x1 - x0) * (v - y0) - (y1 - y0) * (u - x0) >= 0 && (x2 - x1) * (v - y1) - (y2 - y1) * (u - x1) >= 0 && (x0 - x2) * (v - y2) - (y0 - y2) * (u - x2) >= 0;
 } };
 
+
+// Pictures: flat, with few colours that all of them share.
+static const uint32_t MANILA = 0xE3B04B, MANILA_DARK = 0xB98527, PAPER = 0xF3F2EC, PAPER_DARK = 0xCFCDC2, INK = 0x3A3F42, PENCIL = 0x8E9494, MOSS = 0x2F8460, RUST = 0xC4602B, SEA = 0x2F72B4, STEEL = 0x8A9296, STEEL_DARK = 0x5C6468;
+template <class In> static void flatly(Art& a, In in, uint32_t rgb) { stamp(a, in, rgb, rgb); }
 static void folderArt(Art& a) {
-    stamp(a, Round{20, 44, 100, 60, 16}, 0x3E7FC8, 0x2F69AC);
-    stamp(a, Round{20, 64, 216, 150, 18}, 0x3E7FC8, 0x2A5F9E);
-    stamp(a, Round{36, 76, 184, 60, 8}, 0xE8EEF6, 0xC7D3E2);
-    stamp(a, Round{20, 92, 216, 126, 18}, 0x86C2FA, 0x3F88DB);
+    flatly(a, Round{20, 46, 104, 60, 12}, MANILA_DARK);
+    flatly(a, Round{20, 66, 216, 146, 12}, MANILA_DARK);
+    flatly(a, Round{20, 88, 216, 124, 12}, MANILA);
 }
 static void sheetArt(Art& a) {
-    auto page = [](int u, int v) { return Round{52, 20, 152, 216, 14}(u, v) && u - v <= 132; };
-    stamp(a, [&](int u, int v) { return page(u - 3, v - 5); }, 0x05080C, 0x05080C, 60);
-    stamp(a, page, 0xFFFFFF, 0xD3DBE6);
-    stamp(a, Tri{152, 20, 204, 72, 152, 72}, 0xAEBBCC, 0x8FA0B6);
+    flatly(a, [](int u, int v) { return Round{52, 20, 152, 216, 10}(u, v) && u - v <= 132; }, PAPER);
+    flatly(a, Tri{152, 20, 204, 72, 152, 72}, PAPER_DARK);
 }
-static void tileArt(Art& a, uint32_t top, uint32_t low) { stamp(a, Round{22, 22, 212, 212, 48}, top, low); }
 static void globeArt(Art& a, int x, int y, int r, uint32_t rgb, int t) {
-    stamp(a, Hoop{x, y, r, t}, rgb, rgb);
-    stamp(a, Oval{x, y, r * 45 / 100, r, t}, rgb, rgb);
-    stamp(a, Stick{x - r, y, x + r, y, t}, rgb, rgb);
-    auto in = [&](auto s) { stamp(a, [&](int u, int v) { return s(u, v) && Disc{x, y, r}(u, v); }, rgb, rgb); };
-    in(Stick{x - r, y - r / 2, x + r, y - r / 2, t * 2 / 3});
-    in(Stick{x - r, y + r / 2, x + r, y + r / 2, t * 2 / 3});
+    flatly(a, Hoop{x, y, r, t}, rgb);
+    flatly(a, Oval{x, y, r * 45 / 100, r, t}, rgb);
+    flatly(a, Stick{x - r, y, x + r, y, t}, rgb);
+    auto in = [&](auto s) { flatly(a, [&](int u, int v) { return s(u, v) && Disc{x, y, r}(u, v); }, rgb); };
+    in(Stick{x - r, y - r / 2, x + r, y - r / 2, t * 3 / 4});
+    in(Stick{x - r, y + r / 2, x + r, y + r / 2, t * 3 / 4});
 }
 static void hills(Art& a, int x, int y, int w, int h) { // a landscape
-    Round frame{x, y, w, h, 12};
-    stamp(a, frame, 0x9ED4FF, 0xDFF1FF);
-    stamp(a, Disc{x + w * 72 / 100, y + h * 30 / 100, h * 14 / 100}, 0xFFD66B, 0xFFC23D);
-    stamp(a, [&](int u, int v) { return frame(u, v) && Tri{x + w * 62 / 100, y + h * 42 / 100, x + w * 115 / 100, y + h, x + w * 10 / 100, y + h}(u, v); }, 0x59B07A, 0x2F8A58);
-    stamp(a, [&](int u, int v) { return frame(u, v) && Tri{x + w * 30 / 100, y + h * 30 / 100, x + w * 75 / 100, y + h, x - w * 15 / 100, y + h}(u, v); }, 0x3F9A6A, 0x1F7048);
+    Round frame{x, y, w, h, 6};
+    flatly(a, frame, 0xA9CBE0);
+    flatly(a, Disc{x + w * 72 / 100, y + h * 28 / 100, h * 12 / 100}, 0xF6E2A8);
+    flatly(a, [&](int u, int v) { return frame(u, v) && Tri{x + w * 62 / 100, y + h * 42 / 100, x + w * 115 / 100, y + h, x + w * 10 / 100, y + h}(u, v); }, 0x5E9A7A);
+    flatly(a, [&](int u, int v) { return frame(u, v) && Tri{x + w * 30 / 100, y + h * 30 / 100, x + w * 75 / 100, y + h, x - w * 15 / 100, y + h}(u, v); }, MOSS);
+}
+static bool gearAt(int u, int v) {
+    u -= 128; v -= 128;
+    int d = u * u + v * v;
+    if (d < 34 * 34 || d > 108 * 108) return false;
+    if (d <= 80 * 80) return true;
+    int m = u < 0 ? -u : u, n = v < 0 ? -v : v, s = (u + v) * 181 / 256, t = (u - v) * 181 / 256;
+    return m < 19 || n < 19 || (s < 19 && s > -19) || (t < 19 && t > -19);
+}
+static void noteArt(Art& a, uint32_t rgb, int dx, int dy) {
+    flatly(a, Disc{102 + dx, 188 + dy, 17}, rgb); flatly(a, Disc{154 + dx, 176 + dy, 17}, rgb);
+    flatly(a, Stick{113 + dx, 186 + dy, 113 + dx, 122 + dy, 6}, rgb); flatly(a, Stick{165 + dx, 174 + dy, 165 + dx, 110 + dy, 6}, rgb); flatly(a, Stick{113 + dx, 124 + dy, 165 + dx, 112 + dy, 10}, rgb);
 }
 static void drawArt(Art& a, Icon k) {
-    const uint32_t deep = 0x1F5796;
+    const uint32_t deep = 0x7A5412;
+    const int t = 10; // of the lines of the signs
     switch (k) {
         case I_FOLDER: folderArt(a); break;
         case I_HOME: folderArt(a);
-            stamp(a, Tri{128, 112, 176, 158, 80, 158}, deep, deep);
-            stamp(a, [](int u, int v) { return Round{94, 152, 68, 46, 6}(u, v) && !Round{118, 170, 20, 40, 3}(u, v); }, deep, deep); break;
-        case I_DOCS: folderArt(a); for (int i = 0; i < 3; i++) stamp(a, Stick{92, 130 + i * 25, i == 2 ? 138 : 164, 130 + i * 25, 6}, deep, deep); break;
-        case I_DOWN: folderArt(a);
-            stamp(a, Stick{128, 118, 128, 160, 9}, deep, deep); stamp(a, Tri{92, 150, 164, 150, 128, 186}, deep, deep); stamp(a, Stick{96, 198, 160, 198, 6}, deep, deep); break;
-        case I_PICS: folderArt(a); hills(a, 78, 116, 100, 80); break;
+            flatly(a, Tri{128, 108, 178, 154, 78, 154}, deep);
+            flatly(a, [](int u, int v) { return Round{94, 150, 68, 44, 2}(u, v) && !Round{118, 166, 20, 40, 0}(u, v); }, deep); break;
+        case I_DOCS: folderArt(a); for (int i = 0; i < 3; i++) flatly(a, Stick{88, 126 + i * 25, i == 2 ? 138 : 168, 126 + i * 25, 6}, deep); break;
+        case I_DOWN: folderArt(a); flatly(a, Stick{128, 112, 128, 154, 9}, deep); flatly(a, Tri{92, 146, 164, 146, 128, 182}, deep); flatly(a, Stick{96, 192, 160, 192, 6}, deep); break;
+        case I_PICS: folderArt(a); hills(a, 78, 110, 100, 80); break;
         case I_DESK: folderArt(a);
-            stamp(a, [](int u, int v) { return Round{82, 118, 92, 58, 8}(u, v) && !Round{92, 128, 72, 38, 4}(u, v); }, deep, deep); stamp(a, Stick{106, 192, 150, 192, 6}, deep, deep); stamp(a, Round{120, 174, 16, 18, 0}, deep, deep); break;
-        case I_MUSIC: folderArt(a);
-            stamp(a, Disc{106, 184, 15}, deep, deep); stamp(a, Disc{154, 174, 15}, deep, deep); stamp(a, Stick{117, 182, 117, 128, 5}, deep, deep); stamp(a, Stick{165, 172, 165, 118, 5}, deep, deep); stamp(a, Stick{117, 130, 165, 120, 9}, deep, deep); break;
+            flatly(a, [](int u, int v) { return Round{82, 112, 92, 58, 4}(u, v) && !Round{92, 122, 72, 38, 0}(u, v); }, deep); flatly(a, Stick{106, 188, 150, 188, 6}, deep); flatly(a, Round{120, 170, 16, 18, 0}, deep); break;
+        case I_MUSIC: folderArt(a); noteArt(a, deep, -4, -2); break;
         case I_FILE: sheetArt(a); break;
-        case I_TEXT: sheetArt(a); for (int i = 0; i < 5; i++) stamp(a, Stick{80, 98 + i * 25, i == 4 ? 132 : 174, 98 + i * 25, 5}, i ? 0x8C9BB0 : C_BLUE, i ? 0x8C9BB0 : C_BLUE); break;
-        case I_IMAGE:
-            stamp(a, Round{22, 44, 212, 172, 18}, 0xFFFFFF, 0xCFD8E4); hills(a, 38, 60, 180, 140); break;
-        case I_SOUND: sheetArt(a);
-            stamp(a, Disc{102, 188, 18}, 0xC062DA, 0xA04CC4); stamp(a, Disc{156, 176, 18}, 0xC062DA, 0xA04CC4); stamp(a, Stick{115, 186, 115, 118, 6}, 0xC062DA, 0xA04CC4); stamp(a, Stick{169, 174, 169, 106, 6}, 0xC062DA, 0xA04CC4); stamp(a, Stick{115, 120, 169, 108, 10}, 0xC062DA, 0xA04CC4); break;
-        case I_FILM: stamp(a, Round{22, 48, 212, 164, 18}, 0x39435A, 0x1E2534);
-            for (int i = 0; i < 6; i++) { stamp(a, Round{36 + i * 32, 58, 18, 14, 3}, 0xAEBBCC, 0xAEBBCC); stamp(a, Round{36 + i * 32, 188, 18, 14, 3}, 0xAEBBCC, 0xAEBBCC); }
-            stamp(a, Tri{106, 92, 164, 130, 106, 168}, 0xFFFFFF, 0xD5DCE6); break;
-        case I_WEB: tileArt(a, 0x6DB2FF, 0x7E4FD6); globeArt(a, 128, 128, 68, 0xFFFFFF, 6); break;
-        case I_TERM: tileArt(a, 0x46536B, 0x46536B); stamp(a, Round{28, 28, 200, 200, 43}, 0x232B39, 0x0F131A);
-            stamp(a, Stick{74, 92, 112, 128, 10}, C_BLUE, C_BLUE); stamp(a, Stick{112, 128, 74, 164, 10}, C_VIOLET, C_VIOLET); stamp(a, Stick{130, 168, 178, 168, 9}, 0xFFFFFF, 0xFFFFFF); break;
-        case I_TASKS: tileArt(a, 0x3CC79A, 0x1B7F78);
-            for (int i = 0; i < 4; i++) { static const int HIGH[4] = {50, 96, 70, 118}; stamp(a, Round{62 + i * 36, 188 - HIGH[i], 24, HIGH[i], 7}, 0xFFFFFF, 0xE4F6F0); } break;
-        case I_TOOLS: tileArt(a, 0x8593AB, 0x4C586E);
-            stamp(a, [](int u, int v) { // a gear
-                u -= 128; v -= 128;
-                int d = u * u + v * v;
-                if (d < 24 * 24 || d > 80 * 80) return false;
-                if (d <= 58 * 58) return true;
-                int m = u < 0 ? -u : u, n = v < 0 ? -v : v, s = (u + v) * 181 / 256, t = (u - v) * 181 / 256;
-                return m < 14 || n < 14 || (s < 14 && s > -14) || (t < 14 && t > -14);
-            }, 0xFFFFFF, 0xE3E9F2); break;
+        case I_TEXT: sheetArt(a); for (int i = 0; i < 5; i++) flatly(a, Stick{80, 98 + i * 25, i == 4 ? 132 : 174, 98 + i * 25, 5}, PENCIL); break;
+        case I_CODE: sheetArt(a);
+            for (int i = 0; i < 2; i++) { int s = i ? 1 : -1, x = 128 + s * 26; flatly(a, Stick{x, 112, x + s * 26, 144, 8}, SEA); flatly(a, Stick{x + s * 26, 144, x, 176, 8}, SEA); }
+            flatly(a, Stick{136, 104, 120, 184, 6}, RUST); break;
+        case I_EDIT: flatly(a, Round{28, 28, 200, 200, 16}, INK); // lines of a program, and the pencil
+            flatly(a, Stick{62, 78, 120, 78, 8}, 0x7DB3E2); flatly(a, Stick{84, 112, 150, 112, 8}, PAPER_DARK); flatly(a, Stick{84, 146, 124, 146, 8}, 0x7CC2A0); flatly(a, Stick{62, 180, 100, 180, 8}, 0x7DB3E2);
+            flatly(a, Stick{212, 88, 146, 176, 20}, MANILA); flatly(a, Stick{222, 74, 214, 85, 20}, RUST); flatly(a, Tri{130, 164, 162, 188, 124, 204}, PAPER); break;
+        case I_IMAGE: flatly(a, Round{22, 44, 212, 172, 8}, PAPER); hills(a, 38, 60, 180, 140); break;
+        case I_SOUND: sheetArt(a); noteArt(a, RUST, 0, 0); break;
+        case I_FILM: flatly(a, Round{22, 48, 212, 164, 8}, INK);
+            for (int i = 0; i < 6; i++) { flatly(a, Round{36 + i * 32, 60, 18, 13, 2}, PAPER_DARK); flatly(a, Round{36 + i * 32, 187, 18, 13, 2}, PAPER_DARK); }
+            flatly(a, Tri{106, 92, 164, 130, 106, 168}, PAPER); break;
+        case I_WEB: flatly(a, Disc{128, 128, 106}, SEA); globeArt(a, 128, 128, 76, PAPER, 7); break;
+        case I_TERM: flatly(a, Round{20, 36, 216, 184, 16}, STEEL_DARK); flatly(a, Round{30, 46, 196, 164, 8}, 0x141617);
+            flatly(a, Stick{66, 92, 104, 126, 10}, PAPER); flatly(a, Stick{104, 126, 66, 160, 10}, PAPER); flatly(a, Stick{122, 164, 172, 164, 9}, 0x7CC2A0); break;
+        case I_TASKS: flatly(a, Round{20, 36, 216, 184, 16}, PAPER);
+            for (int i = 0; i < 4; i++) { static const int HIGH[4] = {50, 96, 70, 124}; static const uint32_t OF[4] = {STEEL, SEA, MOSS, RUST}; flatly(a, Round{52 + i * 40, 196 - HIGH[i], 28, HIGH[i], 2}, OF[i]); } break;
+        case I_TOOLS: flatly(a, gearAt, STEEL); flatly(a, Hoop{128, 128, 44, 10}, STEEL_DARK); break;
         case I_TRASH: case I_TRASHFULL:
-            if (k == I_TRASHFULL) { stamp(a, Round{86, 28, 56, 70, 6}, 0xFFFFFF, 0xDCE3EC); stamp(a, Stick{150, 48, 176, 84, 16}, 0xD9E4F2, 0xB9C8DB); }
-            stamp(a, [](int u, int v) { int in = (v - 76) / 9; return v >= 76 && Round{58 + in, 60, 140 - 2 * in, 172, 18}(u, v); }, 0xB4C1D2, 0x74849B);
-            for (int i = 0; i < 3; i++) stamp(a, Stick{96 + i * 32 + (1 - i) * 0, 108, 100 + i * 28, 204, 5}, 0x5D6C82, 0x5D6C82);
-            stamp(a, Round{44, 64, 168, 24, 12}, 0xDDE5EF, 0xA9B8CB);
-            if (k == I_TRASH) stamp(a, [](int u, int v) { return Round{100, 44, 56, 30, 12}(u, v) && !Round{112, 56, 32, 30, 4}(u, v); }, 0xDDE5EF, 0xA9B8CB);
+            if (k == I_TRASHFULL) { flatly(a, Round{86, 24, 56, 70, 4}, PAPER); flatly(a, Stick{150, 46, 176, 84, 16}, PAPER_DARK); }
+            flatly(a, [](int u, int v) { int in = (v - 76) / 9; return v >= 76 && Round{58 + in, 60, 140 - 2 * in, 172, 12}(u, v); }, STEEL);
+            for (int i = 0; i < 3; i++) flatly(a, Stick{98 + i * 30, 108, 101 + i * 27, 204, 6}, STEEL_DARK);
+            flatly(a, Round{44, 62, 168, 22, 6}, PAPER_DARK);
+            if (k == I_TRASH) flatly(a, [](int u, int v) { return Round{100, 42, 56, 30, 8}(u, v) && !Round{113, 55, 30, 30, 2}(u, v); }, PAPER_DARK);
             break;
-        case I_DRIVE: stamp(a, Round{26, 74, 204, 112, 22}, 0xC3CEDC, 0x7E8DA2); stamp(a, Round{26, 134, 204, 52, 20}, 0x8E9DB2, 0x5F6E84); stamp(a, Disc{196, 160, 9}, GREEN, GREEN); stamp(a, Stick{52, 160, 120, 160, 5}, 0x4A586C, 0x4A586C); break;
-        case I_USER: stamp(a, Disc{128, 128, 124}, C_BLUE, 0x9B62DD);
-            stamp(a, Disc{128, 100, 44}, 0xFFFFFF, 0xF1F5FB);
-            stamp(a, [](int u, int v) { return Oval{128, 226, 40, 32, 38}(u, v) || (Disc{128, 226, 60}(u, v)) ? Disc{128, 128, 112}(u, v) : false; }, 0xFFFFFF, 0xE6EDF7); break;
+        case I_DRIVE: flatly(a, Round{26, 70, 204, 116, 12}, STEEL); flatly(a, Round{26, 134, 204, 52, 12}, STEEL_DARK); flatly(a, Disc{198, 160, 9}, 0x7CC2A0); flatly(a, Stick{54, 160, 120, 160, 5}, STEEL); break;
+        case I_USER: flatly(a, Round{22, 22, 212, 212, 16}, STEEL_DARK); flatly(a, Disc{128, 104, 42}, PAPER);
+            flatly(a, [](int u, int v) { return Oval{128, 226, 42, 34, 42}(u, v) && v < 216; }, PAPER); break;
+        // ---- Signs: only where there is ink counts ----
+        case G_LOGO: { // an M of two peaks
+            static const int P[5][2] = {{22, 204}, {86, 66}, {128, 142}, {170, 66}, {234, 204}};
+            for (int i = 0; i < 4; i++) flatly(a, Stick{P[i][0], P[i][1], P[i + 1][0], P[i + 1][1], 17}, WHITE); break; }
+        case G_LOOK: flatly(a, Hoop{128, 128, 88, t}, WHITE); flatly(a, [](int u, int v) { return u >= 128 && Disc{128, 128, 88}(u, v); }, WHITE); break;
+        case G_SOUND: flatly(a, Round{34, 96, 50, 64, 6}, WHITE); flatly(a, [](int u, int v) { int h = 32 + (u - 72) * 3 / 4; return u >= 72 && u < 132 && v > 128 - h && v < 128 + h; }, WHITE);
+            for (int i = 0; i < 2; i++) flatly(a, [&](int u, int v) { int dv = v < 128 ? 128 - v : v - 128; return u > 132 + dv * 2 / 3 && Hoop{118, 128, 54 + i * 40, t}(u, v); }, WHITE); break;
+        case G_NET: globeArt(a, 128, 128, 90, WHITE, t); break;
+        case G_SHIELD: flatly(a, [](int u, int v) { auto in = [](int x, int y, int less) { int d = x < 128 ? 128 - x : x - 128, wide = y < 130 ? 82 - less : 82 - less - (y - 130) * (y - 130) / 105; return y > 36 + less && d < wide; }; return in(u, v, 0) && !in(u, v, 21); }, WHITE);
+            flatly(a, Stick{96, 122, 120, 146, t}, WHITE); flatly(a, Stick{120, 146, 162, 98, t}, WHITE); break;
+        case G_MOUSE: flatly(a, [](int u, int v) { return Round{66, 28, 124, 200, 62}(u, v) && !Round{86, 48, 84, 160, 42}(u, v); }, WHITE); flatly(a, Stick{128, 74, 128, 104, t}, WHITE); break;
+        case G_CLOCK: flatly(a, Hoop{128, 128, 92, t}, WHITE); flatly(a, Stick{128, 76, 128, 130, t}, WHITE); flatly(a, Stick{128, 130, 166, 152, t}, WHITE); break;
+        case G_USER: flatly(a, Hoop{128, 88, 44, t}, WHITE); flatly(a, [](int u, int v) { return v < 218 && Oval{128, 218, 84, 66, t}(u, v); }, WHITE); flatly(a, Stick{44, 216, 212, 216, t}, WHITE); break;
+        case G_BOX: flatly(a, [](int u, int v) { return Round{36, 36, 184, 184, 10}(u, v) && !Round{56, 56, 144, 144, 2}(u, v); }, WHITE); flatly(a, Stick{46, 100, 210, 100, t}, WHITE); flatly(a, Stick{112, 134, 144, 134, t}, WHITE); break;
+        case G_INFO: flatly(a, Hoop{128, 128, 92, t}, WHITE); flatly(a, Disc{128, 84, 13}, WHITE); flatly(a, Stick{128, 122, 128, 174, t}, WHITE); break;
+        case G_HOME: flatly(a, Stick{34, 122, 128, 40, t}, WHITE); flatly(a, Stick{128, 40, 222, 122, t}, WHITE); flatly(a, Stick{62, 112, 62, 212, t}, WHITE); flatly(a, Stick{194, 112, 194, 212, t}, WHITE); flatly(a, Stick{62, 212, 194, 212, t}, WHITE); flatly(a, Stick{128, 160, 128, 206, t}, WHITE); break;
+        case G_DESK: flatly(a, [](int u, int v) { return Round{28, 46, 200, 134, 10}(u, v) && !Round{48, 66, 160, 94, 2}(u, v); }, WHITE); flatly(a, Stick{88, 214, 168, 214, t}, WHITE); flatly(a, Stick{128, 176, 128, 210, t}, WHITE); break;
+        case G_DOCS: for (int i = 0; i < 2; i++) flatly(a, Stick{96, 124 + i * 36, 160, 124 + i * 36, t}, WHITE);
+            flatly(a, Stick{62, 34, 62, 222, t}, WHITE); flatly(a, Stick{62, 222, 194, 222, t}, WHITE); flatly(a, Stick{194, 222, 194, 84, t}, WHITE); flatly(a, Stick{194, 84, 144, 34, t}, WHITE); flatly(a, Stick{144, 34, 62, 34, t}, WHITE); break;
+        case G_DOWN: flatly(a, Stick{128, 34, 128, 160, t}, WHITE); flatly(a, Stick{128, 160, 78, 110, t}, WHITE); flatly(a, Stick{128, 160, 178, 110, t}, WHITE); flatly(a, Stick{42, 214, 214, 214, t}, WHITE); break;
+        case G_MUSIC: flatly(a, Hoop{76, 190, 26, t}, WHITE); flatly(a, Hoop{180, 172, 26, t}, WHITE); flatly(a, Stick{102, 188, 102, 62, t}, WHITE); flatly(a, Stick{206, 170, 206, 42, t}, WHITE); flatly(a, Stick{102, 62, 206, 42, t}, WHITE); break;
+        case G_PICS: flatly(a, [](int u, int v) { return Round{28, 44, 200, 168, 10}(u, v) && !Round{48, 64, 160, 128, 2}(u, v); }, WHITE); flatly(a, Disc{166, 100, 15}, WHITE);
+            flatly(a, Stick{44, 186, 100, 116, t}, WHITE); flatly(a, Stick{100, 116, 146, 172, t}, WHITE); flatly(a, Stick{146, 172, 170, 146, t}, WHITE); flatly(a, Stick{170, 146, 210, 188, t}, WHITE); break;
+        case G_DRIVE: flatly(a, [](int u, int v) { return Round{28, 66, 200, 124, 10}(u, v) && !Round{48, 86, 160, 84, 2}(u, v); }, WHITE); flatly(a, Stick{40, 130, 216, 130, t}, WHITE); flatly(a, Disc{178, 151, 10}, WHITE); break;
+        case G_TRASH: flatly(a, Stick{40, 70, 216, 70, t}, WHITE); flatly(a, Stick{66, 72, 80, 222, t}, WHITE); flatly(a, Stick{190, 72, 176, 222, t}, WHITE); flatly(a, Stick{80, 222, 176, 222, t}, WHITE); flatly(a, Stick{98, 66, 98, 36, t}, WHITE); flatly(a, Stick{98, 36, 158, 36, t}, WHITE); flatly(a, Stick{158, 36, 158, 66, t}, WHITE);
+            flatly(a, Stick{110, 112, 113, 180, t}, WHITE); flatly(a, Stick{146, 112, 143, 180, t}, WHITE); break;
+        case G_FOLDER: flatly(a, Stick{34, 56, 34, 204, t}, WHITE); flatly(a, Stick{34, 204, 222, 204, t}, WHITE); flatly(a, Stick{222, 204, 222, 82, t}, WHITE); flatly(a, Stick{222, 82, 126, 82, t}, WHITE); flatly(a, Stick{126, 82, 100, 56, t}, WHITE); flatly(a, Stick{100, 56, 34, 56, t}, WHITE); break;
+        case G_PLAY: flatly(a, Tri{72, 40, 212, 128, 72, 216}, WHITE); break;
+        case G_SAVE: flatly(a, [](int u, int v) { return Round{36, 36, 184, 184, 10}(u, v) && !Round{56, 56, 144, 144, 2}(u, v); }, WHITE); flatly(a, [](int u, int v) { return Round{84, 46, 84, 62, 2}(u, v); }, WHITE); flatly(a, Stick{86, 160, 170, 160, t}, WHITE); break;
+        case G_FIND: flatly(a, Hoop{110, 110, 68, t + 2}, WHITE); flatly(a, Stick{160, 160, 218, 218, t + 3}, WHITE); break;
+        case G_PLUS: flatly(a, Stick{128, 48, 128, 208, t + 1}, WHITE); flatly(a, Stick{48, 128, 208, 128, t + 1}, WHITE); break;
         default: break;
     }
 }
-void icon(Icon which, int x, int y, int size, int alpha) {
-    static struct Made { Icon k; Art a; } made[96];
-    static int count = 0;
-    if (which == I_NONE || size <= 0 || !seen({x, y, size, size})) return;
-    Art* a = nullptr;
-    for (int i = 0; i < count; i++) if (made[i].k == which && made[i].a.n == size) a = &made[i].a;
-    if (!a) {
-        if (count == 96) return;
-        size_t bytes = static_cast<size_t>(size) * static_cast<size_t>(size) * 4;
-        uint32_t* px = static_cast<uint32_t*>(kmallocAny(bytes));
-        if (!px) return;
-        memset(px, 0, bytes);
-        made[count] = {which, {px, size}};
-        a = &made[count++].a;
-        drawArt(*a, which);
-    }
-    for (int j = 0; j < size; j++) for (int i = 0; i < size; i++) if (uint32_t p = a->px[j * size + i]) V->blend(x + i, y + j, p & 0xFFFFFF, static_cast<int>(p >> 24) * alpha / 255);
+static const Art* artOf(Icon which, int size) {
+    static struct Made { Icon k; Art a; uint32_t used; } made[128];
+    static uint32_t turn = 0;
+    Made* at = made;                    // the one that was not needed for longest makes room
+    turn++;
+    for (Made& m : made) { if (m.a.px && m.k == which && m.a.n == size) { m.used = turn; return &m.a; } if (m.used < at->used) at = &m; }
+    size_t bytes = static_cast<size_t>(size) * static_cast<size_t>(size) * 4;
+    uint32_t* px = static_cast<uint32_t*>(kmallocAny(bytes));
+    if (!px) return nullptr;
+    kfree(at->a.px);
+    memset(px, 0, bytes);
+    *at = {which, {px, size}, turn};
+    drawArt(at->a, which);
+    return &at->a;
 }
+static void put(Icon which, int x, int y, int size, int alpha, bool one, uint32_t rgb) {
+    if (which == I_NONE || size <= 0 || !seen({x, y, size, size})) return;
+    const Art* a = artOf(which, size);
+    for (int j = 0; a && j < size; j++) for (int i = 0; i < size; i++) if (uint32_t p = a->px[j * size + i]) V->blend(x + i, y + j, one ? rgb : p & 0xFFFFFF, static_cast<int>(p >> 24) * alpha / 255);
+}
+void icon(Icon which, int x, int y, int size, int alpha) { put(which, x, y, size, alpha, which >= G_LOGO, ACCENT); }
+void glyph(Icon which, int x, int y, int size, uint32_t rgb, int alpha) { put(which, x, y, size, alpha, true, rgb); }
 }

@@ -39,6 +39,13 @@ struct DomHost {
     void (*random)(uint8_t*, uint32_t);
     bool (*digest)(const char* name, const uint8_t* d, size_t n, uint8_t* out, int* size); // SHA-1 and SHA-2; out: 64 bytes
     void (*title)(void*, const char*);
+    // Pages in pages. Each has a number; scripts of one know the others by it.
+    int id, parent, top;
+    const char *name, *referrer;
+    int (*frame)(void*, Elem* n, const char* text); // the number of what is inside this <iframe>, which begins to load; 0: nothing, negative: a text of our own. text: show this
+    void (*post)(void*, int to, const char* text, size_t n, const char* origin, const char* port); // a message; origin: only if it is there, / the same as ours
+    bool (*kin)(void*, int id, int* parent, int* top, char* name, List<int>& kids); // name: 128 bytes. False: no longer there
+    void (*goFar)(void*, int id, const char* url, bool replace);
     void (*fill)(void*, Elem*);             // this is to fill the window; null: no longer
 };
 struct DomEvent { const char* type; int x, y, button, detail; const char *key, *code; int keyCode; bool shift, ctrl, alt; char kind; bool bubbles, cancel; Elem* other; }; // kind: m mouse, k key, i input, f focus, e other
@@ -52,6 +59,7 @@ bool domChanged(const Dom& d);              // the page has to be styled and lai
 void domShown(Dom& d);                      // that was done
 void domAnswer(Dom& d, uint32_t id, int status, const char* url, const char* head, const uint8_t* body, size_t n); // status 0: failed
 bool domFire(Dom& d, Elem* n, const DomEvent& e); // n null: the window. False: a script does not want the usual effect
+void domMail(Dom& d, int from, const char* origin, const char* text, size_t n, const char* port); // what another page posted
 void domPlaced(Dom& d, int what);           // 0: laid out anew, 1: scrolled, 2: other size, 3: all pictures and styles are here
 void domLoaded(Dom& d, Elem* n, bool ok);
 void domMedia(Dom& d, Elem* n);             // its player has news

@@ -158,7 +158,12 @@ static JsV sourceText(Vm& vm, Obj* re) { // so that /.../ around it means the sa
     return o.done();
 }
 #define REGEX if (!isObj(a.self)) return jsThrow(vm, E_TYPE, "this is not a regular expression"); JsV re = a.self; Str* s = jsString(vm, a[0]); if (vm.thrown) return UNDEF; jsFlat(vm, s)
-static bool hasFlag(Vm& vm, JsV re, char f) { JsV v = jsGet(vm, re, of(vm.at.flags_)); if (vm.thrown) return false; const Str* s = jsFlat(vm, jsString(vm, v)); for (uint32_t i = 0; i < s->n; i++) if (s->at(i) == static_cast<uint8_t>(f)) return true; return false; }
+static JsV flagGet(Vm& vm, Args& a);
+static bool hasFlag(Vm& vm, JsV re, char f) { 
+    Desc d;
+    if (isClass(re, O_REGEXP) && objOf(re)->proto == vm.protos[PR_REGEXP] && objOf(re)->n <= 1 && jsOwn(vm, objOf(re)->proto, of(vm.at.flags_), &d) && isClass(d.get, O_NATIVE) && objOf(d.get)->nat.call == flagGet) { // nobody changed how it is asked
+        const Str* s = strOf(objOf(re)->host.w); for (uint32_t i = 0; i < s->n; i++) if (s->at(i) == static_cast<uint8_t>(f)) return true; return false; }
+    JsV v = jsGet(vm, re, of(vm.at.flags_)); if (vm.thrown) return false; const Str* s = jsFlat(vm, jsString(vm, v)); for (uint32_t i = 0; i < s->n; i++) if (s->at(i) == static_cast<uint8_t>(f)) return true; return false; }
 static bool stepOver(Vm& vm, JsV re, const Str* s, bool unicode) { // after an empty match
     double d = jsInteger(vm, jsGet(vm, re, of(vm.at.lastIndex_)));
     if (vm.thrown) return false;
@@ -190,14 +195,17 @@ static JsV regexReplace(Vm& vm, Args& a) {
             if (plain) o.add(w, 0, w->n);
             else {
                 Obj* l = jsArray(vm, static_cast<uint32_t>(n) + 3);
+                Keep keep(l);
                 for (int i = 0; i < n; i++) jsPush(vm, l, g.p[i * 2] < 0 ? UNDEF : of(jsSlice(vm, s, static_cast<uint32_t>(g.p[i * 2]), static_cast<uint32_t>(g.p[i * 2 + 1]))));
                 JsV names = jsRegexNames(vm, r, l->elems);
                 if (call) {
                     jsPush(vm, l, ofInt(static_cast<int32_t>(at))); jsPush(vm, l, of(s));
                     if (names != UNDEF) jsPush(vm, l, names);
+                    JsV next = TRY(jsGet(vm, re, of(vm.at.lastIndex_)));
                     JsV v = TRY(jsCall(vm, with, UNDEF, l->elems, static_cast<int>(l->elemN)));
                     Str* t = TRY(jsString(vm, v));
                     o.add(t);
+                    if (global) { TRY(jsPut(vm, re, of(vm.at.lastIndex_), next)); } // it may have used the same expression
                 } else expand(o, s, at, end, w, l->elems, n, names);
             }
             if (vm.thrown || !global) break;
@@ -211,6 +219,7 @@ static JsV regexReplace(Vm& vm, Args& a) {
             if (r == NUL) break;
             uint32_t n = TRY(jsLength(vm, r));
             Obj* l = jsArray(vm);
+            Keep keep(l);
             for (uint32_t i = 0; i < (n ? n : 1); i++) { JsV v = TRY(jsGet(vm, r, ofInt(static_cast<int32_t>(i)))); if (v != UNDEF || !i) { v = of(jsString(vm, v)); if (vm.thrown) return UNDEF; } jsPush(vm, l, v); }
             uint32_t len = strOf(l->elems[0])->n, at = clamp(vm, jsGet(vm, r, of(vm.at.index_)), s->n, 0), end = at + len < s->n ? at + len : s->n;
             JsV names = TRY(jsGet(vm, r, of(vm.at.groups_)));

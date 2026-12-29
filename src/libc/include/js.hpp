@@ -215,6 +215,7 @@ struct Vm {
     // Memory
     JsPage *pages, *spare; Cell* freeCells[12]; uint8_t** pageTable; uint32_t pageTableSize, pageCount;
     size_t bytes, live, limit;                          // bytes: used since the last collection; limit: of everything
+    struct Keys* keys;
     int hold; uintptr_t stackTop; Cell** marks; uint32_t markN, markCap; bool lost;
     Str** atoms; uint32_t atomCount, atomSize;
     // Running
@@ -278,6 +279,14 @@ bool jsOwn(Vm& vm, Obj* o, JsV key, Desc* d);           // also an Exotic
 bool jsDefine(Vm& vm, Obj* o, JsV key, JsV v, uint32_t fl = P_ALL); // replaces whatever is there
 bool jsDefineDesc(Vm& vm, Obj* o, JsV key, const Desc& d); // by the rules; false: refused
 bool jsDelete(Vm& vm, Obj* o, JsV key);
+// A list of names while other code may run: the collector looks at it, and it goes with its block.
+struct Keys : Buffer {
+    Vm& vm; Keys* up;
+    explicit Keys(Vm& v) : vm(v), up(v.keys) { v.keys = this; }
+    ~Keys() { vm.keys = up; release(); }
+    Keys(const Keys&) = delete;
+    Keys& operator=(const Keys&) = delete;
+};
 void jsKeys(Vm& vm, Obj* o, Buffer& out, bool strings, bool symbols); // own ones, in order, JsV each
 Obj* jsProtoOf(Vm& vm, Obj* o);
 bool jsSetProto(Vm& vm, Obj* o, Obj* proto);
@@ -310,6 +319,9 @@ Str* jsTypeOf(Vm& vm, JsV v);
 bool jsInstance(Vm& vm, JsV v, JsV f);
 
 // Calls
+// While only `elems` of an object is in use the compiler may forget the object itself, and then the
+// collector frees both. Whoever hands out elems and lets other code run keeps the object with this.
+struct Keep { Cell* c; explicit Keep(Cell* cell) : c(cell) {} ~Keep() { asm volatile("" : : "g"(c)); } Keep(const Keep&) = delete; Keep& operator=(const Keep&) = delete; };
 JsV jsCall(Vm& vm, JsV f, JsV self, JsV* args = nullptr, int n = 0);
 JsV jsCall(Vm& vm, JsV f, JsV self, JsV a);
 JsV jsNew(Vm& vm, JsV f, JsV* args, int n, JsV target = UNDEF);

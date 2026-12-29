@@ -19,7 +19,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - **Serial debug logging**: COM1 output for boot and runtime diagnostics without touching the screen
 
 ### Desktop
-- Login screen, five wallpapers (or your own picture), a bar with clock, network, Tor and power menu, and a dock
+- Login screen, five wallpapers (or your own picture), dark and light style, and one bar at the bottom with the menu, your programs, clock, network, Tor and power
 - Folders and files on the desktop and in windows: create, rename, copy, move, drag and drop, trash and restore
 - Windows that move, resize, maximise, minimise, and snap to the sides of the screen
 - The terminal and the browser each have a window with tabs, up to 8 tabs in all, each with its own shell and jobs
@@ -32,7 +32,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - 256 and 24-bit colours, UTF-8, 60 updates a second, scrollback
 - Boot animation that opens into the login screen; any key skips it
 - A welcome page: choose a name and, if you like, a password, or press Skip (Esc) and go straight in. Files live in memory, so it asks at every start
-- Click the speaker at the top right for a volume slider: pull it, use the mouse wheel or the arrow keys, and click the speaker in the panel to mute. A right click on the speaker in the bar mutes at once
+- Click the speaker at the bottom right for a volume slider: pull it, use the mouse wheel or the arrow keys, and click the speaker in the panel to mute. A right click on the speaker in the bar mutes at once
 - Windows, menus and messages move softly; a click ends a movement at once, and **Settings → Appearance → Animations** turns all of it off
 - A sound at the start and a short one when switching off or restarting, worked out while they play (`play chime` and `play goodbye` play them again); no sound when muted
 - Task manager, as a window and as `top` in the terminal: processor, memory and network graphs, and the tasks, which you can end
@@ -60,7 +60,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - Shell with pipes, redirection, variables, globs, `$(...)`, `if`/`case`/`for`/`while`, functions, aliases, scripts and background jobs
 - Users, file owners and permissions, `sudo`, `user`
 - One tool per job: `net`, `wifi`, `dns`, `tor`, `sys`, `user`, `date`. Names from other systems, such as `ifconfig`, `wget` or `sha256sum`, run the tool that does the job here
-- Tab completion (sub-commands too), colours while typing, suggestions from the history, Ctrl+R search, line editing, scrollback, Ctrl+C, `nano` and `less`
+- Tab completion (sub-commands too), colours while typing, suggestions from the history, Ctrl+R search, line editing, scrollback, Ctrl+C, `edit`, `nano` and `less`
 - The same session on the screen and on a serial console (COM1)
 
 ### Filesystem
@@ -95,7 +95,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 | Programs | `pkg [install\|remove\|search\|list\|update]` |
 | System | `sys [memory\|processor\|devices\|identity\|security\|certificates\|log\|name]` `date [set\|zone\|sync\|source]` `top [list]` `ps` `pgrep` `pkill` `killall` `free` `uptime` `uname` `arch` `lscpu` `nproc` `neofetch` `watch` `cal` `time` `sleep` `clear` `reboot` `shutdown` |
 | Users | `user [list\|add\|remove\|password\|switch]` `whoami` `id` `sudo` `chown` |
-| Files | `ls` `cd` `pwd` `cat` `mkdir` `rmdir` `rm` `cp` `mv` `touch` `chmod` `stat` `find` `du` `df` `ln` `readlink` `realpath` `tree` `mktemp` `truncate` `split` `nano` `less` |
+| Files | `ls` `cd` `pwd` `cat` `mkdir` `rmdir` `rm` `cp` `mv` `touch` `chmod` `stat` `find` `du` `df` `ln` `readlink` `realpath` `tree` `mktemp` `truncate` `split` `edit` `nano` `less` |
 | Text | `echo` `printf` `head` `tail` `wc` `grep` `sed` `sort` `uniq` `cut` `tr` `tac` `rev` `nl` `fold` `paste` `comm` `cmp` `diff` `strings` `shuf` `yes` `factor` `tee` `xargs` `seq` `hash` `base64` `hexdump` |
 
 ```bash
@@ -114,7 +114,7 @@ dns gmail.com mx
 - The bar above a folder shows where you are. Click a part of it to go there, or click the empty space behind it (or press Ctrl+L) to type a path: Tab completes, Enter goes, Esc cancels.
 - Right-click a title bar to minimise, maximise or close, and the terminal to copy, paste or open a tab.
 - Right-click a file or folder to open, cut, copy, rename or delete it, or to see its properties. Right-click a picture to use it as the background.
-- Double-click opens: folders in a window, text in `nano`, pictures in their own window, sound and video in `play`.
+- Double-click opens: folders in a window, text in MrHakEditor, pictures in their own window, sound and video in `play`.
 - Drag files onto a folder to move them, or onto the trash to delete them. Right-click a file in the trash to restore it.
 - What is on the desktop is in `~/Desktop`, so files made in the terminal appear there too.
 - Files live in memory, so folders you create are gone after switching off.
@@ -187,7 +187,7 @@ Open **Settings** from the dock, the menu or a right click on the desktop.
 
 | Page | What you can change |
 |---|---|
-| Appearance | background, animations, size of the letters in the terminal |
+| Appearance | dark or light, colour, background, animations, size of the letters in the terminal |
 | Sound | loudness, silence, system sounds |
 | Network | see the connection, open the Wi-Fi list, encrypted name lookups |
 | Privacy | Tor for everything, a new identity at every start or always the same |
@@ -200,6 +200,24 @@ Open **Settings** from the dock, the menu or a right click on the desktop.
 Settings last until you switch off, like everything else.
 
 The **Task manager** (dock, or Ctrl+Shift+Esc) shows processor, memory and network over time and lists what is running. Click a heading to sort, choose a task, and press **End task** or Del. Tasks of the system itself cannot be ended.
+
+## MrHakEditor
+
+Open it from the bar or the menu, double-click a text file, or type `edit FILE`. It colours C, C++, Java, Python, JavaScript, TypeScript, Rust, Go, C#, Kotlin, PHP, Ruby, Lua, Shell, Assembly, HTML, CSS, JSON, SQL, Markdown, makefiles and settings files.
+
+**Run** saves the file and runs it in a terminal. If the language is missing, it offers to install it (64-bit system only).
+
+| Key | Does |
+|---|---|
+| Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+W | new, open, save, close; Ctrl+Shift+S saves under another name |
+| Ctrl+R | run |
+| Ctrl+F, Ctrl+U | find; find and replace |
+| Ctrl+G | go to a line |
+| Ctrl+Z, Ctrl+Y | undo, redo |
+| Ctrl+D, Ctrl+K | repeat the line, cut the line |
+| Ctrl+/ | turn lines into a remark and back |
+| Ctrl+B | show or hide the folders |
+| Ctrl and `+`, `-`, `0` | size of the letters |
 
 ## Networking Guide
 
@@ -249,7 +267,7 @@ make wifi-firmware            # once, on Linux: the card needs its maker's own f
 make all64                    # or make usb-image
 ```
 
-Click the network name at the top right ("Offline" when there is none). The panel lists the networks in range, strongest first. Choose one, type its password and press **Connect**. **Look again** searches again, and a connected network offers **Disconnect**. The arrow keys, Enter and Esc work too.
+Click the network name at the bottom right ("Offline" when there is none). The panel lists the networks in range, strongest first. Choose one, type its password and press **Connect**. **Look again** searches again, and a connected network offers **Disconnect**. The arrow keys, Enter and Esc work too.
 
 The same from a terminal:
 
@@ -289,8 +307,8 @@ Keys: Ctrl+L address, Ctrl+F find, Ctrl+R reload, Ctrl+D bookmark, Ctrl+N new id
 
 What it does for your privacy:
 
-- **Tor by default**, one circuit per site. If Tor cannot connect, nothing is loaded. The purple button shows the way and gives a new circuit
-- **Scripts** run in an interpreter of our own that makes no machine code. All see the same computer: Windows, English, UTC, two processors, a clock that counts in steps, and drawings that come back empty. The purple button also switches scripts off; Esc ends those that hang
+- **Tor by default**, one circuit per site. If Tor cannot connect, nothing is loaded. The **Tor** button shows the way and gives a new circuit
+- **Scripts** run in an interpreter of our own that makes no machine code. All see the same computer: Windows, English, UTC, two processors, a clock that counts in steps, and drawings that come back empty. The same button also switches scripts off; Esc ends those that hang
 - **Sound** only after you clicked or typed something in the page
 - Public pages may not reach your own network, and what scripts store is gone on closing
 - **HTTPS first**: an unencrypted page opens only if you agree
@@ -304,8 +322,9 @@ Video is H.264 with AAC sound, in MP4, also when a page delivers it in pieces.
 What it cannot do:
 
 - YouTube finds and plays films, but stops them after about 40 seconds, because it wants proof of a browser it knows. Other sites with such checks may refuse as well
-- VP9, AV1, HEVC, Opus and copy-protected video; WebGL, WebSocket, workers; pages inside pages are shown as links
-- Chinese, Japanese, Korean and Arabic letters, and fonts that pages bring with them
+- VP9, AV1, HEVC, Opus and copy-protected video; WebGL, WebSocket, workers
+- Chinese, Japanese and Korean letters, emoji, and fonts that pages bring with them
+- YouTube turns most Tor addresses away; the browser says so and offers a direct connection. Amazon and IMDb stay blank behind their visitor check, and Twitch shows channels but not its home page
 - Onion sites that need a key
 
 Its TLS looks different from Tor Browser's, so an attentive site can tell that you use MrHakOS. Nobody has audited it: if your safety depends on it, use Tor Browser.

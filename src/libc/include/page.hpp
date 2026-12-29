@@ -85,6 +85,8 @@ struct Elem {
     int place;                  // counted through the tree by the layout
     Elem* extra[2];             // ::before and ::after; in the tree only while it is laid out; without a style: not there
     bool listed;                // in Page::hosts
+    struct SheetUse* uses;      // of the root of a shadow tree: its sheets
+    bool framed;                // an <iframe> that shows a page of its own: see Page::paintFrame
 };
 const char* attrOf(const Elem* n, const char* name); // null if missing
 
@@ -118,7 +120,7 @@ struct Style {
     int32_t fontSize, lineHeight;   // lineHeight: px, or negative: -factor * 256
     uint8_t face;                   // F_BOLD, F_ITALIC, F_MONO
     uint8_t align, white, list, transform; // list: 0 none, 1 disc, 2 circle, 3 square, 4 numbers, 5 letters, 6 capitals, 7 roman; transform: 1 upper, 2 lower, 3 first letters
-    bool hidden, noBreak;
+    bool hidden, noBreak, rtl;
     bool through;                   // clicks go to what lies below
     int32_t indent, cellSpacing;
     Var* vars;
@@ -165,7 +167,7 @@ struct Item {
     int32_t x, y, w, h, base;       // base: from y down to the line the letters stand on
     uint32_t color;
     uint16_t radius;
-    uint8_t edge[4];                // I_BORDER
+    uint8_t edge[4];                // I_BORDER; I_TEXT: the first says that its lines run to the left
     const char* text;
     uint32_t len;
     Elem* node;
@@ -173,7 +175,8 @@ struct Item {
 struct Clip { int32_t x0, y0, x1, y1; };
 
 // Many shadow trees have the same styles: read once, the rules are copied.
-struct SheetMemo { uint32_t hash; size_t len; const char* base; Rule *first, *last; };
+struct SheetMemo { uint32_t hash; size_t len; const char* base; const void* group; }; // a sheet of shadow trees: read once, however many use it
+struct SheetUse { const void* group; uint32_t place; SheetUse* next; };
 template <typename T> struct List { // grows; add() returns null when out of memory
     T* at = nullptr;
     int n = 0, cap = 0;
@@ -203,8 +206,8 @@ struct Page {
     List<Elem*> slotted;            // slots that show something else now; for scripts
     List<Elem*> givers;             // slots with something to show
     bool slotsStale = false;
-    const Elem* scope = nullptr;    // the shadow tree that a sheet being added is for
-    Rule* lastRule = nullptr;
+    const void* group = nullptr;    // of the sheet that is being read, if it is for shadow trees
+    Elem* scope = nullptr;          // the shadow tree that a sheet being added is for
     Style* nothing = nullptr;       // of all that is not shown
     List<SheetMemo> memo;
     List<Elem*> hosts;              // have, or had, a ::before or ::after
@@ -235,6 +238,9 @@ struct Page {
     void (*playersGone)(Page&) = nullptr;
     bool acted = false;             // the user did something here: sound may start
     Elem* filling = nullptr;           // fills the window
+    void (*paintFrame)(void* owner, const Item& k, struct Surface& s, const Clip& c, int x, int y) = nullptr; // what is inside an <iframe>
+    void* frameOwner = nullptr;
+    bool inFrame = false, bare = false; // it is itself in one; it says no background, so there one looks through
     const char* find = nullptr;     // marked while painting; small letters
     void release();
 };
@@ -284,8 +290,11 @@ bool boxOf(Page& p, Elem* n);                               // fills in top, lef
 // paint.cpp
 struct Surface { uint32_t* px; int w, h, stride; };         // 0x00RRGGBB
 int textWidth(const char* t, size_t n, int size, int face, bool pre = false);
+bool hasRtl(const char* t, size_t n);  // has letters that run to the left
+int textSide(const char* t, size_t n); // the way its first letter runs: 1 to the left, 2 to the right, 0 no letters
 void fontMetrics(int size, int face, int* ascent, int* descent);
-void drawText(Surface& s, const Clip& c, int x, int base, const char* t, size_t n, int size, int face, uint32_t rgb, bool pre = false);
+void drawText(Surface& s, const Clip& c, int x, int base, const char* t, size_t n, int size, int face, uint32_t rgb, bool pre = false, int way = -1); // way: 1 the text as a whole runs to the left, 0 to the right, -1 as its first letter says
+void textDots(int x, int base, const char* t, size_t n, int size, int face, void (*dot)(void* to, int x, int y, int cover), void* to); // the same for other places than a surface
 void drawBox(Surface& s, const Clip& c, int x, int y, int w, int h, int radius, uint32_t argb);
 void paintPage(const Page& p, Surface& s, int left, int top, const Clip& c, const Elem* focus); // what is at left, top of the page goes to the corner of c
 void paintRelease();

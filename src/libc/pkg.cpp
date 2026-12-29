@@ -166,7 +166,7 @@ static bool unpack(const uint8_t* d, size_t n, Buffer& names) {
         if (startsWith(full, "/etc/") && old && !old->link) continue; // settings stay as they are
         if (old) g_fs.remove(full, false);
         if (t->type == '2') { if (g_fs.symlink(t->link, full)) ok = false; }
-        else if (t->type == '1') { char from[520]; formatText(from, sizeof(from), "/%s", t->link); if (g_fs.copy(from, full, false)) ok = false; }
+        else if (t->type == '1') { if (!goodPath(t->link)) continue; char from[520]; formatText(from, sizeof(from), "/%s", t->link); if (g_fs.copy(from, full, false)) ok = false; }
         else if (t->type == '0' || !t->type) {
             if (g_fs.write(full, "", 0)) { ok = false; break; }
             Node* f = g_fs.find(full);
@@ -398,6 +398,15 @@ static int install(int argc, char** argv) {
         if (!installOne(&g_all[i], ++k, all)) return 1;
     }
     if (g_fs.find("/usr/bin/python3") && !g_fs.find("/usr/bin/python")) g_fs.symlink("python3", "/usr/bin/python");
+    if (Node* jvm = g_fs.find("/usr/lib/jvm")) for (Node* v = jvm->child; v; v = v->next) { // the newest one gives the commands, as Alpine's script does
+        char bin[160], to[200], at[120];
+        formatText(bin, sizeof(bin), "/usr/lib/jvm/%s/bin", v->name);
+        Node* b = v->dir ? g_fs.find(bin) : nullptr;
+        if (!b || !b->dir) continue;
+        if (!g_fs.find("/usr/lib/jvm/default-jvm", false)) { g_fs.symlink(v->name, "/usr/lib/jvm/default-jvm"); }
+        for (Node* f = b->child; f; f = f->next) { formatText(at, sizeof(at), "/usr/bin/%s", f->name); formatText(to, sizeof(to), "%s/%s", bin, f->name); if (!g_fs.find(at, false)) g_fs.symlink(to, at); }
+        break;
+    }
     out("Done.\n");
     return 0;
 }

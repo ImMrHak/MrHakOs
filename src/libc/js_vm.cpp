@@ -234,6 +234,7 @@ __attribute__((noinline)) void jsCollect(Vm& vm) {
     for (Sym** s = reinterpret_cast<Sym**>(&vm.sym); s < reinterpret_cast<Sym**>(&vm.sym + 1); s++) jsMark(vm, *s);
     for (Frame* f = vm.frame; f; f = f->up) { jsMark(vm, f->code); jsMark(vm, f->func); }
     for (size_t i = vm.jobAt * sizeof(Job); i + sizeof(Job) <= vm.jobs.len; i += sizeof(Job)) for (JsV v : reinterpret_cast<Job*>(vm.jobs.data + i)->a) jsMark(vm, v);
+    for (Keys* k = vm.keys; k; k = k->up) for (size_t i = 0; i + 8 <= k->len; i += 8) { JsV v; memcpy(&v, k->data + i, 8); jsMark(vm, v); }
     if (vm.mark) vm.mark(vm);
     for (;;) {
         drain(vm);
@@ -1220,7 +1221,7 @@ static JsV forIn(Vm& vm, JsV v) {
         bool any = k == o || k->elemN || k->ex;
         for (uint32_t i = 0; i < k->n && !any; i++) any = isStr(k->props[i].key) && k->props[i].fl & P_ENUM;
         if (!any) continue;
-        Buffer b;
+        Keys b(vm);
         jsKeys(vm, k, b, true, false);
         if (k != o && !seen) { seen = jsObject(vm, nullptr); for (uint32_t i = 0; i < names->elemN; i++) jsDefine(vm, seen, names->elems[i], TRUE_); }
         for (size_t i = 0; i < b.len && !vm.thrown; i += 8) {
@@ -1332,6 +1333,7 @@ JsV jsNew(Vm& vm, JsV f, JsV* args, int n, JsV target) {
     if (o->a == O_BOUND) {
         Obj* extra = objOf(o->bound.args);
         Obj* all = jsArray(vm, extra->elemN + static_cast<uint32_t>(n));
+        Keep keep(all);
         for (uint32_t i = 0; i < extra->elemN; i++) jsPush(vm, all, extra->elems[i]);
         for (int i = 0; i < n; i++) jsPush(vm, all, args[i]);
         return jsNew(vm, o->bound.f, all->elems, static_cast<int>(all->elemN), target == f ? o->bound.f : target);
@@ -1699,7 +1701,7 @@ static JsV run(Vm& vm, Code* c, Obj* func, JsV self, JsV* args, int argc, JsV ta
                 if (!isNullish(from)) {
                     Obj* o = jsToObject(vm, from);
                     if (!o) FAIL;
-                    Buffer b;
+                    Keys b(vm);
                     jsKeys(vm, o, b, true, true);
                     for (size_t i = 0; i < b.len && !vm.thrown; i += 8) {
                         JsV k; memcpy(&k, b.data + i, 8);

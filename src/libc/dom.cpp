@@ -13,7 +13,7 @@ extern "C" const char g_domScript[];
 uint8_t* jsBytes(JsV v, size_t* n);
 JsV jsUint8(Vm& vm, const void* data, size_t n);
 
-enum Hook { H_FIRE, H_DUE, H_ANSWER, H_START, H_INSERTED, H_REMOVED, H_NOTE, H_PLACED, H_LOADED, H_BACK, H_ERROR, H_REPORT, H_MEDIA, HOOKS };
+enum Hook { H_FIRE, H_DUE, H_ANSWER, H_START, H_INSERTED, H_REMOVED, H_NOTE, H_PLACED, H_LOADED, H_BACK, H_ERROR, H_REPORT, H_MEDIA, H_MAIL, HOOKS };
 struct Chosen { uint32_t hash; char* text; const Selector* s; };
 struct Dom {
     Page* p;
@@ -169,6 +169,7 @@ static bool detach(Dom& d, Elem* n) {
     if (shown && hasSheets(n)) d.p->sheetsStale = true;
     Elem *before = n->prev, *after = n->next;
     unlink(d, n);
+    if (shown) for (Elem* k = n; k; k = nextDeep(k, n)) { k->style = nullptr; for (Elem* x : k->extra) if (x) x->style = nullptr; } // styles live only as long as the page has them
     if (n == d.p->body) d.p->body = nullptr;
     if (n == d.p->head) d.p->head = nullptr;
     if (shown) stale(d, up, C_KIDS); else d.version++;
@@ -587,7 +588,8 @@ static bool computed(Dom& d, Elem* n, const char* name, Buffer& b) {
     else if (is("font-style")) b.append(s.face & F_ITALIC ? "italic" : "normal");
     else if (is("font-family")) b.append(s.face & F_MONO ? "monospace" : "sans-serif");
     else if (is("line-height")) { if (s.lineHeight < 0) px(s.fontSize * -s.lineHeight / 256); else px(s.lineHeight); }
-    else if (is("text-align")) b.append(ALIGNS[s.align]);
+    else if (is("text-align")) b.append(s.align == AL_STRETCH ? "left" : ALIGNS[s.align]);
+    else if (is("direction")) b.append(s.rtl ? "rtl" : "ltr");
     else if (is("white-space")) b.append(WHITES[s.white]);
     else if (is("opacity")) { char t[16]; if (s.opacity >= 256) b.append("1"); else { formatText(t, sizeof(t), "0.%03u", static_cast<unsigned>(s.opacity * 1000 / 256)); size_t n = strlen(t); while (t[n - 1] == '0') t[--n] = '\0'; b.append(n == 2 ? "0" : t); } }
     else if (is("z-index")) { if (s.zSet) appendFormat(b, "%d", s.z); else b.append("auto"); }
@@ -915,6 +917,28 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
     {"requests", FN { if (!isClass(a[0], O_NAMESPACE)) return UNDEF; Buffer b; jsModuleRequests(vm, objOf(a[0]), b); Obj* r = jsArray(vm); for (size_t i = 0; i < b.len; i += sizeof(JsV)) { JsV v; memcpy(&v, b.data + i, sizeof(v)); jsPush(vm, r, v); } b.release(); return of(r); }, 1},
     {"link", FN { if (isClass(a[0], O_NAMESPACE) && isClass(a[2], O_NAMESPACE)) jsModuleLink(vm, objOf(a[0]), a[1], objOf(a[2])); return UNDEF; }, 3},
     {"runModule", FN { return isClass(a[0], O_NAMESPACE) ? jsModuleRun(vm, objOf(a[0])) : UNDEF; }, 1},
+    {"frame", FN {
+        Dom& d = domOf(vm);
+        Elem* n = elemOf(a[0]);
+        if (!n || !d.h.frame) return ofInt(0);
+        if (!isStr(a[1])) return ofInt(d.h.frame(d.h.owner, n, nullptr));
+        Text t(vm, a[1]);
+        return ofInt(t.ok ? d.h.frame(d.h.owner, n, t.c()) : 0);
+    }, 2},
+    {"post", FN { Dom& d = domOf(vm); Text t(vm, a[1]), o(vm, a[2]), p(vm, a[3]); if (!vm.thrown && d.h.post) d.h.post(d.h.owner, jsInt32(vm, a[0]), t.c(), t.b.len, o.c(), p.c()); return UNDEF; }, 4},
+    {"kin", FN { // [parent, top, name, the numbers of its frames]
+        Dom& d = domOf(vm);
+        int up = 0, top = 0;
+        char name[128] = "";
+        List<int> kids;
+        if (!d.h.kin || !d.h.kin(d.h.owner, jsInt32(vm, a[0]), &up, &top, name, kids)) { kids.release(); return NUL; }
+        Obj *r = jsArray(vm, 4), *k = jsArray(vm);
+        jsPush(vm, r, ofInt(up)); jsPush(vm, r, ofInt(top)); jsPush(vm, r, textOf(vm, name)); jsPush(vm, r, of(k));
+        for (int i = 0; i < kids.n; i++) jsPush(vm, k, ofInt(kids.at[i]));
+        kids.release();
+        return of(r);
+    }, 1},
+    {"goFar", FN { Dom& d = domOf(vm); Text t(vm, a[1]); if (t.ok && d.h.goFar) d.h.goFar(d.h.owner, jsInt32(vm, a[0]), t.c(), jsTrue(a[2])); return UNDEF; }, 3},
     {"media", FN { Dom& d = domOf(vm); Text t(vm, a[0]); return ofBool(t.ok && mediaMatches(*d.p, t.c(), t.b.len)); }, 1},
     {"color", FN { Text t(vm, a[0]); uint32_t c = 0; return t.ok && cssColor(t.c(), t.b.len, 0xFF000000, &c) ? ofDouble(c) : NUL; }, 1},
     {"width", FN { Text t(vm, a[0]); return t.ok ? ofInt(textWidth(t.c(), t.b.len, jsInt32(vm, a[1]), jsInt32(vm, a[2]))) : UNDEF; }, 3},
@@ -954,8 +978,14 @@ static bool domTick(Vm& vm) { Dom& d = domOf(vm); return d.h.tick(d.h.owner); }
 static void unhandled(Vm& vm, JsV e) { Dom& d = domOf(vm); JsV v[2] = {e, TRUE_}; hook(d, H_REPORT, v, 2); }
 static JsV byName(Vm& vm, JsV name) {
     Dom& d = domOf(vm);
-    if (!isStr(name)) return UNDEF;
+    int nth = isInt(name) ? jsInt32(vm, name) : -1;
+    if (!isStr(name) && nth < 0) return UNDEF;
     Text t(vm, name);
+    if (nth < 0 && t.ok && *t.c() >= '0' && *t.c() <= '9') { uint32_t v = 0; if (parseNumber(t.c(), &v, 10000)) nth = static_cast<int>(v); }
+    if (t.ok && *t.c()) for (Elem* k = d.p->html; k; k = nextNode(k, d.p->html)) if (k->tag == T_IFRAME) { // window.frames["name"], window[0]
+        const char* own = attrOf(k, "name");
+        if (nth >= 0 ? nth-- == 0 : own && strcmp(own, t.c()) == 0) return jsGet(vm, wrap(d, k), "contentWindow");
+    }
     if (t.ok && *t.c()) for (Elem* k = d.p->html; k; k = nextNode(k, d.p->html)) if (k->id && strcmp(k->id, t.c()) == 0) return wrap(d, k);
     return UNDEF;
 }
@@ -977,6 +1007,10 @@ __attribute__((noinline)) static bool setUp(Dom& d) {
     jsPut(vm, of(tools), "named", d.named);
     jsPut(vm, of(tools), "listening", d.listening);
     jsPut(vm, of(tools), "url", textOf(vm, d.url));
+    Obj* me = jsArray(vm, 5);
+    const JsV is[5] = {ofInt(d.h.id), ofInt(d.h.parent), ofInt(d.h.top), textOf(vm, d.h.name ? d.h.name : ""), textOf(vm, d.h.referrer ? d.h.referrer : "")};
+    for (JsV v : is) jsPush(vm, me, v);
+    jsPut(vm, of(tools), "me", of(me));
     JsV make = jsRun(vm, g_domScript, strlen(g_domScript), "browser:dom", 1, FN_EVAL);
     JsV arg = of(tools), got = vm.thrown ? UNDEF : jsCall(vm, make, UNDEF, &arg, 1);
     if (!vm.thrown && isClass(got, O_ARRAY)) for (uint32_t i = 0; i < HOOKS && i < objOf(got)->elemN; i++) d.hooks[i] = objOf(got)->elems[i];
@@ -1048,6 +1082,11 @@ bool domFire(Dom& d, Elem* n, const DomEvent& e) {
     JsV v[4] = {n ? wrap(d, n) : NUL, textOf(vm, e.type), textOf(vm, kind), of(o)};
     JsV r = ask(d, H_FIRE, v, 4);
     return r != FALSE_;
+}
+void domMail(Dom& d, int from, const char* origin, const char* text, size_t, const char* port) {
+    ENTER();
+    JsV v[4] = {ofInt(from), textOf(vm, origin), textOf(vm, text), textOf(vm, port)};
+    ask(d, H_MAIL, v, 4);
 }
 void domPlaced(Dom& d, int what) { ENTER(); JsV v = ofInt(what); ask(d, H_PLACED, &v, 1); }
 void domMedia(Dom& d, Elem* n) { ENTER(); JsV v[2] = {wrap(d, n), FALSE_}; ask(d, H_MEDIA, v, 2); }

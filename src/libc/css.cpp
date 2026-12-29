@@ -157,10 +157,10 @@ struct Part { PartKind kind; char op; bool last, ofType, small; const char *name
 struct Compound { Part* parts; char relation; Compound* left; }; // relation to the one on the left
 struct Selector { Compound* right; uint32_t weight; Selector* next; };
 struct Decl { uint8_t prop; bool important; const char* name; const char* v; uint32_t n; Decl* next; };
-struct Rule { Compound* selector; Decl* decls; uint32_t weight, order; const char* base; Rule* next; Rule* after; const Elem* scope; uint16_t at; uint8_t list; }; // list: 0 own, 1 page, 2 before, 3 after, 4 :host, 5 ::slotted
+struct Rule { Compound* selector; Decl* decls; uint32_t weight, order; const char* base; Rule* next; const void* group; uint16_t at; uint8_t list; }; // list: 0 own, 1 page, 2 before, 3 after, 4 :host, 5 ::slotted
 static const int BUCKETS = 512;
 struct Sheet { Rule* own[BUCKETS + 1]; Rule* page[BUCKETS + 1]; Rule* extra[2][BUCKETS + 1]; Rule* outer[2][BUCKETS + 1]; }; // outer: rules of shadow trees for their element, and for what they show of its children
-static uint32_t mixOf(const Elem* scope) { uint64_t a = reinterpret_cast<uintptr_t>(scope) >> 4; return static_cast<uint32_t>((a ^ a >> 9 ^ a >> 17) % BUCKETS); }
+static uint32_t mixOf(const void* group) { uint64_t a = reinterpret_cast<uintptr_t>(group) >> 4; return static_cast<uint32_t>((a ^ a >> 9 ^ a >> 17) % BUCKETS); }
 static const Elem* scopeOf(const Elem* n) { while (n->parent) n = n->parent; return treeOf(n) ? n : nullptr; } // the last bucket: rules without a name to look for
 
 static uint32_t hashOf(char kind, const char* t) { uint32_t h = static_cast<uint8_t>(kind); while (*t) h = h * 33 + static_cast<uint8_t>(*t++); return (h ^ h >> 9) % BUCKETS; }
@@ -487,11 +487,11 @@ bool cssMatches(const Elem* n, const Selector* s) {
 // ---------------------------------------------------------------------------
 // Properties
 // ---------------------------------------------------------------------------
-#define PROPS(X) X(_webkit_mask) X(_webkit_mask_image) X(_webkit_mask_position) X(_webkit_mask_repeat) X(_webkit_mask_size) X(align_content) X(align_items) X(align_self) X(animation) X(animation_name) X(background) X(background_color) \
+#define PROPS(X) X(_webkit_mask) X(_webkit_mask_image) X(_webkit_mask_position) X(_webkit_mask_repeat) X(_webkit_mask_size) X(align_content) X(align_items) X(align_self) X(animation) X(animation_name) X(animation_play_state) X(background) X(background_color) \
     X(background_image) X(background_position) X(background_position_x) X(background_position_y) X(background_repeat) X(background_size) X(border) X(border_bottom) X(border_bottom_color) X(border_bottom_style) \
     X(border_bottom_width) X(border_collapse) X(border_color) X(border_left) X(border_left_color) X(border_left_style) X(border_left_width) X(border_radius) X(border_right) X(border_right_color) X(border_right_style) \
     X(border_right_width) X(border_spacing) X(border_style) X(border_top) X(border_top_color) X(border_top_left_radius) X(border_top_style) X(border_top_width) X(border_width) X(bottom) X(box_sizing) X(clear) \
-    X(clip) X(clip_path) X(clip_rule) X(color) X(column_gap) X(content) X(display) X(fill) X(fill_opacity) X(fill_rule) X(flex) X(flex_basis) X(flex_direction) X(flex_flow) X(flex_grow) X(flex_shrink) X(flex_wrap) X(float) \
+    X(clip) X(clip_path) X(clip_rule) X(color) X(column_gap) X(content) X(direction) X(display) X(fill) X(fill_opacity) X(fill_rule) X(flex) X(flex_basis) X(flex_direction) X(flex_flow) X(flex_grow) X(flex_shrink) X(flex_wrap) X(float) \
     X(font) X(font_family) X(font_size) X(font_style) X(font_weight) X(gap) X(grid_area) X(grid_column) X(grid_column_end) X(grid_column_gap) X(grid_column_start) X(grid_gap) X(grid_row) X(grid_template) X(grid_template_areas) \
     X(grid_template_columns) X(height) X(inset) X(inset_block) X(inset_block_end) X(inset_block_start) X(inset_inline) X(inset_inline_end) X(inset_inline_start) X(justify_content) X(justify_items) X(left) \
     X(line_height) X(list_style) X(list_style_type) X(margin) X(margin_block) X(margin_block_end) X(margin_block_start) X(margin_bottom) X(margin_inline) X(margin_inline_end) X(margin_inline_start) X(margin_left) \
@@ -705,14 +705,11 @@ bool cssState(Page& p, Elem* from, Elem* to, uint8_t bits) {
     return any;
 }
 static void putRule(Page& p, Rule* r) {
-    uint32_t at = r->scope ? ((r->at == BUCKETS ? 0 : r->at) + mixOf(r->scope)) % BUCKETS : r->at;
+    uint32_t at = r->group ? ((r->at == BUCKETS ? 0 : r->at) + mixOf(r->group)) % BUCKETS : r->at;
     Sheet& s = *p.sheets;
     Rule** list = r->list == 0 ? &s.own[at] : r->list == 1 ? &s.page[at] : r->list < 4 ? &s.extra[r->list - 2][at] : &s.outer[r->list - 4][at];
     r->next = *list;
     *list = r;
-    r->after = nullptr;
-    if (p.lastRule) p.lastRule->after = r;
-    p.lastRule = r;
 }
 static void addRule(Page& p, Selector* s, Decl* d, bool own) {
     for (; s; s = s->next) {
@@ -723,7 +720,7 @@ static void addRule(Page& p, Selector* s, Decl* d, bool own) {
         r->weight = s->weight;
         r->order = static_cast<uint32_t>(++p.ruleCount);
         r->base = p.sheetBase;
-        r->scope = own ? nullptr : p.scope;
+        r->group = own ? nullptr : p.group;
         const Part* key = nullptr; // the rarest name decides where to look for it
         bool never = false;
         int extra = -1, outside = -1;
@@ -734,7 +731,7 @@ static void addRule(Page& p, Selector* s, Decl* d, bool own) {
             if (k->kind == K_STATE) p.stateRules = static_cast<uint8_t>(p.stateRules | k->a);
             if (k->kind == K_ID || (k->kind == K_CLASS && (!key || key->kind == K_TAG)) || (k->kind == K_TAG && !key)) key = k;
         }
-        if (never || (outside >= 0 && (extra >= 0 || !r->scope))) continue;
+        if (never || (outside >= 0 && (extra >= 0 || !r->group))) continue;
         for (const Compound* c = s->right; c && !own; c = c->left) {
             if (dependsHere(c, false)) if (const Compound** at = p.near.add()) *at = c;
             if (looksInside(c)) { if (const Compound** at = p.having.add()) *at = c; if (dependsHere(c, false)) p.havingSide = true; }
@@ -793,29 +790,30 @@ static const char* withoutComments(Arena& a, const char* t, size_t* n) {
 }
 void cssAdd(Page& p, const char* text, size_t len, bool own, int depth) {
     if (!p.sheets && !(p.sheets = p.look.make<Sheet>())) return;
-    uint32_t hash = 5381;
+    const void* group = nullptr;
     if (p.scope && !own) {
+        uint32_t hash = 5381;
         for (size_t i = 0; i < len; i++) hash = hash * 33 + static_cast<uint8_t>(text[i]);
-        for (int i = 0; i < p.memo.n; i++) {
-            const SheetMemo m = p.memo.at[i];
-            if (m.hash != hash || m.len != len || m.base != p.sheetBase) continue;
-            for (const Rule* r = m.first; r && p.ruleCount < 400000; r = r->after) {
-                Rule* c = p.look.make<Rule>();
-                if (!c) return;
-                const Rule* next = r->after;
-                *c = *r;
-                c->scope = p.scope;
-                c->order = static_cast<uint32_t>(++p.ruleCount);
-                putRule(p, c);
-                if (r == m.last || !next) break;
-            }
-            return;
+        for (int i = 0; i < p.memo.n && !group; i++) { const SheetMemo& m = p.memo.at[i]; if (m.hash == hash && m.len == len && m.base == p.sheetBase) group = m.group; }
+        bool known = group != nullptr;
+        if (!known) {
+            group = p.look.make<uint64_t>();
+            SheetMemo* m = group ? p.memo.add() : nullptr;
+            if (!m) return;
+            *m = {hash, len, p.sheetBase, group};
         }
+        SheetUse** end = &p.scope->uses;
+        uint32_t place = 0;
+        for (; *end; end = &(*end)->next, place++) if ((*end)->group == group) return;
+        SheetUse* u = p.look.make<SheetUse>();
+        if (!u) return;
+        *u = {group, place, nullptr};
+        *end = u;
+        if (known) return;
     }
-    size_t whole = len;
-    Rule* before = p.lastRule;
+    p.group = group;
     if (const char* t = withoutComments(p.look, text, &len)) parseBlock(p, t, len, own, depth);
-    if (p.scope && !own && before && p.lastRule != before) if (SheetMemo* m = p.memo.add()) *m = {hash, whole, p.sheetBase, before->after, p.lastRule};
+    p.group = nullptr;
 }
 const char* cssImport(const char*& at, const char* end, Arena& a) {
     while (at < end) {
@@ -852,14 +850,15 @@ static bool unitValue(const Around& a, int64_t v, Bit u, Value* out) {
     else if (u.is("rem")) out->px = v * a.root;
     else if (u.is("%")) out->part = v;
     else if (u.is("ex") || u.is("ch")) out->px = v * a.font * 55 / 100;
-    else if (u.is("vw") || u.is("dvw") || u.is("svw")) out->px = v * a.p.width / 100;
-    else if (u.is("vh") || u.is("dvh") || u.is("svh") || u.is("lvh")) out->px = scaled(a, v * 9);
-    else if (u.is("vmin")) out->px = scaled(a, v * 9);
-    else if (u.is("vmax")) out->px = v * a.p.width / 100;
+    else if (u.is("vw") || u.is("dvw") || u.is("svw") || u.is("lvw") || u.is("vi") || u.is("cqw") || u.is("cqi")) out->px = v * a.p.width / 100;
+    else if (u.is("vh") || u.is("dvh") || u.is("svh") || u.is("lvh") || u.is("vb") || u.is("cqh") || u.is("cqb")) out->px = scaled(a, v * 9);
+    else if (u.is("vmin") || u.is("cqmin")) out->px = scaled(a, v * 9);
+    else if (u.is("vmax") || u.is("cqmax")) out->px = v * a.p.width / 100;
     else if (u.is("pt")) out->px = scaled(a, v * 4 / 3);
     else if (u.is("cm")) out->px = scaled(a, v * 378 / 10);
     else if (u.is("mm")) out->px = scaled(a, v * 378 / 100);
     else if (u.is("in")) out->px = scaled(a, v * 96);
+    else if (u.is("pc")) out->px = scaled(a, v * 16);
     else if (u.is("lh")) out->px = v * a.font * 3 / 2;
     else return false;
     return true;
@@ -1116,7 +1115,8 @@ static void setBackground(Style& s, Bit v) {
     uint32_t c;
     Bit rest = v, w;
     s.gradient = false;
-    if (v.is("none")) { s.background = 0; return; }
+    s.background = 0;               // what is not said is back to nothing
+    if (v.is("none")) return;
     while (nextPart(rest, 0, &w)) {
         if (w.n && w.t[w.n - 1] == ',') w.n--;
         if (cssColor(w.t, w.n, s.color, &c)) { s.background = c; continue; }
@@ -1226,7 +1226,7 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
                 : v.is("contents") ? D_CONTENTS : s.display;
             break;
         case P_position: s.fixed = v.is("fixed"); s.position = v.is("absolute") || s.fixed ? P_ABSOLUTE : v.is("relative") || v.has("sticky") ? P_RELATIVE : P_STATIC; if (v.has("sticky")) s.sticky = true; break;
-        case P_float: s.side = v.is("left") || v.is("inline-start") ? 1 : v.is("right") || v.is("inline-end") ? 2 : 0; break;
+        case P_float: s.side = v.is("left") || v.is(s.rtl ? "inline-end" : "inline-start") ? 1 : v.is("right") || v.is(s.rtl ? "inline-start" : "inline-end") ? 2 : 0; break;
         case P_clear: s.clear = v.is("left") ? 1 : v.is("right") ? 2 : v.is("both") ? 3 : 0; break;
         case P__webkit_mask: case P_mask: // an icon cut out of a colour
             if (s.svg) { if (Pen* q = penOf(p, s, 0)) q->mask = keep(); break; }
@@ -1277,7 +1277,8 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
         case P_clip_rule: if (Pen* q = penOf(p, s, PEN_CLIPRULE)) q->clipOdd = v.is("evenodd"); break;
         case P_text_anchor: if (Pen* q = penOf(p, s, PEN_ANCHOR)) q->anchor = v.is("middle") ? 1 : v.is("end") ? 2 : 0; break;
         case P_stop_color: if (Pen* q = penOf(p, s, PEN_STOP)) { q->stopCurrent = v.is("currentcolor"); if (!q->stopCurrent && !cssColor(v.t, v.n, s.color, &q->stop)) q->has &= ~PEN_STOP; } break;
-        case P_animation: case P_animation_name: s.animated = !v.is("none") && !v.starts("none "); break;
+        case P_animation: case P_animation_name: s.animated = !v.is("none") && !v.starts("none ") && !v.has("infinite") && !v.has("paused"); break; // one that ends: it leaves things visible
+        case P_animation_play_state: if (v.has("paused")) s.animated = false; break;
         case P_z_index: s.zSet = readNumber(v.t, v.n, &number) != 0; if (s.zSet) s.z = static_cast<int32_t>(number / 1000 > 2000000000 ? 2000000000 : number / 1000 < -2000000000 ? -2000000000 : number / 1000); break;
         case P_scale: {
             if (v.is("0")) s.wipe = true;
@@ -1352,26 +1353,30 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
         case P_bottom: length(s.inset[2]); break;
         case P_left: length(s.inset[3]); break;
         case P_inset_block_start: length(s.inset[0]); break;
-        case P_inset_inline_end: length(s.inset[1]); break;
+        case P_inset_inline_end: length(s.inset[s.rtl ? 3 : 1]); break;
         case P_inset_block_end: length(s.inset[2]); break;
-        case P_inset_inline_start: length(s.inset[3]); break;
+        case P_inset_inline_start: length(s.inset[s.rtl ? 1 : 3]); break;
         case P_inset_inline: twoSides(v, 3, 1, [&](int i, Bit b) { Len l; if (lengthOf(a, b, &l)) s.inset[i] = l; }); break;
         case P_inset_block: twoSides(v, 0, 2, [&](int i, Bit b) { Len l; if (lengthOf(a, b, &l)) s.inset[i] = l; }); break;
         case P_inset: fourSides(v, [&](int i, Bit b) { Len l; if (lengthOf(a, b, &l)) s.inset[i] = l; }); break;
         case P_margin: fourSides(v, margin); break;
         case P_margin_top: case P_margin_block_start: margin(0, v); break;
-        case P_margin_right: case P_margin_inline_end: margin(1, v); break;
+        case P_margin_right: margin(1, v); break;
+        case P_margin_inline_end: margin(s.rtl ? 3 : 1, v); break;
         case P_margin_bottom: case P_margin_block_end: margin(2, v); break;
-        case P_margin_left: case P_margin_inline_start: margin(3, v); break;
+        case P_margin_left: margin(3, v); break;
+        case P_margin_inline_start: margin(s.rtl ? 1 : 3, v); break;
         case P_margin_block: twoSides(v, 0, 2, margin); break;
-        case P_margin_inline: twoSides(v, 3, 1, margin); break;
+        case P_margin_inline: twoSides(v, s.rtl ? 1 : 3, s.rtl ? 3 : 1, margin); break;
         case P_padding: fourSides(v, padding); break;
         case P_padding_top: case P_padding_block_start: padding(0, v); break;
-        case P_padding_right: case P_padding_inline_end: padding(1, v); break;
+        case P_padding_right: padding(1, v); break;
+        case P_padding_inline_end: padding(s.rtl ? 3 : 1, v); break;
         case P_padding_bottom: case P_padding_block_end: padding(2, v); break;
-        case P_padding_left: case P_padding_inline_start: padding(3, v); break;
+        case P_padding_left: padding(3, v); break;
+        case P_padding_inline_start: padding(s.rtl ? 1 : 3, v); break;
         case P_padding_block: twoSides(v, 0, 2, padding); break;
-        case P_padding_inline: twoSides(v, 3, 1, padding); break;
+        case P_padding_inline: twoSides(v, s.rtl ? 1 : 3, s.rtl ? 3 : 1, padding); break;
         case P_border: wholeBorder(0, 3); break;
         case P_border_top: wholeBorder(0, 0); break;
         case P_border_right: wholeBorder(1, 1); break;
@@ -1430,7 +1435,8 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
             else if (valueOf(a, v, &x)) { int64_t l = x.plain ? -x.number * 256 / 1000 : rounded(x.px + x.part * s.fontSize / 100); if (l > -5120 && l < 2000) s.lineHeight = static_cast<int32_t>(l); }
             break;
         }
-        case P_text_align: s.align = v.is("center") || v.is("-webkit-center") ? AL_CENTER : v.is("right") || v.is("end") ? AL_END : AL_START; break;
+        case P_text_align: s.align = v.is("center") || v.is("-webkit-center") ? AL_CENTER : v.is("right") || v.is("-webkit-right") || v.is(s.rtl ? "start" : "end") ? AL_END : v.is("left") || v.is("-webkit-left") ? AL_STRETCH : AL_START; break; // AL_STRETCH: left, even where lines run to the left
+        case P_direction: s.rtl = v.is("rtl"); break;
         case P_text_indent: { int32_t n; if (pixels(a, v, &n)) s.indent = n; break; }
         case P_text_transform: s.transform = v.is("uppercase") ? 1 : v.is("lowercase") ? 2 : v.is("capitalize") ? 3 : 0; break;
         case P_text_decoration: case P_text_decoration_line: if (v.has("none")) s.lines = 0; else s.lines = static_cast<uint8_t>((v.has("underline") ? F_UNDER : 0) | (v.has("line-through") ? F_STRIKE : 0)); break;
@@ -1487,10 +1493,10 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
 // The browser's own sheet, and what old attributes mean
 // ---------------------------------------------------------------------------
 static const char OWN[] =
-    "html,address,article,aside,blockquote,body,center,dd,details,dialog,dir,div,dl,dt,fieldset,figcaption,figure,footer,form,frameset,h1,h2,h3,h4,h5,h6,header,hr,iframe,legend,main,menu,nav,noframes,ol,optgroup,p,pre,section,summary,ul,xmp,search,hgroup{display:block}"
+    "html,address,article,aside,blockquote,body,center,dd,details,dialog,dir,div,dl,dt,fieldset,figcaption,figure,footer,form,frameset,h1,h2,h3,h4,h5,h6,header,hr,legend,main,menu,nav,noframes,ol,optgroup,p,pre,section,summary,ul,xmp,search,hgroup{display:block}"
     "slot{display:contents}head,script,style,template,link,meta,title,base,area,map,datalist,noembed,param,source,track,audio:not([controls]),canvas,object,embed,dialog:not([open]),[hidden],progress,meter,rp,input[type=hidden]{display:none}"
-    "body{margin:8px}p,dl,blockquote,figure,ul,ol,menu,dir,pre,xmp{margin:1em 0}li{display:list-item}ul,ol,menu,dir{padding-left:40px}ul,menu,dir{list-style:disc}ol{list-style:decimal}li>ul,li>ol{margin:0}ul ul{list-style:circle}ul ul ul{list-style:square}"
-    "dd{margin-left:40px}blockquote,figure{margin-left:40px;margin-right:40px}h1{font-size:2em;margin:.67em 0}h2{font-size:1.5em;margin:.83em 0}h3{font-size:1.17em;margin:1em 0}h4{margin:1.33em 0}h5{font-size:.83em;margin:1.67em 0}h6{font-size:.67em;margin:2.33em 0}"
+    "body{margin:8px}p,dl,blockquote,figure,ul,ol,menu,dir,pre,xmp{margin:1em 0}li{display:list-item}ul,ol,menu,dir{padding-inline-start:40px}ul,menu,dir{list-style:disc}ol{list-style:decimal}li>ul,li>ol{margin:0}ul ul{list-style:circle}ul ul ul{list-style:square}"
+    "dd{margin-inline-start:40px}blockquote,figure{margin-left:40px;margin-right:40px}h1{font-size:2em;margin:.67em 0}h2{font-size:1.5em;margin:.83em 0}h3{font-size:1.17em;margin:1em 0}h4{margin:1.33em 0}h5{font-size:.83em;margin:1.67em 0}h6{font-size:.67em;margin:2.33em 0}"
     "h1,h2,h3,h4,h5,h6,b,strong,th,dt b{font-weight:bold}i,em,cite,dfn,var,address{font-style:italic}code,kbd,samp,tt,pre,xmp{font-family:monospace}pre,xmp{white-space:pre}u,ins{text-decoration:underline}s,strike,del{text-decoration:line-through}"
     "a[href]{color:#0b57c4;text-decoration:underline}small{font-size:smaller}big{font-size:larger}sub{vertical-align:sub;font-size:smaller}sup{vertical-align:super;font-size:smaller}mark{background:#ffef9e;color:#000}center{text-align:center}"
     "hr{border-top:1px solid #aaa;margin:.5em 0}table{display:table;border-spacing:2px;text-align:left;font-size:inherit}caption{display:table-caption;text-align:center}thead,tbody,tfoot{display:table-row-group}tr{display:table-row}td,th{display:table-cell;padding:1px;vertical-align:middle}"
@@ -1498,7 +1504,7 @@ static const char OWN[] =
     "input,textarea,select,button{display:inline-block;font-size:14px;color:#111;line-height:1.3;text-align:left;font-weight:normal;font-style:normal;white-space:nowrap;text-transform:none}"
     "input,textarea,select{background:#fff;border:1px solid #8a93a0;border-radius:4px;padding:4px 6px;box-sizing:border-box}button,input[type=submit],input[type=button],input[type=reset]{background:#e9ecf1;border:1px solid #9aa3b0;border-radius:4px;padding:4px 12px;text-align:center}"
     "input[type=checkbox],input[type=radio]{margin:3px;padding:0}input[type=image]{border:0;padding:0;background:none}textarea{font-family:monospace;white-space:pre-wrap}fieldset{border:1px solid #bbb;padding:.4em .8em;margin:0 2px}legend{padding:0 4px}"
-    "summary{display:list-item;list-style:disc}iframe{border:1px solid #bbb;padding:8px;color:#666}figcaption{font-size:.95em}";
+    "summary{display:list-item;list-style:disc}iframe{border:2px solid #bbb;color:#666}figcaption{font-size:.95em}";
 
 static void ownLength(const Around& a, const char* v, Len& to) { // width="50%", "300"
     if (!v) return;
@@ -1534,6 +1540,7 @@ static void attributes(Page& p, Elem* n, Style& s, const Style& up, int root) {
         }
         return;
     }
+    if (t == T_IFRAME) if (const char* b = attrOf(n, "frameborder")) if (*b == '0' || *b == 'n') for (uint8_t& k : s.borderStyle) k = 0;
     if (t == T_IMG || t == T_VIDEO || t == T_TABLE || t == T_TD || t == T_TH || t == T_HR || t == T_COL || t == T_IFRAME) {
         ownLength(a, attrOf(n, "width"), s.width);
         if (t != T_TABLE && t != T_COL) ownLength(a, attrOf(n, "height"), s.height);
@@ -1576,11 +1583,12 @@ static void attributes(Page& p, Elem* n, Style& s, const Style& up, int root) {
 // ---------------------------------------------------------------------------
 // The cascade
 // ---------------------------------------------------------------------------
-struct Match { const Rule* rule; uint32_t key; };
+struct Match { const Rule* rule; uint32_t key, place; };
 void lookFresh(Page& p) {
     for (Elem* n = p.html; n; n = nextDeep(n, p.html)) n->style = nullptr;
     p.sheets = nullptr;
-    p.lastRule = nullptr;
+    for (int i = 0; i < p.shadows.n; i++) if (p.shadows.at[i]->shadow) p.shadows.at[i]->shadow->uses = nullptr;
+    p.group = nullptr;
     p.nothing = nullptr;
     p.memo.n = 0;
     p.scope = nullptr;
@@ -1714,7 +1722,7 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
     none.fontSize = 16 * p.zoom / 100;
     none.lineHeight = -320;
     none.list = 1;
-    none.cellSpacing = 2;
+    none.cellSpacing = 0;
     int root = none.fontSize, count = 0;
     bool stopped = false;
     Buffer text;
@@ -1739,7 +1747,7 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
         auto begin = [&](Style& s, const Style& up) {
         memset(&s, 0, sizeof(s));
         s.color = up.color; s.fontSize = up.fontSize; s.lineHeight = up.lineHeight; s.face = up.face; s.align = up.align; s.white = up.white; s.list = up.list; s.transform = up.transform;
-        s.hidden = up.hidden; s.through = up.through; s.indent = up.indent; s.cellSpacing = up.cellSpacing; s.vars = up.vars;
+        s.hidden = up.hidden; s.rtl = up.rtl; s.through = up.through; s.indent = up.indent; s.cellSpacing = up.cellSpacing; s.vars = up.vars;
         for (int i = 0; i < 4; i++) { s.margin[i] = s.padding[i] = {0, 0, true}; s.borderColor[i] = s.color; s.border[i] = 3; }
         s.shrink = 1000;
         s.opacity = 256; s.svg = n->svg;
@@ -1747,6 +1755,10 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
         };
         Style& s = *n->style;
         begin(s, up);
+        if (const char* way = attrOf(n, "dir")) {
+            if (Bit{way, strlen(way)}.is("auto")) { Buffer b; nodeText(n, b); s.rtl = textSide(b.text(), b.len < 2000 ? b.len : 2000) == 1; b.release(); }
+            else s.rtl = Bit{way, strlen(way)}.is("rtl");
+        }
         Style* to = &s; // what use() works on
         const Style* over = &up;
         n->sized = false;
@@ -1757,34 +1769,39 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
         const Elem* const scope = p.shadows.n ? scopeOf(n) : nullptr;
         auto collect = [&](Rule* const* lists, int have) {
             bool all = lists == p.sheets->own; // for every tree
-            const Elem *only = all ? nullptr : scope, *who = n;
-            uint32_t mix = only ? mixOf(only) : 0, plus = 1u << 30; // what a shadow tree says about its element gives way to the page
+            const Elem* who = n;
+            const void* only = nullptr;
+            uint32_t mix = 0, place = 0, plus = 1u << 30; // what a shadow tree says about its element gives way to the page
             auto from = [&](uint32_t bucket) {
                 int steps = 0;
                 if (only) bucket = ((bucket == BUCKETS ? 0 : bucket) + mix) % BUCKETS;
-                for (const Rule* r = lists[bucket]; r && have < MOST; r = r->next) if ((all || r->scope == only) && matches(who, r->selector, steps)) {
+                for (const Rule* r = lists[bucket]; r && have < MOST; r = r->next) if ((all || r->group == only) && matches(who, r->selector, steps)) {
                     // Insert in order: weight, then place in the sheets.
                     int i = have++;
-                    for (; i && (found[i - 1].key > r->weight + plus || (found[i - 1].key == r->weight + plus && found[i - 1].rule->order > r->order)); i--) found[i] = found[i - 1];
-                    found[i] = {r, r->weight + plus};
+                    for (; i && (found[i - 1].key > r->weight + plus || (found[i - 1].key == r->weight + plus && (found[i - 1].place > place || (found[i - 1].place == place && found[i - 1].rule->order > r->order)))); i--) found[i] = found[i - 1];
+                    found[i] = {r, r->weight + plus, place};
                 }
             };
-            from(BUCKETS);
-            from(hashOf('t', n->name));
-            if (n->classes) for (const char* c = n->classes; *c;) {
-                while (isBlank(*c)) c++;
-                size_t k = 0;
-                while (c[k] && !isBlank(c[k])) k++;
-                bool again = false; // two classes in one bucket
-                for (const char* d = n->classes; k && d < c;) { while (isBlank(*d)) d++; size_t m = 0; while (d[m] && !isBlank(d[m])) m++; if (d < c && hashOf('.', d, m) == hashOf('.', c, k)) again = true; d += m; }
-                if (k && !again) from(hashOf('.', c, k));
-                c += k;
-            }
-            if (n->id) from(hashOf('#', n->id));
+            auto names = [&] {
+                from(BUCKETS);
+                from(hashOf('t', n->name));
+                if (n->classes) for (const char* c = n->classes; *c;) {
+                    while (isBlank(*c)) c++;
+                    size_t k = 0;
+                    while (c[k] && !isBlank(c[k])) k++;
+                    bool again = false; // two classes in one bucket
+                    for (const char* d = n->classes; k && d < c;) { while (isBlank(*d)) d++; size_t m = 0; while (d[m] && !isBlank(d[m])) m++; if (d < c && hashOf('.', d, m) == hashOf('.', c, k)) again = true; d += m; }
+                    if (k && !again) from(hashOf('.', c, k));
+                    c += k;
+                }
+                if (n->id) from(hashOf('#', n->id));
+            };
+            auto sheetsOf = [&](const Elem* root, auto&& each) { for (const SheetUse* u = root ? root->uses : nullptr; u; u = u->next) { only = u->group; mix = mixOf(only); place = u->place; each(); } };
+            if (all || !scope) names(); else sheetsOf(scope, names);
             if (lists == p.sheets->page && p.shadows.n) {
                 plus = 0;
-                if (isHost(n)) { lists = p.sheets->outer[0]; only = n->shadow; mix = mixOf(only); g_atHost = true; from(BUCKETS); g_atHost = false; }
-                if (n->slot) { lists = p.sheets->outer[1]; only = scopeOf(n->slot); mix = only ? mixOf(only) : 0; who = n->slot; g_slotted = n; if (only) from(BUCKETS); g_slotted = nullptr; }
+                if (isHost(n)) { lists = p.sheets->outer[0]; g_atHost = true; sheetsOf(n->shadow, [&] { from(BUCKETS); }); g_atHost = false; }
+                if (n->slot) { lists = p.sheets->outer[1]; who = n->slot; g_slotted = n; sheetsOf(scopeOf(n->slot), [&] { from(BUCKETS); }); g_slotted = nullptr; }
             }
             // The same bucket may have been walked for two names: drop doubles.
             int w = 0;
@@ -1803,7 +1820,7 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
         auto pass = [&](const Decl* inlineDecls, int have, int what) { // 0: variables, 1: font size and colour, 2: the rest, 3: important
             auto one = [&](const Decl* d) {
                 for (; d; d = d->next) {
-                    bool early = d->prop == P_font_size || d->prop == P_font || d->prop == P_color;
+                    bool early = d->prop == P_direction || d->prop == P_font_size || d->prop == P_font || d->prop == P_color;
                     if (d->prop == P_CUSTOM) { if (what == 0) if (Var* x = p.look.make<Var>()) { x->name = d->name; x->value = d->v; x->next = to->vars; to->vars = x; } continue; }
                     if (what == 0 || (what == 3) != d->important || (what != 3 && early != (what == 1))) continue;
                     use(d);
@@ -1907,6 +1924,7 @@ void cssApply(Page& p) {
     p.lookFull = p.look.total;
 }
 static bool sameForChildren(const Style& a, const Style& b) {
+    if (a.rtl != b.rtl) return false;
     if (a.color != b.color || a.fontSize != b.fontSize || a.lineHeight != b.lineHeight || a.face != b.face || a.align != b.align || a.white != b.white || a.list != b.list || a.transform != b.transform || a.hidden != b.hidden || a.through != b.through || a.indent != b.indent || a.cellSpacing != b.cellSpacing) return false;
     if ((a.display == D_NONE) != (b.display == D_NONE) || (a.display != b.display && (a.display == D_CONTENTS || b.display == D_CONTENTS))) return false;
     const Var *x = a.vars, *y = b.vars;

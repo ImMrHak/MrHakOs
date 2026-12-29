@@ -6,11 +6,12 @@
 
 // What the browser keeps from sites and what it refuses. No network, no screen.
 
-static const uint32_t URL_MAX_LEN = 2048;
+static const uint32_t URL_MAX_LEN = 16384;
 
 // The registrable part of a host: news.bbc.co.uk -> bbc.co.uk. Everything is
 // kept apart per site: circuits, cookies, permissions.
 void siteOf(const char* host, char* out, uint32_t cap);
+bool sameHouse(const char* host, const char* site); // both belong to one company
 bool isTracker(const char* host);           // advertising and analytics
 int trackerCount();
 

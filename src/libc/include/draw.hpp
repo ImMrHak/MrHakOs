@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // Integer helpers for the boot animation and the desktop.
-static const uint32_t C_DARK = 0x0E1218, C_BLUE = 0x5DA4F0, C_VIOLET = 0xBF83E8, C_WHITE = 0xF4F7FB;
+static const uint32_t C_DARK = 0x141617; // the terminal, and the screen while the computer starts
 
 inline uint32_t mix(uint32_t a, uint32_t b, int part) { // part of b, 0-255
     if (part <= 0) return a;

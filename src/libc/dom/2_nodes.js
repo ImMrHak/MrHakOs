@@ -188,8 +188,8 @@ class Attr {
 }
 class NamedNodeMap {
     #e;
-    constructor(e) { this.#e = e; e.getAttributeNames().forEach((n, i) => { this[i] = new Attr(e, n); if (!(n in this)) Object.defineProperty(this, n, { value: this[i], configurable: true }); }); }
-    get length() { return this.#e.getAttributeNames().length; } item(i) { return this[i] || null; } getNamedItem(n) { return this.#e.getAttributeNode(n); } setNamedItem(a) { this.#e.setAttribute(a.name, a.value); } removeNamedItem(n) { this.#e.removeAttribute(n); }
+    constructor(e) { this.#e = e; e.getAttributeNames().forEach((n, i) => { Object.defineProperty(this, i, { get: () => this.item(i) || undefined, enumerable: true, configurable: true }); if (!(n in this)) Object.defineProperty(this, n, { get: () => e.getAttributeNode(n) || undefined, configurable: true }); }); } // scripts keep it while they take attributes away
+    get length() { return this.#e.getAttributeNames().length; } item(i) { const n = this.#e.getAttributeNames()[i]; return n === undefined ? null : new Attr(this.#e, n); } getNamedItem(n) { return this.#e.getAttributeNode(n); } setNamedItem(a) { this.#e.setAttribute(a.name, a.value); } removeNamedItem(n) { this.#e.removeAttribute(n); }
     *[Symbol.iterator]() { for (const n of this.#e.getAttributeNames()) yield new Attr(this.#e, n); }
 }
 class Element extends Node {
@@ -249,8 +249,9 @@ hide(Element.prototype, lower); hide(Element.prototype, upper);
 const escapeText = t => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 Object.defineProperties(ShadowRoot.prototype, parts({
     get host() { return bag(this).host; }, get mode() { return bag(this).mode; }, get activeElement() { const e = focused && focused.isConnected && seenFrom(focused, this); return e && treeOf(e) === this ? e : null; }, get styleSheets() { return []; }, get delegatesFocus() { return false; }, elementFromPoint() { return null; }, getSelection() { return selection; },
-    get innerHTML() { let t = ''; for (const n of this.childNodes) t += n.nodeType === 1 ? outer(n) : n.nodeType === 3 ? escapeText(n.data) : ''; return t; }, set innerHTML(t) { while (this.lastChild) this.removeChild(this.lastChild); this.appendChild($.parse(t)); },
-    get adoptedStyleSheets() { return bag(this).sheets || []; }, set adoptedStyleSheets(l) { adopt(this, this, l); }
+    get innerHTML() { let t = ''; for (const n of this.childNodes) t += n.nodeType === 1 ? outer(n) : n.nodeType === 3 ? escapeText(n.data) : ''; return t; }, set innerHTML(t) { while (this.lastChild) this.removeChild(this.lastChild); this.appendChild($.parse(t)); dressed(this); },
+    replaceChildren(...l) { DocumentFragment.prototype.replaceChildren.apply(this, l); dressed(this); },
+    get adoptedStyleSheets() { return adoptedOf(this, this); }, set adoptedStyleSheets(l) { adopt(this, this, l); }
 }));
 
 const EVENTS = 'abort animationcancel animationend animationiteration animationstart auxclick beforeinput beforetoggle blur cancel canplay canplaythrough change click close contextmenu copy cuechange cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied ended error focus formdata gotpointercapture input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerup progress ratechange reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled submit suspend timeupdate toggle touchcancel touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart volumechange waiting wheel';
@@ -271,6 +272,7 @@ HTMLElement.prototype = Object.create(Element.prototype, { constructor: { value:
 class SVGElement extends Element {}
 const dataName = k => 'data-' + String(k).replace(/[A-Z]/g, c => '-' + c.toLowerCase());
 const dataOf = e => new Proxy({}, {
+    getPrototypeOf: () => G.DOMStringMap.prototype,
     get: (_, k) => typeof k === 'string' ? e.getAttribute(dataName(k)) ?? undefined : undefined, set: (_, k, v) => { e.setAttribute(dataName(k), v); return true; }, has: (_, k) => typeof k === 'string' && e.hasAttribute(dataName(k)),
     deleteProperty: (_, k) => { e.removeAttribute(dataName(k)); return true; }, ownKeys: () => e.getAttributeNames().filter(n => n.startsWith('data-')).map(n => camel(n.slice(5))),
     getOwnPropertyDescriptor: (_, k) => typeof k === 'string' && e.hasAttribute(dataName(k)) ? { value: e.getAttribute(dataName(k)), writable: true, enumerable: true, configurable: true } : undefined
@@ -354,8 +356,20 @@ element('Link', 'link', '@href rel media type as crossOrigin integrity hreflang 
 Object.defineProperties(H.HTMLLinkElement.prototype, parts(relList));
 element('Script', 'script', '@src type charset ?defer crossOrigin integrity ?noModule event htmlFor:for', { get text() { return this.textContent; }, set text(v) { this.textContent = v; }, get async() { return bag(this).async ?? (this.hasAttribute('async') || !bag(this).parsed); }, set async(v) { bag(this).async = !!v; this.toggleAttribute('async', !!v); } });
 H.HTMLScriptElement.supports = t => t === 'classic' || t === 'module' || t === 'importmap';
-const farWindow = () => Object.assign(new EventTarget(), { postMessage: nothing, focus: nothing, close: nothing, closed: false, length: 0, location: { href: 'about:blank', replace: nothing } });
-element('IFrame', 'iframe', '@src srcdoc name width height allow sandbox loading referrerPolicy ?allowFullscreen', { get contentWindow() { return this.isConnected ? once(this, 'win', farWindow) : null; }, get contentDocument() { return null; } });
+// An <iframe> without an address: scripts look into it, take fresh functions from it, or write a page into it.
+const emptyFrame = e => once(e, 'win', () => {
+    const doc = IMPLEMENTATION.createHTMLDocument(''), t = new EventTarget();
+    let text = null;
+    hide(doc, { open() { text = ''; return doc; }, write(...a) { text = (text ?? '') + a.join(''); }, writeln(...a) { this.write(...a, '\n'); }, close() { if (text !== null) $.frame(e, text); text = null; } });
+    const place = { get href() { return 'about:blank'; }, set href(v) { e.src = v; }, assign(v) { e.src = v; }, replace(v) { e.src = v; }, reload: nothing, toString: () => 'about:blank', origin: 'null', protocol: 'about:', host: '', hostname: '', pathname: 'blank', search: '', hash: '' };
+    const own = { document: doc, parent: G, top: G.top, frameElement: e, location: place, length: 0, closed: false, opener: null, name: e.getAttribute('name') || '', postMessage: nothing, focus: nothing, blur: nothing, close: nothing, stop: nothing };
+    const w = new Proxy(t, {
+        get: (_, k) => k === 'window' || k === 'self' || k === 'frames' || k === 'globalThis' ? w : k in own ? own[k] : k in t ? typeof t[k] === 'function' && k !== 'constructor' ? t[k].bind(t) : t[k] : G[k],
+        set: (_, k, v) => { if (k === 'location') e.src = v; else own[k] = v; return true; }, has: (_, k) => k in own || k in G
+    });
+    return w;
+});
+element('IFrame', 'iframe', '@src srcdoc name width height allow sandbox loading referrerPolicy frameBorder scrolling marginWidth marginHeight align ?allowFullscreen', { get contentWindow() { if (!this.isConnected) return null; const id = $.frame(this); return id > 0 ? windowOf(id) : emptyFrame(this); }, get contentDocument() { return this.isConnected && $.frame(this) <= 0 ? emptyFrame(this).document : null; } });
 element('Image', 'img', '@src alt srcset sizes useMap ?isMap crossOrigin loading decoding referrerPolicy fetchPriority name align', {
     get currentSrc() { return this.src; }, get complete() { return !this.getAttribute('src') || $.picture(this)[0] !== 1; }, get naturalWidth() { return $.picture(this)[1]; }, get naturalHeight() { return $.picture(this)[2]; },
     get width() { const b = $.box(this); return b ? b[2] : parseInt(this.getAttribute('width')) || $.picture(this)[1]; }, set width(v) { this.setAttribute('width', v); }, get height() { const b = $.box(this); return b ? b[3] : parseInt(this.getAttribute('height')) || $.picture(this)[2]; }, set height(v) { this.setAttribute('height', v); },
@@ -507,9 +521,15 @@ class CSSStyleSheet {
     insertRule(t, i = 0) { this.#r.splice(i, 0, String(t)); this.#did(); return i; } deleteRule(i) { this.#r.splice(i, 1); this.#did(); } addRule(s, t) { return this.insertRule(s + '{' + t + '}', this.#r.length); } removeRule(i) { this.deleteRule(i); }
     replaceSync(t) { this.#r = rulesOf(String(t)); this.#did(); } replace(t) { this.replaceSync(t); return Promise.resolve(this); }
 }
+const dressed = root => { for (const e of bag(root).styles || []) if (e.parentNode !== root) root.appendChild(e); }; // new contents do not take them away
+const adoptedOf = (root, to) => once(root, 'adopted', () => new Proxy([], { // scripts add to the list as it is
+    get: (_, k) => { const l = bag(root).sheets ||= [], v = l[k]; return typeof v === 'function' && k !== 'constructor' ? (...a) => { const n = [...l], r = v.apply(n, a); if (n.length !== l.length || n.some((x, i) => x !== l[i])) adopt(root, to, n); return r; } : v; },
+    set: (_, k, v) => { const l = [...bag(root).sheets || []]; l[k] = v; adopt(root, to, l); return true; }, has: (_, k) => k in (bag(root).sheets || []), ownKeys: () => Reflect.ownKeys(bag(root).sheets || []),
+    getOwnPropertyDescriptor: (_, k) => { const d = Object.getOwnPropertyDescriptor(bag(root).sheets || [], k); if (d && k !== 'length') d.configurable = true; return d; }
+}));
 const adopt = (root, to, list) => { // each one gets a <style> of its own
     const b = bag(root);
-    b.sheets = [...list];
+    b.sheets = [...list]; b.to = to;
     for (const e of b.styles || []) e.remove();
     b.styles = b.sheets.map(s => { const e = $.element('style'); e.textContent = sheetText(s); (bag(s).shown ||= []).push(e); if (to) to.appendChild(e); return e; });
 };

@@ -5,7 +5,7 @@ class DocumentType {}
 const DOCTYPE = { __proto__: DocumentType.prototype, nodeType: 10, name: 'html', nodeName: 'html', publicId: '', systemId: '', parentNode: null, remove: nothing };
 class Document extends Node {
     get documentElement() { return $.html(); } get head() { return $.head(); } get body() { return $.body(); } set body(v) { const b = $.body(); if (b) b.replaceWith(v); else $.html().appendChild(v); }
-    get doctype() { return DOCTYPE; } get URL() { return join(here); } get documentURI() { return join(here); } get location() { return location; } set location(v) { location.href = v; } get domain() { return here.host; } set domain(v) {} get referrer() { return ''; }
+    get doctype() { return DOCTYPE; } get URL() { return join(here); } get documentURI() { return join(here); } get location() { return location; } set location(v) { location.href = v; } get domain() { return here.host; } set domain(v) {} get referrer() { return $.me[4]; }
     get characterSet() { return 'UTF-8'; } get charset() { return 'UTF-8'; } get inputEncoding() { return 'UTF-8'; } get contentType() { return 'text/html'; } get compatMode() { return 'CSS1Compat'; } get lastModified() { return '01/01/1970 00:00:00'; }
     get readyState() { return ready; } get currentScript() { return current; } get defaultView() { return G; } get visibilityState() { return 'visible'; } get hidden() { return false; } get activeElement() { return focused && focused.isConnected ? seenFrom(focused, document) : $.body(); } hasFocus() { return true; }
     get designMode() { return 'off'; } set designMode(v) {} get dir() { return $.html().dir; } set dir(v) { $.html().dir = v; } get fullscreenElement() { return filled; } get fullscreenEnabled() { return true; } get webkitFullscreenElement() { return filled; } get webkitFullscreenEnabled() { return true; } exitFullscreen() { fill(null); return Promise.resolve(); } webkitExitFullscreen() { fill(null); } get pictureInPictureElement() { return null; } get pictureInPictureEnabled() { return false; } get pointerLockElement() { return null; }
@@ -14,7 +14,7 @@ class Document extends Node {
     set title(v) { let t = this.querySelector('head title'); if (!t) { if (!$.head()) return; t = $.head().appendChild($.element('title')); } t.textContent = v; $.title(this.title); }
     get cookie() { return $.cookie(); } set cookie(v) { $.cookie(String(v)); }
     get forms() { return this.getElementsByTagName('form'); } get images() { return this.getElementsByTagName('img'); } get scripts() { return this.getElementsByTagName('script'); } get links() { return this.querySelectorAll('a[href],area[href]'); } get anchors() { return this.querySelectorAll('a[name]'); } get embeds() { return this.getElementsByTagName('embed'); } get all() { return this.getElementsByTagName('*'); }
-    get styleSheets() { const l = [...this.querySelectorAll('style,link[rel~=stylesheet]')].map(e => e.sheet).filter(s => s); hide(l, { item: i => l[i] || null }); return l; } get adoptedStyleSheets() { return bag(this).sheets || []; } set adoptedStyleSheets(l) { adopt(this, $.head(), l); }
+    get styleSheets() { const l = [...this.querySelectorAll('style,link[rel~=stylesheet]')].map(e => e.sheet).filter(s => s); hide(l, { item: i => l[i] || null }); return l; } get adoptedStyleSheets() { return adoptedOf(this, $.head()); } set adoptedStyleSheets(l) { adopt(this, $.head(), l); }
     get fonts() { return FONTS; } get featurePolicy() { return { allowsFeature: () => false, features: () => [] }; }
     createElement(n) {
         n = String(n);
@@ -289,6 +289,7 @@ function begin() {
     for (const e of ['mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'mousemove', 'pointerover', 'pointerout', 'pointermove', 'wheel']) if (document.querySelector('[on' + e + ']')) listening[e] = 1;
     for (const s of [...document.querySelectorAll('script')]) { bag(s).parsed = true; const k = prepare(s, true); if (k) queue.push(k); }
     for (const l of document.querySelectorAll('link')) linked(l);
+    for (const e of document.querySelectorAll('iframe')) if (!$.frame(e)) later(() => tell(e, 'load'));
     for (const e of document.querySelectorAll('video,audio')) mediaChanged(e);
     later(() => { resourcesIn = true; pump(); }, 12000);
     pump();
@@ -297,7 +298,7 @@ function inserted(list) {
     for (const e of list) {
         const t = e.tagName;
         if (t === 'SCRIPT') { const k = prepare(e, false); if (k) { if (k.ready) k.run(); else { ordered.push(k); pump(); } } }
-        else if (t === 'LINK') linked(e); else if (t === 'IFRAME' || (t === 'STYLE' && bag(e).on)) later(() => tell(e, 'load')); else if (t === 'VIDEO' || t === 'AUDIO') mediaChanged(e); else if (t === 'SOURCE') { if (e.parentNode && e.parentNode.canPlayType) mediaChanged(e.parentNode); }
+        else if (t === 'LINK') linked(e); else if (t === 'IFRAME') { if (!$.frame(e)) later(() => tell(e, 'load')); } else if (t === 'STYLE' && bag(e).on) later(() => tell(e, 'load')); else if (t === 'VIDEO' || t === 'AUDIO') mediaChanged(e); else if (t === 'SOURCE') { if (e.parentNode && e.parentNode.canPlayType) mediaChanged(e.parentNode); }
         else if (e.localName.includes('-')) upgrade(e);
     }
 }

@@ -52,6 +52,22 @@ static const char TRACKERS[] = " doubleclick.net googlesyndication.com googletag
     "adsterra.com yandex-metrica.ru mc.yandex.ru an.yandex.ru top-fwz1.mail.ru hm.baidu.com cnzz.com addthis.com addtoany.com sharethis.com disqus.com gravatar.com bugsnag.com sentry.io sentry-cdn.com datadoghq-browser-agent.com "
     "browser-intake-datadoghq.com cxense.com piano.io tinypass.com sumo.com privy.com yotpo.com tealiumiq.com tiqcdn.com ensighten.com signal.co ipredictive.com stackadapt.com adgrx.com undertone.com connatix.com primis.tech ";
 int trackerCount() { int n = 0; for (const char* p = TRACKERS; *p; p++) n += *p == ' ' && p[1]; return n; }
+// Some companies spread one site over several names: on their own pages those are not trackers.
+bool sameHouse(const char* host, const char* site) {
+    static const char* const HOUSES[] = {" facebook.com fbcdn.net instagram.com cdninstagram.com messenger.com threads.net threads.com whatsapp.com whatsapp.net ", " x.com twitter.com twimg.com t.co ", " linkedin.com licdn.com "};
+    auto has = [](const char* list, const char* name) { // the name or what is below it
+        size_t n = strlen(name);
+        for (const char* q = list + 1; *q;) {
+            size_t k = 0;
+            while (q[k] != ' ') k++;
+            if (n >= k && memcmp(name + n - k, q, k) == 0 && (n == k || name[n - k - 1] == '.')) return true;
+            q += k + 1;
+        }
+        return false;
+    };
+    for (const char* h : HOUSES) if (has(h, site)) return has(h, host);
+    return false;
+}
 bool isTracker(const char* host) {
     for (const char* p = host; p; ) {
         if (listed(TRACKERS, p, strlen(p))) return true;

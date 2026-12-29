@@ -18,6 +18,7 @@
 #include <task.hpp>
 #include <text.hpp>
 #include <tormode.hpp>
+#include <ui.hpp>
 #include <web.hpp>
 
 // The browser. Loading runs in tasks of its own; the task that owns the window
@@ -95,12 +96,17 @@ struct Doc { // one page in the history, with all that belongs to it
     int blocked, cleaned, status, tasks;
     int scroll, scrollX;
     uint32_t bytes;
+    bool frame;                 // it is inside another page:
+    char top[256];              // the site in the address line
+    char around[300];           // the origin of the page it is in
 };
+struct Jar { char* top; CookieJar jar; Jar* next; }; // cookies of a site inside another one: apart from its own, and from those inside a third
 struct Browser {
     uint8_t id;                 // of its circuits
     uint32_t identity;          // changes with "new identity"
     bool tor, pictures, scripts;
     CookieJar jar;
+    Jar* parts;
     Kept* kept;
     Doc* history[64];
     int count, at;
@@ -137,6 +143,63 @@ static uint32_t siteKey(const Browser& b, const char* site) {
     uint32_t h = b.identity * 2654435761u;
     for (; *site; site++) h = (h ^ static_cast<uint8_t>(*site)) * 16777619u;
     return static_cast<uint32_t>(b.id) << 24 | (h ^ h >> 24) % 0xFFFFFF;
+}
+
+static const char* circuitOf(const Doc* d) { return d->frame && d->top[0] ? d->top : d->site; } // all that a page shows goes the same way
+static CookieJar& jarOf(Browser& b, const Doc* d) {
+    if (!d->frame || !strcmp(d->site, d->top)) return b.jar;
+    for (Jar* p = b.parts; p; p = p->next) if (!strcmp(p->top, d->top)) return p->jar;
+    Jar* p = static_cast<Jar*>(kmallocAny(sizeof(Jar)));
+    char* top = p ? copyOf(d->top) : nullptr;
+    static CookieJar none;
+    if (!top) { kfree(p); none.clear(); return none; }
+    memset(static_cast<void*>(p), 0, sizeof(*p));
+    p->jar = CookieJar();
+    p->top = top; p->next = b.parts;
+    b.parts = p;
+    return p->jar;
+}
+static void clearCookies(Browser& b) {
+    b.jar.clear();
+    while (Jar* p = b.parts) { b.parts = p->next; p->jar.clear(); forgetText(p->top); kfree(p); }
+}
+static bool mayFrame(const Doc* d, const char* url, const WebResult& r) { // does this page let itself be shown inside that one?
+    char* v = static_cast<char*>(kmallocAny(8192));
+    if (!v) return false;
+    char own[300];
+    const char* p = findText(url, "://");
+    copyText(own, sizeof(own), url);
+    if (p) for (char* q = own + (p - url) + 3; *q; q++) if (*q == '/' || *q == '?' || *q == '#') { *q = '\0'; break; }
+    bool good = true;
+    const char* list = webHeader(r.head, "Content-Security-Policy", v, 8192) ? findText(v, "frame-ancestors") : nullptr;
+    if (list) { // the newer rule counts instead of the older
+        char host[256];
+        urlHost(d->around, host, sizeof(host));
+        good = false;
+        for (list += 15; *list && *list != ';' && *list != ',' && !good;) {
+            while (*list == ' ') list++;
+            size_t n = 0;
+            while (list[n] && list[n] != ' ' && list[n] != ';' && list[n] != ',') n++;
+            char w[300];
+            copyText(w, n + 1 < sizeof(w) ? static_cast<uint32_t>(n + 1) : sizeof(w), list);
+            list += n;
+            if (!strcmp(w, "*") || !strcmp(w, "https:")) good = true;
+            else if (!strcmp(w, "'self'")) good = !strcmp(own, d->around);
+            else if (w[0] && w[0] != '\'') {
+                const char* h = findText(w, "://");
+                h = h ? h + 3 : w;
+                char name[256];
+                copyText(name, sizeof(name), h);
+                for (char* q = name; *q; q++) if (*q == ':' || *q == '/') { *q = '\0'; break; }
+                good = startsWith(name, "*.") ? endsWith(host, name + 1) : !strcmp(host, name);
+            }
+        }
+    } else if (webHeader(r.head, "X-Frame-Options", v, 8192)) {
+        for (char* q = v; *q; q++) *q = lowerChar(*q);
+        good = startsWith(v, "deny") ? false : startsWith(v, "sameorigin") ? !strcmp(own, d->around) : true;
+    }
+    kfree(v);
+    return good;
 }
 
 enum Want { WANT_PAGE, WANT_CSS, WANT_PICTURE, WANT_SCRIPT, WANT_DATA, WANT_FILM };
@@ -246,8 +309,9 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
         siteOf(u->host, site, sizeof(site));
         if (onion && !torModeActive()) { copyText(why, whyCap, "Onion sites exist only inside Tor. Switch Tor on first."); return false; }
         if (want == WANT_PAGE) copyText(d->site, sizeof(d->site), site);
-        else if (strcmp(site, d->site) && isTracker(u->host)) { d->blocked++; b->blocked++; why[0] = '\0'; return false; }
-        if (want != WANT_PAGE && !d->inside && isInside(u->host)) { d->blocked++; b->blocked++; why[0] = '\0'; return false; }
+        if (sameHouse(u->host, d->site) || (d->frame && sameHouse(u->host, d->top))) {}
+        else if (d->frame && want == WANT_PAGE ? strcmp(site, d->top) && isTracker(u->host) : want != WANT_PAGE && strcmp(site, d->site) && strcmp(site, d->top) && isTracker(u->host)) { d->blocked++; b->blocked++; why[0] = '\0'; return false; }
+        if ((want != WANT_PAGE || d->frame) && !d->inside && isInside(u->host)) { d->blocked++; b->blocked++; why[0] = '\0'; return false; }
         if (!u->https && !onion && !(d->allowPlain && strcmp(site, d->site) == 0)) { // never in the clear without being asked to
             char* t = copyOf(url);
             if (!t) return false;
@@ -272,7 +336,20 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
         if (film) appendFormat(head, "Range: bytes=%u-\r\n", static_cast<uint32_t>(film->data.len));
         appendFormat(head, "%s%s%sAccept-Language: en-US,en;q=0.5\r\nAccept-Encoding: %s\r\nSec-GPC: 1\r\nConnection: keep-alive\r\n",
             want == WANT_DATA ? "" : "Accept: ", want == WANT_PAGE ? "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" : want == WANT_CSS ? "text/css,*/*;q=0.1" : want == WANT_PICTURE ? "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5" : want == WANT_SCRIPT ? "*/*" : want == WANT_FILM ? "video/mp4,video/*;q=0.9,audio/*;q=0.8,*/*;q=0.5" : "", want == WANT_DATA ? "" : "\r\n", film ? "identity" : "gzip, deflate");
-        if (want == WANT_PAGE) head.append("Upgrade-Insecure-Requests: 1\r\nSec-Fetch-Dest: document\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Site: none\r\nSec-Fetch-User: ?1\r\n");
+        // Where the request comes from: the whole address only within one origin, to others no
+        // more than its beginning. A page that is opened anew is told nothing.
+        if (!onion && !isOnion(d->site)) {
+            const char* from = want == WANT_PAGE ? d->frame ? d->around : "" : same ? d->url : origin;
+            if (*from && (u->https || !startsWith(from, "https"))) {
+                size_t n = 0;
+                while (from[n] && from[n] != '#') n++;
+                head.append("Referer: ");
+                head.append(from, n);
+                head.append(want != WANT_PAGE && same ? "\r\n" : "/\r\n");
+            }
+        }
+        if (want == WANT_PAGE && d->frame) appendFormat(head, "Upgrade-Insecure-Requests: 1\r\nSec-Fetch-Dest: iframe\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Site: %s\r\n", !strcmp(to, d->around) ? "same-origin" : !strcmp(site, d->top) ? "same-site" : "cross-site");
+        else if (want == WANT_PAGE) head.append("Upgrade-Insecure-Requests: 1\r\nSec-Fetch-Dest: document\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Site: none\r\nSec-Fetch-User: ?1\r\n");
         else appendFormat(head, "Sec-Fetch-Dest: %s\r\nSec-Fetch-Mode: %s\r\nSec-Fetch-Site: %s\r\n", want == WANT_CSS ? "style" : want == WANT_PICTURE ? "image" : want == WANT_SCRIPT ? "script" : want == WANT_FILM ? "video" : "empty", want == WANT_DATA ? "cors" : "no-cors", !own ? "cross-site" : same ? "same-origin" : "same-site");
         bool post = withBody && strcmp(method, "GET") && strcmp(method, "HEAD");
         if (want == WANT_DATA && (!same || post)) appendFormat(head, "Origin: %s\r\n", origin);
@@ -280,14 +357,14 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
             size_t before = head.len;
             head.append("Cookie: ");
             size_t empty = head.len;
-            b->jar.header(u->host, u->path, u->https, clockUnixTime(), head);
+            jarOf(*b, d).header(u->host, u->path, u->https, clockUnixTime(), head);
             if (head.len == empty) { head.len = before; head.data[before] = '\0'; } else head.append("\r\n");
         }
         if (post && !a) {
             appendFormat(head, "Content-Type: %s\r\n", d->postType);
             if (!onion) appendFormat(head, "Origin: %s://%s\r\n", u->https ? "https" : "http", u->host);
         }
-        g_torSite = siteKey(*b, d->site);
+        g_torSite = siteKey(*b, circuitOf(d));
         WebRequest q;
         q.url = url;
         q.method = method;
@@ -304,7 +381,7 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
         q.stapleOnly = !torModeActive() || want != WANT_PAGE;
         q.rotate = true;
         q.session = session;
-        q.publicOnly = want != WANT_PAGE && !d->inside;
+        q.publicOnly = (want != WANT_PAGE || d->frame) && !d->inside;
         bool ok = want != WANT_DATA || same || permitted(d, a, method, url, origin, cookies, q, r);
         if (ok) ok = webFetch(q, r); else copyText(r->error, sizeof(r->error), "The other site does not allow this");
         head.release();
@@ -316,7 +393,8 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
             return false;
         }
         d->bytes += static_cast<uint32_t>(r->head.len + r->body.len);
-        if (want == WANT_PAGE) d->inside = r->inside;
+        if (want == WANT_PAGE && !d->frame) d->inside = r->inside;
+        if (want == WANT_PAGE && d->frame && (r->status < 300 || r->status >= 400) && !mayFrame(d, url, *r)) { copyText(why, whyCap, "This site does not want to be shown inside others"); return false; }
         if (want == WANT_DATA && !same && !allowed(*r, origin, cookies)) { copyText(why, whyCap, "The other site does not allow this"); return false; }
         if (cookies) for (const char* l = r->head.text(); *l;) {
             size_t n = 0;
@@ -328,7 +406,7 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
                 while (from < to && l[from] == ' ') from++;
                 while (to > from && (l[to - 1] == '\r' || l[to - 1] == ' ')) to--;
                 char* c = static_cast<char*>(kmallocAny(to - from + 1));
-                if (c) { memcpy(c, l + from, to - from); c[to - from] = '\0'; b->jar.store(u->host, u->path, u->https, c, clockUnixTime()); kfree(c); }
+                if (c) { memcpy(c, l + from, to - from); c[to - from] = '\0'; jarOf(*b, d).store(u->host, u->path, u->https, c, clockUnixTime()); kfree(c); }
             }
             l += n + (l[n] ? 1 : 0);
         }
@@ -762,10 +840,13 @@ static Built* build(const char* html, size_t n, bool scripts = false) {
 static void addText(Buffer& b, const char* t) { // as text inside HTML
     for (; *t; t++) if (*t == '<') b.append("&lt;"); else if (*t == '&') b.append("&amp;"); else if (*t == '"') b.append("&quot;"); else b.append(t, 1);
 }
-static const char LOOK[] = "<!doctype html><html><head><style>body{margin:0;background:#f5f6fa;color:#1c2330;line-height:1.5}main{max-width:760px;margin:0 auto;padding:44px 24px}h1{font-size:30px;margin:0 0 6px}h2{font-size:18px;margin:26px 0 8px}"
-    "a{color:#5b3fc4;text-decoration:none}p{margin:8px 0}.s{color:#5f6b7d}.c{background:#fff;border:1px solid #dde1ea;border-radius:12px;padding:14px 20px;margin:12px 0}.b{display:inline-block;background:#5b3fc4;color:#fff;border-radius:8px;padding:7px 16px;margin:4px 8px 4px 0}"
-    ".g{background:#e4e7ee;color:#1c2330}table{width:100%;border-spacing:0}td{padding:6px 8px 6px 0;vertical-align:top;border-bottom:1px solid #eceff4}td:first-child{color:#5f6b7d;width:190px}.f{display:flex;gap:10px;margin:22px 0}"
-    "input[type=text]{flex:1;font-size:18px;padding:11px 16px;border-radius:12px;border-color:#b9bfd0}input[type=submit]{font-size:16px;padding:11px 22px;border-radius:12px;background:#5b3fc4;border-color:#5b3fc4;color:#fff}</style></head><body><main>";
+static void look(Buffer& h) { // our own pages have the colours of the desktop
+    appendFormat(h, "<!doctype html><html><head><style>:root{--b:#%06x;--f:#%06x;--l:#%06x;--h:#%06x;--t:#%06x;--s:#%06x;--a:#%06x;--p:#%06x}", ui::BODY, ui::FIELD, ui::LINE, ui::STRONG, ui::TEXT, ui::SOFT, ui::ACCENT, ui::PICK);
+    h.append("body{margin:0;background:var(--b);color:var(--t);line-height:1.5}main{max-width:720px;margin:0 auto;padding:48px 28px}h1{font-size:28px;margin:0 0 6px;color:var(--h)}h2{font-size:16px;margin:32px 0 6px;color:var(--h)}"
+        "a{color:var(--a);text-decoration:none}p{margin:8px 0}.s{color:var(--s)}.c{border-top:1px solid var(--l);padding:6px 0}.c p{padding:5px 0;margin:0}.b{display:inline-block;background:var(--p);color:#fff;border-radius:4px;padding:6px 16px;margin:4px 8px 4px 0}"
+        ".g{background:var(--b);color:var(--t);border:1px solid var(--s);padding:5px 15px}table{width:100%;border-spacing:0}td{padding:7px 8px 7px 0;vertical-align:top;border-bottom:1px solid var(--l)}td:first-child{color:var(--s);width:190px}.f{display:flex;gap:8px;margin:18px 0 8px}"
+        "input[type=text]{flex:1;font-size:17px;padding:10px 14px;border-radius:4px;background:var(--f);color:var(--h);border:1px solid var(--s)}input[type=submit]{font-size:16px;padding:10px 22px;border-radius:4px;background:var(--p);border:1px solid var(--p);color:#fff}</style></head><body><main>");
+}
 
 static bool bookmarks(Buffer& b) {
     char path[300];
@@ -773,10 +854,11 @@ static bool bookmarks(Buffer& b) {
     return pageRead(path, b);
 }
 static void homePage(Buffer& h) {
-    h.append(LOOK);
-    h.append("<title>New page</title><div style='text-align:center;margin-top:30px'><h1 style='font-size:40px'>Mr<span style='color:#5b3fc4'>Hak</span>OS</h1><p class=s>");
-    h.append(torModeActive() ? "Every site gets its own way through Tor. Nothing is remembered." : "Without Tor: sites and your network provider can see your address.");
-    h.append("</p></div><form class=f action='browser:search' method=get><input type=text name=q autofocus placeholder='Search with DuckDuckGo, or type an address'><input type=submit value=Search></form>");
+    look(h);
+    appendFormat(h, "<title>New page</title><svg width=44 height=44 viewBox='0 0 256 256' style='margin-top:40px'><path d='M22 204L86 66L128 142L170 66L234 204' fill=none stroke='#%06x' stroke-width=34 stroke-linecap=round stroke-linejoin=round /></svg>", ui::ACCENT);
+    h.append("<form class=f action='browser:search' method=get><input type=text name=q autofocus placeholder='Search with DuckDuckGo, or type an address'><input type=submit value=Search></form><p class=s>");
+    h.append(torModeActive() ? "Through Tor: every site gets its own way, and none sees your address. <a href='browser:direct'>Switch to a direct connection</a>" : "Direct: fast, but sites and your network provider can see your address. <a href='browser:tor'>Switch to Tor</a>");
+    h.append("</p>");
     Buffer m;
     if (bookmarks(m) && m.len) {
         h.append("<h2>Bookmarks</h2><div class=c>");
@@ -798,9 +880,9 @@ static void homePage(Buffer& h) {
     h.append("<p class=s><a href='browser:privacy'>What this browser does for your privacy</a></p></main>");
 }
 static void privacyPage(Browser& b, const Doc* about, Buffer& h) {
-    h.append(LOOK);
+    look(h);
     bool on = torModeActive();
-    h.append("<title>Privacy</title><h1>Privacy</h1><p class=s>Everything here lives in memory and is overwritten when you close the browser.</p>");
+    h.append("<title>Privacy</title><h1>Privacy</h1><p class=s>History, cookies and passwords are overwritten when you close the browser.</p>");
     if (about && about->site[0]) {
         h.append("<h2>This page</h2><div class=c><table><tr><td>Site<td><b>"); addText(h, about->site);
         h.append("</b><tr><td>Connection<td>"); addText(h, about->security);
@@ -828,7 +910,7 @@ static void privacyPage(Browser& b, const Doc* about, Buffer& h) {
         "<tr><td>Scripts<td>%s"
         "<tr><td>Trackers<td>%d known tracking services are never contacted. %d requests stopped in this window."
         "<tr><td>Addresses<td>Marks like utm_source and fbclid are removed, and links lead straight to their target. %d so far."
-        "<tr><td>Cookies<td>Only the site you are on can set and read its own. %d held now, none saved."
+        "<tr><td>Cookies<td>A site can only read its own, and one that is shown inside another gets separate ones there. %d held now, none saved."
         "<tr><td>Sites kept apart<td>Each site has its own Tor circuit, so two sites cannot see that the same person visits them."
         "<tr><td>Encryption<td>HTTPS is always tried first. Unencrypted pages open only if you say so."
         "<tr><td>What sites learn<td>No page tells the next one where you came from. Every user sends the same description: Tor Browser on Windows, in English."
@@ -836,7 +918,7 @@ static void privacyPage(Browser& b, const Doc* about, Buffer& h) {
     h.append("<h2>What it cannot hide</h2><div class=c><p>The way it speaks TLS differs from Tor Browser, so an attentive site can tell that you use MrHakOS. For that crowd to hide in, use Tor Browser. What you type into a site, the site knows.</p></div></main>");
 }
 static void problemPage(const Doc* d, Buffer& h) {
-    h.append(LOOK);
+    look(h);
     char host[256];
     urlHost(d->url, host, sizeof(host));
     if (d->state == DOC_PLAIN) {
@@ -859,16 +941,26 @@ static void filePage(const Doc* d, Buffer& h) { // something that is not a page
     if (startsWith(d->type, "text/") || startsWith(d->type, "application/json") || startsWith(d->type, "application/xml")) { h.append("<title>Text</title><pre style='margin:14px;white-space:pre-wrap'>"); size_t n = d->body.len < 4000000 ? d->body.len : 4000000; for (size_t i = 0; i < n;) { size_t e = i; while (e < n && d->body.data[e] != '<' && d->body.data[e] != '&') e++; h.append(d->body.data + i, e - i); if (e < n) h.append(d->body.data[e] == '<' ? "&lt;" : "&amp;"); i = e + 1; } return; }
     char size[16];
     humanSize(size, sizeof(size), d->body.len);
-    h.append(LOOK);
+    look(h);
     h.append("<title>File</title><h1>This is a file</h1><p>"); addText(h, d->url);
-    appendFormat(h, "</p><p>%s, %s</p><p><a class=b href='browser:save'>Save it</a> <a class='b g' href='browser:back'>Go back</a></p><p class=s>It goes to your Downloads folder, in memory only. Opening files from strangers can give you away even with Tor.</p></main>", size, d->type);
+    appendFormat(h, "</p><p>%s, %s</p><p><a class=b href='browser:save'>Save it</a> <a class='b g' href='browser:back'>Go back</a></p><p class=s>It goes to your Downloads folder. Opening files from strangers can give you away even with Tor.</p></main>", size, d->type);
 }
 
 // ---------------------------------------------------------------------------
 // The window
 // ---------------------------------------------------------------------------
-static const uint32_t BAR = 0xFF1B212C, FIELD_ = 0xFF10141B, INK = 0xD5DCE6, SOFT = 0x8490A2, VIOLET = 0xFF7B5CE0, ORANGE = 0xFFC7772A;
+// The colours of the desktop, solid. INK and SOFT are for letters.
+#define BAR (0xFF000000 | ui::TITLE)
+#define LIT (0xFF000000 | ui::HOT)
+#define FIELD_ (0xFF000000 | ui::FIELD)
+#define INK ui::TEXT
+#define SOFT ui::SOFT
+#define PICKED (0xFF000000 | ui::PICK)
+#define MARK (0xFF000000 | ui::ACCENT)
 enum Button { B_BACK, B_FORWARD, B_RELOAD, B_HOME, B_FIELD, B_SHIELD, B_IDENTITY, B_MARK, BUTTONS };
+struct Ui;
+struct Mail { int from, to; char *origin, *want, *port; Buffer text; uint32_t ms; Mail* next; };
+struct Frame { Elem* n; Ui* ui; const char* from; Frame* next; }; // from: what it was loaded for
 struct Ui {
     Browser b;
     TabView* v;
@@ -902,12 +994,27 @@ struct Ui {
     int dragging;               // of the scroll bar: where it was taken, or -1
     int seen, cssSeen;          // finished resources that are already on the page
     bool visible;               // the page may be shown: its styles are there
+    // Pages in pages: each has all of this for itself, but the window, cookies and address line are those of the outermost.
+    Ui* parent;                 // null: that one
+    Elem* frameElem;            // its <iframe> there
+    struct Frame* frames;       // those inside
+    int id, lastId, depth;      // lastId: only in the outermost
+    Rect spot;                  // in the page around it, from the corner of that
+    Ui *inner, *pressedIn, *hovering; // the one inside that has the keys; that was pressed; that the mouse is in
+    Doc* loadTold;              // the page around it knows that this one is there
+    struct Mail* mail;          // messages between pages, in the outermost
+    TabView own;                // where the mouse is, for one that is inside
     uint32_t parsedMs;
     int lastX, lastY;           // of the mouse
     int refreshes;
 };
 
+static Ui& rootOf(Ui& u) { Ui* r = &u; while (r->parent) r = r->parent; return *r; }
+static Rect placeOf(const Ui& u) { Rect r = {0, 0, u.w, u.h}; for (const Ui* k = &u; k->parent; k = k->parent) { r.x += k->spot.x; r.y += k->spot.y; } return r; } // on the window
+static void dropFrame(Ui& u, Frame* f);
 static void dropPage(Ui& u) {
+    while (u.frames) dropFrame(u, u.frames);
+    u.inner = u.pressedIn = u.hovering = nullptr;
     domDestroy(u.dom);
     if (u.shown) { u.shown->live = false; for (Ask* a = u.shown->asks; a; a = a->next) a->gone = true; }
     drop(u.built);
@@ -918,11 +1025,33 @@ static void dropPage(Ui& u) {
     u.lazyAt = u.place = u.last = u.toldScroll = u.hotMs = 0;
 }
 static void setShown(Ui& u, Doc* d) { if (d) d->refs++; if (u.shown) release(u.shown); u.shown = d; }
+static void forget(Doc*& d);
+static void dropFrame(Ui& u, Frame* f) {
+    for (Frame** p = &u.frames; *p; p = &(*p)->next) if (*p == f) { *p = f->next; break; }
+    Ui* c = f->ui;
+    if (u.inner == c) u.inner = nullptr;
+    if (u.pressedIn == c) u.pressedIn = nullptr;
+    if (u.hovering == c) u.hovering = nullptr;
+    dropPage(*c);
+    setShown(*c, nullptr);
+    for (int i = 0; i < c->b.count; i++) forget(c->b.history[i]);
+    memset(static_cast<void*>(c), 0, sizeof(*c));
+    kfree(c);
+    kfree(f);
+    u.dirty = true;
+}
 static Doc* now(Ui& u) { return u.b.count ? u.b.history[u.b.at] : nullptr; }
-static void tell(Ui& u, const char* t) { copyText(u.note, sizeof(u.note), t); u.noteMs = timerMillis() | 1; u.dirty = true; }
+static void tell(Ui& u, const char* t) {
+    if (u.parent) return;           // the notes are about the page as a whole
+    copyText(u.note, sizeof(u.note), t); u.noteMs = timerMillis() | 1; u.dirty = true; }
+// Sites that turn away many Tor addresses say so in ways that look like a fault of the page.
+static void turnedAway(Ui& u, const char* url, const char* body) {
+    if (!(u.b.tor || torModeActive()) || !findText(url, "youtube.com/") || !(findText(url, "/watch") || findText(url, "/v1/player")) || !findText(body, "\"LOGIN_REQUIRED\"")) return;
+    tell(u, "YouTube turned this Tor address away. Try New identity, or watch without Tor: Direct");
+}
 static void stopDoc(Doc* d) { d->stop = true; }
 static void setField(Field& f, const char* t) { copyText(f.text, sizeof(f.text), t); f.len = f.cursor = static_cast<uint16_t>(strlen(f.text)); }
-static void showAddress(Ui& u) { Doc* d = now(u); if (!u.inAddress) setField(u.address, !d || d->internal ? "" : d->url); }
+static void showAddress(Ui& u) { if (u.parent) return; Doc* d = now(u); if (!u.inAddress) setField(u.address, !d || d->internal ? "" : d->url); }
 
 static Doc* newDoc(Ui& u, const char* url) {
     Doc* d = static_cast<Doc*>(kmallocAny(sizeof(Doc)));
@@ -931,7 +1060,14 @@ static Doc* newDoc(Ui& u, const char* url) {
     d->body = Buffer(); d->post = Buffer();
     d->body.limit = 96u << 20;
     d->refs = 1;
-    d->owner = &u.b;
+    d->owner = &rootOf(u).b;
+    if (u.parent && u.parent->shown) {
+        const Doc* out = u.parent->shown;
+        d->frame = true;
+        d->inside = out->inside;
+        copyText(d->top, sizeof(d->top), circuitOf(out));
+        originOf(out->url, d->around, sizeof(d->around));
+    }
     copyText(d->url, sizeof(d->url), url);
     return d;
 }
@@ -947,6 +1083,7 @@ static void addHistory(Ui& u, Doc* d) {
     u.again = u.dirty = true;
 }
 static void internalPage(Ui& u, const char* name, bool replace = false) {
+    if (u.parent) return;
     Doc* about = now(u);
     while (about && about->internal) about = u.b.at > 0 && u.b.history[u.b.at - 1] != about && !u.b.history[u.b.at - 1]->internal ? u.b.history[u.b.at - 1] : nullptr;
     char url[40];
@@ -967,6 +1104,7 @@ static void start(Ui& u, Doc* d) {
     d->blocked = d->cleaned = 0;
     d->bytes = 0;
     if (strcmp(d->site, u.b.plainSite) == 0 && d->site[0]) d->allowPlain = true;
+    if (u.parent && u.parent->shown && startsWith(u.parent->shown->url, "http:") && startsWith(d->url, "http:")) d->allowPlain = true; // the page around it is no safer
     u.loadedMs = timerMillis();
     u.b.pages++;
     if (!startTask(d, docTask, "browser-page")) { d->state = DOC_FAILED; copyText(d->problem, sizeof(d->problem), "Not enough memory"); }
@@ -1039,7 +1177,7 @@ static void identity(Ui& u) {
     u.b.count = u.b.at = 0;
     dropPage(u);
     setShown(u, nullptr);
-    u.b.jar.clear();
+    clearCookies(u.b);
     clearKept(u.b);
     torModeForget(u.b.id);
     rng_bytes(reinterpret_cast<uint8_t*>(&u.b.identity), 4);
@@ -1073,7 +1211,7 @@ static void addBookmark(Ui& u) {
         p += k + (p[k] ? 1 : 0);
     }
     if (!had) appendFormat(fresh, "%s %s\n", d->url, d->title);
-    tell(u, pageWrite(path, fresh) ? had ? "Bookmark removed" : "Bookmark added (until you switch the computer off)" : "The bookmark could not be saved");
+    tell(u, pageWrite(path, fresh) ? had ? "Bookmark removed" : "Bookmark added" : "The bookmark could not be saved");
     old.release();
     fresh.release();
 }
@@ -1094,7 +1232,9 @@ static void saveFile(Ui& u) {
 }
 
 // ---- Layout of what is shown ----
-static int pageW(const Ui& u) { return u.built && u.built->page.filling ? u.w : u.w - 12 * u.U; }
+static void syncFrames(Ui& u);
+static void sizeFrames(Ui& u);
+static int pageW(const Ui& u) { return u.parent ? u.w : u.built && u.built->page.filling ? u.w : u.w - 12 * u.U; }
 static int pageH(const Ui& u) { return u.h - u.barH; }
 static int most(const Ui& u) { int m = u.built && !u.built->page.filling ? u.built->page.height - pageH(u) : 0; return m > 0 ? m : 0; }
 static void scrollTo(Ui& u, int y) {
@@ -1143,6 +1283,7 @@ static void layoutNow(Ui& u) {
     u.laidMs = timerMillis();
     u.layMs = u.laidMs - began;
     u.placed = true;
+    if (u.frames) sizeFrames(u);
     u.lazyAt = 0;
     u.relayout = false;
     u.dirty = true;
@@ -1154,6 +1295,7 @@ static bool styleNow(Ui& u) { // styles and places of the page as it is now; fal
     uint32_t began = timerMillis();
     bool pictures = u.b.pictures || d->internal || !d->html;
     Built& b = *u.built;
+    syncFrames(u);
     int css = 0;
     for (Res* r = d->res; r; r = r->next) css += r->css && r->state >= R_DONE;
     if (!b.styled || css != b.css || b.width != pageW(u) || b.zoom != u.zoom || !cssUpdate(b.page)) {
@@ -1169,6 +1311,7 @@ static bool styleNow(Ui& u) { // styles and places of the page as it is now; fal
     u.layMs = timerMillis() - began;
     return !b.waiting;
 }
+static void paintFrame(void* o, const Item& k, Surface& s, const Clip& c, int x, int y);
 static void refresh(Ui& u) { // bring what is shown in line with what has arrived
     Doc* d = now(u);
     if (!d || d->state == DOC_LOADING) return;
@@ -1182,14 +1325,18 @@ static void refresh(Ui& u) { // bring what is shown in line with what has arrive
         u.parsedMs = timerMillis();
         Buffer page;
         page.limit = 96u << 20;
-        if (d->state != DOC_READY) problemPage(d, page); else if (!d->html) filePage(d, page);
+        if (d->state != DOC_READY && u.parent) { page.append("<!doctype html><body style='margin:12px;font-size:14px;color:#777'>"); addText(page, d->problem); } else if (d->state != DOC_READY) problemPage(d, page); else if (!d->html) filePage(d, page);
         bool made = d->state != DOC_READY || !d->html;
         u.built = made ? build(page.text(), page.len) : build(d->body.text(), d->body.len, u.b.scripts && !d->internal);
         page.release();
         if (!u.built) { tell(u, "Not enough memory for this page"); return; }
         copyText(d->title, sizeof(d->title), u.built->page.title);
+        if (!made) turnedAway(u, d->url, d->body.text());
         for (char* t = d->title; *t; t++) if (static_cast<uint8_t>(*t) < ' ') *t = ' ';
-        copyText(console()->title, sizeof(console()->title), d->title[0] ? d->title : d->site[0] ? d->site : "Browser");
+        if (!u.parent) copyText(console()->title, sizeof(console()->title), d->title[0] ? d->title : d->site[0] ? d->site : "Browser");
+        u.built->page.inFrame = u.parent != nullptr;
+        u.built->page.paintFrame = d->internal ? nullptr : paintFrame;
+        u.built->page.frameOwner = &u;
         u.restyle = true;
         if (!made && u.b.scripts && !d->internal) startScripts(u);
         showAddress(u);
@@ -1288,22 +1435,25 @@ static void onCookie(void* o, const char* set, Buffer* get) {
     Ui& u = *static_cast<Ui*>(o);
     WebUrl* w = static_cast<WebUrl*>(kmallocAny(sizeof(WebUrl)));
     if (w && webParseUrl(u.shown->url, w)) {
-        if (set) u.b.jar.store(w->host, w->path, w->https, set, clockUnixTime(), true);
-        else u.b.jar.header(w->host, w->path, w->https, clockUnixTime(), *get, true);
+        CookieJar& jar = jarOf(rootOf(u).b, u.shown);
+        if (set) jar.store(w->host, w->path, w->https, set, clockUnixTime(), true);
+        else jar.header(w->host, w->path, w->https, clockUnixTime(), *get, true);
     }
     kfree(w);
 }
 static bool onStore(void* o, int what, const char* key, const char* value, Buffer* out) {
     Ui& u = *static_cast<Ui*>(o);
-    char origin[300];
-    originOf(u.shown->url, origin, sizeof(origin));
+    Browser& b = rootOf(u).b;
+    char origin[600];
+    originOf(u.shown->url, origin, 300);
+    if (u.shown->frame && strcmp(u.shown->site, u.shown->top)) { size_t n = strlen(origin); formatText(origin + n, static_cast<uint32_t>(sizeof(origin) - n), " in %s", u.shown->top); }
     bool tab = what >= 8;
     what &= 7;
-    if (what == 3) { clearKept(u.b, origin, tab); return true; }
+    if (what == 3) { clearKept(b, origin, tab); return true; }
     size_t held = 0;
     uint32_t k = 0;
     if (what == 4 && !parseNumber(value, &k)) return false;
-    Kept **at = &u.b.kept, **found = nullptr;
+    Kept **at = &b.kept, **found = nullptr;
     for (; *at; at = &(*at)->next) {
         if ((*at)->tab != tab || strcmp((*at)->origin, origin)) continue;
         if (what == 4 && !k--) { out->append((*at)->key); return true; }
@@ -1338,6 +1488,12 @@ static void onPicture(void* o, Elem* n) {
 }
 static void fillWindow(Ui& u, Elem* n) { // null: as before
     Page& p = u.built->page;
+    if (u.parent) { // its frame has to grow with it
+        p.filling = n;
+        p.sheetsStale = u.restyle = true;
+        fillWindow(*u.parent, n ? u.frameElem : nullptr);
+        return;
+    }
     bool was = u.barH == 0;
     p.filling = n;
     if (n && !was) { u.fullBack = u.shown->scroll; if (!deskFull()) { deskKey(DESK_FULL); u.fullDesk = true; } }
@@ -1348,7 +1504,7 @@ static void fillWindow(Ui& u, Elem* n) { // null: as before
     u.restyle = true;
 }
 static void onLog(void* o, char kind, const char* text) {
-    if (kind == 'a') tell(*static_cast<Ui*>(o), text); }
+    if (kind == 'a') tell(rootOf(*static_cast<Ui*>(o)), text); }
 static void runFilms(Ui& u, bool inside);
 static void drawFilms(Ui& u);
 static bool onTick(void* o) {
@@ -1372,11 +1528,151 @@ static void setTitle(Ui& u, const char* t) {
     Doc* d = u.shown;
     copyText(d->title, sizeof(d->title), t);
     for (char* c = d->title; *c; c++) if (static_cast<uint8_t>(*c) < ' ') *c = ' ';
-    copyText(console()->title, sizeof(console()->title), d->title[0] ? d->title : d->site[0] ? d->site : "Browser");
+    if (!u.parent) copyText(console()->title, sizeof(console()->title), d->title[0] ? d->title : d->site[0] ? d->site : "Browser");
+}
+// ---- Pages in pages ----
+static const int FRAMES = 24, DEEP = 5; // of one page, all together; inside each other
+static int countFrames(const Ui& u) { int n = 0; for (Frame* f = u.frames; f; f = f->next) n += 1 + countFrames(*f->ui); return n; }
+static Ui* byNumber(Ui& u, int id) { if (u.id == id) return &u; for (Frame* f = u.frames; f; f = f->next) if (Ui* k = byNumber(*f->ui, id)) return k; return nullptr; }
+static Frame* frameOf(Ui& u, const Elem* n) { for (Frame* f = u.frames; f; f = f->next) if (f->n == n) return f; return nullptr; }
+static int wantFrame(Ui& u, Elem* n, const char* text) { // see DomHost::frame
+    if (!u.built || !u.shown || u.shown->internal) return 0;
+    n->framed = true;
+    Frame* f = frameOf(u, n);
+    const char *inside = text ? text : attrOf(n, "srcdoc"), *src = attrOf(n, "src"), *rules = attrOf(n, "sandbox");
+    if (!inside && (!src || !*src || startsWith(src, "about:") || startsWith(src, "javascript:"))) return f ? -f->ui->id : 0;
+    const char* from = text ? f && f->from ? f->from : "" : inside ? inside : src;
+    if (f && !text && f->from == from) return f->ui->id;
+    char* url = static_cast<char*>(kmallocAny(URL_MAX_LEN));
+    if (!url) return 0;
+    if (!inside && (!urlJoin(baseOf(u.shown, u.built->page), src, url, URL_MAX_LEN) || !startsWith(url, "http"))) { kfree(url); return 0; }
+    if (!f) {
+        Ui& r = rootOf(u);
+        f = u.depth < DEEP && countFrames(r) < FRAMES ? static_cast<Frame*>(kmallocAny(sizeof(Frame))) : nullptr;
+        Ui* c = f ? static_cast<Ui*>(kmallocAny(sizeof(Ui))) : nullptr;
+        if (!c) { kfree(f); kfree(url); return 0; }
+        memset(static_cast<void*>(c), 0, sizeof(*c));
+        c->parent = &u; c->frameElem = n; c->depth = u.depth + 1; c->id = ++r.lastId;
+        c->v = &c->own;
+        c->own.scale = u.v->scale; c->own.mouseX = c->own.mouseY = -1;
+        c->U = u.U; c->zoom = u.zoom; c->w = 300 * u.zoom / 100; c->h = 150 * u.zoom / 100;
+        c->dragging = -1; c->lastX = c->lastY = -1;
+        c->b.jar = CookieJar();
+        c->b.pictures = r.b.pictures;
+        c->b.scripts = u.b.scripts && (!rules || findText(rules, "allow-scripts"));
+        *f = {n, c, nullptr, nullptr};
+        Frame** end = &u.frames;
+        while (*end) end = &(*end)->next;
+        *end = f;
+    }
+    f->from = from;
+    Ui& c = *f->ui;
+    if (inside) { // the page is here already
+        if (Doc* d = newDoc(c, u.shown->url)) {
+            d->html = d->kept = true;
+            d->state = DOC_READY;
+            copyText(d->site, sizeof(d->site), u.shown->site);
+            d->body.append(inside);
+            addHistory(c, d);
+        }
+    } else go(c, url);
+    kfree(url);
+    return text ? -c.id : c.id;
+}
+static void syncFrames(Ui& u) { // with what the page says now
+    if (!u.built || !u.shown || u.shown->internal) return;
+    Elem* top = u.built->page.html;
+    for (Frame* f = u.frames; f;) {
+        Frame* next = f->next;
+        const Elem* k = f->n;
+        while (k && k != top) k = outer(k);
+        if (!k) dropFrame(u, f);
+        f = next;
+    }
+    for (Elem* n = top; n; n = nextDeep(n, top)) if (n->tag == T_IFRAME) wantFrame(u, n, nullptr);
+}
+static void sizeFrames(Ui& u) {
+    const Page& p = u.built->page;
+    for (int i = 0; i < p.items.n; i++) if (p.items.at[i].kind == I_IMAGE && p.items.at[i].node->framed) if (Frame* f = frameOf(u, p.items.at[i].node)) {
+        Ui& c = *f->ui;
+        const Item& k = p.items.at[i];
+        if (c.w == k.w && c.h == k.h && c.zoom == u.zoom) continue;
+        if (c.w != k.w || c.zoom != u.zoom) c.restyle = true; else c.relayout = true;
+        c.w = k.w; c.h = k.h; c.zoom = u.zoom; c.U = u.U;
+    }
+}
+static int onFrame(void* o, Elem* n, const char* text) {
+    Ui& u = *static_cast<Ui*>(o);
+    return wantFrame(u, n, text);
+}
+static void drop(Mail* m) { forgetText(m->origin); forgetText(m->want); forgetText(m->port); wipe(m->text); kfree(m); }
+static void onPost(void* o, int to, const char* text, size_t n, const char* origin, const char* port) {
+    Ui &u = *static_cast<Ui*>(o), &r = rootOf(u);
+    int count = 0;
+    Mail** end = &r.mail;
+    for (; *end; end = &(*end)->next) count++;
+    Mail* m = count < 5000 && n < 32u << 20 ? static_cast<Mail*>(kmallocAny(sizeof(Mail))) : nullptr;
+    if (!m) return;
+    memset(static_cast<void*>(m), 0, sizeof(*m));
+    m->text = Buffer();
+    m->text.limit = 32u << 20;
+    m->from = u.id; m->to = to; m->ms = timerMillis();
+    char own[300];
+    originOf(u.shown->url, own, sizeof(own));
+    m->origin = copyOf(own); m->want = copyOf(strcmp(origin, "/") ? origin : own); m->port = copyOf(port);
+    if (!m->origin || !m->want || !m->port || !m->text.append(text, n)) { drop(m); return; }
+    *end = m;
+}
+static void deliver(Ui& r) { // the messages, when no script is running
+    Mail* all = r.mail;
+    r.mail = nullptr;
+    Mail** back = &r.mail;
+    uint32_t began = timerMillis();
+    while (Mail* m = all) {
+        all = m->next;
+        m->next = nullptr;
+        Ui* to = byNumber(r, m->to);
+        bool ready = to && to->dom && to->started && to->shown == now(*to) && !domDead(*to->dom);
+        if (to && !ready && timerMillis() - m->ms < 15000) { *back = m; back = &m->next; continue; } // it is still loading
+        if (ready && timerMillis() - began > 100) { *back = m; back = &m->next; continue; } // the rest after the next picture
+        if (ready) {
+            char own[300];
+            originOf(to->shown->url, own, sizeof(own));
+            if (!strcmp(m->want, "*") || !strcmp(m->want, own)) domMail(*to->dom, m->from, m->origin, m->text.text(), m->text.len, m->port);
+        }
+        while (*back) back = &(*back)->next; // it may have answered
+        drop(m);
+    }
+}
+static bool onKin(void* o, int id, int* parent, int* top, char* name, List<int>& kids) {
+    Ui &r = rootOf(*static_cast<Ui*>(o)), *u = byNumber(r, id);
+    if (!u) return false;
+    *parent = u->parent ? u->parent->id : u->id;
+    *top = r.id;
+    const char* own = u->frameElem ? attrOf(u->frameElem, "name") : nullptr;
+    copyText(name, 128, own ? own : "");
+    for (Frame* f = u->frames; f; f = f->next) if (int* k = kids.add()) *k = f->ui->id;
+    return true;
+}
+static void onGoFar(void* o, int id, const char* url, bool replace) {
+    Ui &u = *static_cast<Ui*>(o), *to = byNumber(rootOf(u), id);
+    if (!to || !startsWith(url, "http") || strlen(url) >= URL_MAX_LEN) return;
+    bool below = false; // its own frames it may move as it likes, what is around it only after a click
+    for (Ui* k = to; k; k = k->parent) if (k == &u) below = true;
+    if (!below && !(u.askedMs && timerMillis() - u.askedMs < 8000)) return;
+    copyText(to->to, sizeof(to->to), url);
+    to->how = replace ? GO_REPLACE : GO_NEW;
+    to->moreTo = true;
 }
 static void startScripts(Ui& u) {
     DomHost h = {};
     h.owner = &u;
+    char around[304] = "";
+    const char* name = u.frameElem ? attrOf(u.frameElem, "name") : nullptr;
+    if (u.shown->frame && !isOnion(u.shown->top)) formatText(around, sizeof(around), "%s/", u.shown->around);
+    h.id = u.id; h.parent = u.parent ? u.parent->id : u.id; h.top = rootOf(u).id;
+    h.name = name; h.referrer = around;
+    h.frame = onFrame; h.post = onPost; h.kin = onKin; h.goFar = onGoFar;
     h.send = onSend; h.cancel = onCancel; h.go = onGo; h.layout = onLayout; h.view = onView; h.scroll = onScroll;
     h.cookie = onCookie; h.store = onStore; h.picture = onPicture; h.log = onLog; h.tick = onTick; h.digest = onDigest;
     h.focus = [](void* o, Elem* n) { setFocus(*static_cast<Ui*>(o), n); };
@@ -1387,7 +1683,8 @@ static void startScripts(Ui& u) {
     h.random = [](uint8_t* p, uint32_t n) { rng_bytes(p, n); };
     h.fill = [](void* o, Elem* n) { fillWindow(*static_cast<Ui*>(o), n); };
     h.title = [](void* o, const char* t) { setTitle(*static_cast<Ui*>(o), t); };
-    size_t most = bigLimit() / 2;
+    size_t most = bigLimit() / (u.parent ? 4 : 2);
+    if (u.parent && most > 256u << 20) most = 256u << 20;
     u.dom = domCreate(u.built->page, h, u.shown->url, most > 512u << 20 ? 512u << 20 : most);
     u.shown->live = u.dom != nullptr;
     if (!u.dom) tell(u, "Not enough memory for the scripts of this page");
@@ -1468,6 +1765,7 @@ static void runScripts(Ui& u) { // once in every round of the window
         Ask* a = *p;
         if (a->state < R_DONE && !(a->gone && a->state == R_WAIT)) { p = &a->next; continue; }
         *p = a->next;
+        if (a->state == R_DONE && !a->gone) turnedAway(u, a->url, a->outBody.text());
         if (!a->gone) domAnswer(*u.dom, a->id, a->state == R_DONE ? a->status : 0, a->url, a->outHead.text(), reinterpret_cast<const uint8_t*>(a->outBody.text()), a->outBody.len);
         drop(a);
         p = &d->asks; // the script may have asked for more
@@ -1493,6 +1791,7 @@ static void followScripts(Ui& u) { // where they want to go
     if (!u.moreTo) return;
     u.moreTo = false;
     if (u.shown != now(u)) return;
+    if (u.parent && u.how == GO_WINDOW) { if (startsWith(u.to, "http") && u.askedMs && timerMillis() - u.askedMs < 4000) deskBrowser(u.to, !torModeActive()); return; }
     if (++u.jumps > 25) { tell(u, "This page keeps loading others. It was held."); return; }
     bool user = u.askedMs && timerMillis() - u.askedMs < 4000;
     if (u.how == GO_RELOAD) reload(u);
@@ -1502,7 +1801,7 @@ static void followScripts(Ui& u) { // where they want to go
     else if (u.how == GO_REPLACE || !u.asked) reload(u, u.to); // a page that only leads on is no step to go back to
     else go(u, u.to);
 }
-static void did(Ui& u) { u.asked = true; if (u.built) u.built->page.acted = true; u.askedMs = timerMillis() | 1; u.jumps = 0; } // the user, on this page
+static void did(Ui& u) { if (u.parent) did(*u.parent); u.asked = true; if (u.built) u.built->page.acted = true; u.askedMs = timerMillis() | 1; u.jumps = 0; } // the user, on this page
 
 // ---- Drawing ----
 static void showFilms(Ui& u);
@@ -1529,10 +1828,10 @@ static void drawBar(Ui& u, Surface& s) {
     drawBox(s, all, 0, 0, u.w, u.barH, 0, BAR);
     int over = -1;
     for (int i = 0; i < BUTTONS; i++) if (in(u.at[i], u.v->mouseX, u.v->mouseY)) over = i;
-    auto behind = [&](int i) { if (over == i) drawBox(s, all, u.at[i].x, u.at[i].y, u.at[i].w, u.at[i].h, 8 * U, 0xFF2B3442); return over == i ? 0xFF2B3442 : BAR; };
+    auto behind = [&](int i) { if (over == i) drawBox(s, all, u.at[i].x, u.at[i].y, u.at[i].w, u.at[i].h, 4 * U, LIT); return over == i ? LIT : BAR; };
     auto mid = [&](int i, const char* t, int px, uint32_t rgb) { behind(i); word(s, all, u.at[i].x + (u.at[i].w - width(t, px)) / 2, u.at[i].y, u.at[i].h, t, px, rgb); };
-    mid(B_BACK, "\xE2\x86\x90", 21 * U, u.b.at > 0 || u.place > 0 ? INK : 0x4A5468);
-    mid(B_FORWARD, "\xE2\x86\x92", 21 * U, u.b.at + 1 < u.b.count || u.place < u.last ? INK : 0x4A5468);
+    mid(B_BACK, "\xE2\x86\x90", 21 * U, u.b.at > 0 || u.place > 0 ? INK : ui::FAINT);
+    mid(B_FORWARD, "\xE2\x86\x92", 21 * U, u.b.at + 1 < u.b.count || u.place < u.last ? INK : ui::FAINT);
     bool loads = d && busy(d);
     if (loads) mid(B_RELOAD, "\xC3\x97", 26 * U, INK);
     else {
@@ -1550,16 +1849,16 @@ static void drawBar(Ui& u, Surface& s) {
     }
     // The address
     const Rect& f = u.at[B_FIELD];
-    drawBox(s, all, f.x, f.y, f.w, f.h, 9 * U, u.inAddress ? VIOLET : 0xFF313B4B);
-    drawBox(s, all, f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 8 * U, FIELD_);
+    drawBox(s, all, f.x, f.y, f.w, f.h, 4 * U, u.inAddress ? MARK : 0xFF000000 | ui::EDGE);
+    drawBox(s, all, f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 3 * U, FIELD_);
     Clip c = {f.x + 12 * U, f.y, f.x + f.w - 10 * U, f.y + f.h};
     int base = f.y + (f.h + size * 72 / 100) / 2;
     if (u.inAddress) {
         const char* t = u.address.text;
         int cx = textWidth(t, u.address.cursor, size, 0, true), shift = cx > c.x1 - c.x0 - 2 ? cx - (c.x1 - c.x0) + 2 : 0;
-        if (u.all && u.address.len) drawBox(s, c, c.x0 - shift - U, f.y + 6 * U, textWidth(t, u.address.len, size, 0, true) + 2 * U, f.h - 12 * U, 3 * U, 0xFF34508A);
-        if (u.address.len) drawText(s, c, c.x0 - shift, base, t, u.address.len, size, 0, 0xFFFFFF, true); else drawText(s, c, c.x0, base, "Search or type an address", 25, size, 0, SOFT);
-        drawBox(s, c, c.x0 - shift + cx, f.y + 7 * U, U, f.h - 14 * U, 0, 0xFFFFFFFF);
+        if (u.all && u.address.len) drawBox(s, c, c.x0 - shift - U, f.y + 6 * U, textWidth(t, u.address.len, size, 0, true) + 2 * U, f.h - 12 * U, 2 * U, PICKED);
+        if (u.address.len) drawText(s, c, c.x0 - shift, base, t, u.address.len, size, 0, u.all ? 0xFFFFFF : ui::STRONG, true); else drawText(s, c, c.x0, base, "Search or type an address", 25, size, 0, SOFT);
+        drawBox(s, c, c.x0 - shift + cx, f.y + 7 * U, U, f.h - 14 * U, 0, MARK);
     } else if (!d || d->internal) drawText(s, c, c.x0, base, "Search or type an address", 25, size, 0, SOFT);
     else { // the name of the site stands out, so a false one is seen
         const char *t = d->url, *host = findText(t, "://"), *end = host ? host + 3 : t;
@@ -1569,9 +1868,9 @@ static void drawBar(Ui& u, Surface& s) {
         int x = c.x0;
         auto part = [&](const char* q, size_t n, uint32_t rgb, int face = 0) { drawText(s, c, x, base, q, n, size, face, rgb); x += textWidth(q, n, size, face); };
         bool plain = !secure && !isOnion(d->site);
-        if (plain) part("Not encrypted  ", 15, 0xE5616B, F_BOLD); else { drawBox(s, all, x + 2 * U, f.y + f.h / 2 - 5 * U, 6 * U, 7 * U, 3 * U, good ? 0xFF7FCB7A : 0xFF8490A2); drawBox(s, all, x + 4 * U, f.y + f.h / 2 - 3 * U, 2 * U, 4 * U, 0, FIELD_); drawBox(s, all, x, f.y + f.h / 2 - U, 10 * U, 7 * U, 2 * U, good ? 0xFF7FCB7A : 0xFF8490A2); x += 17 * U; }
+        if (plain) part("Not encrypted  ", 15, ui::RED, F_BOLD); else { drawBox(s, all, x + 2 * U, f.y + f.h / 2 - 5 * U, 6 * U, 7 * U, 3 * U, good ? 0xFF4FA66B : 0xFF8A8E8F); drawBox(s, all, x + 4 * U, f.y + f.h / 2 - 3 * U, 2 * U, 4 * U, 0, FIELD_); drawBox(s, all, x, f.y + f.h / 2 - U, 10 * U, 7 * U, 2 * U, good ? 0xFF4FA66B : 0xFF8A8E8F); x += 17 * U; }
         const char* site = findText(first, d->site);
-        if (site && site < end && d->site[0]) { part(first, static_cast<size_t>(site - first), SOFT); part(site, strlen(d->site), 0xFFFFFF); first = site + strlen(d->site); }
+        if (site && site < end && d->site[0]) { part(first, static_cast<size_t>(site - first), SOFT); part(site, strlen(d->site), ui::STRONG); first = site + strlen(d->site); }
         part(first, strlen(first), SOFT);
     }
     // Tor and what was blocked
@@ -1580,13 +1879,13 @@ static void drawBar(Ui& u, Surface& s) {
     char label[40];
     int blocked = d ? d->blocked : 0;
     if (blocked) formatText(label, sizeof(label), "%s \xC2\xB7 %d", tor ? "Tor" : "Direct", blocked); else copyText(label, sizeof(label), tor ? "Tor" : "Direct");
-    drawBox(s, all, t.x, t.y, t.w, t.h, 9 * U, tor ? over == B_SHIELD ? 0xFF8F73EE : VIOLET : ORANGE);
+    drawBox(s, all, t.x, t.y, t.w, t.h, 4 * U, tor ? over == B_SHIELD ? 0xFF000000 | ui::PICK_HOT : PICKED : over == B_SHIELD ? 0xFF6A7072 : 0xFF5C6468);
     word(s, all, t.x + (t.w - width(label, 14 * U, F_BOLD)) / 2, t.y, t.h, label, 14 * U, 0xFFFFFF, F_BOLD);
     if (u.at[B_IDENTITY].w) mid(B_IDENTITY, "New identity", 14 * U, INK);
     mid(B_MARK, "\xE2\x98\x86", 19 * U, INK);
     if (loads) { // a light runs along the lower edge
         int span = u.w / 5, x = static_cast<int>(timerMillis() / 3 % static_cast<uint32_t>(u.w + span)) - span;
-        drawBox(s, all, x, u.barH - 2 * U, span, 2 * U, 0, VIOLET);
+        drawBox(s, all, x, u.barH - 2 * U, span, 2 * U, 0, MARK);
     }
 }
 static Rect thumb(const Ui& u) {
@@ -1711,9 +2010,9 @@ static void drawControls(Ui& u, Surface& s, Elem* only) {
         const Player& f = *c.f;
         bool audio = k.node->tag == T_AUDIO;
         int cx = c.all.x + c.all.w / 2, cy = c.all.y + c.all.h / 2;
-        if (!audio && !f.show && !k.node->image) drawBox(s, a, c.all.x, c.all.y, c.all.w, c.all.h, 0, 0xFF10141B);
+        if (!audio && !f.show && !k.node->image) drawBox(s, a, c.all.x, c.all.y, c.all.w, c.all.h, 0, 0xFF141516);
         if (f.problem) {
-            drawBox(s, a, c.all.x, c.all.y, c.all.w, c.all.h, audio ? 10 * U : 0, 0xF01B212C);
+            drawBox(s, a, c.all.x, c.all.y, c.all.w, c.all.h, audio ? 10 * U : 0, 0xF01D1F20);
             int size = 14 * U, room = a.x1 - a.x0 - 16 * U; // in lines that fit
             const char* t = f.problem;
             char line[128];
@@ -1738,26 +2037,26 @@ static void drawControls(Ui& u, Surface& s, Elem* only) {
             continue;
         }
         if (!audio && c.all.h > 130 * U && c.all.w > 130 * U) {
-            if (f.paused && !f.waiting) { drawBox(s, a, cx - 32 * U, cy - 32 * U, 64 * U, 64 * U, 32 * U, 0xC01B212C); triangle(s, a, cx - 10 * U, cy - 15 * U, 30 * U, 0xFFFFFFFF); }
-            else if (f.waiting || f.ready < 3) { const char* t = "Loading..."; int w = width(t, 14 * U); drawBox(s, a, cx - w / 2 - 12 * U, cy - 14 * U, w + 24 * U, 28 * U, 14 * U, 0xC01B212C); word(s, a, cx - w / 2, cy - 14 * U, 28 * U, t, 14 * U, 0xFFFFFF); }
+            if (f.paused && !f.waiting) { drawBox(s, a, cx - 32 * U, cy - 32 * U, 64 * U, 64 * U, 32 * U, 0xC01D1F20); triangle(s, a, cx - 10 * U, cy - 15 * U, 30 * U, 0xFFFFFFFF); }
+            else if (f.waiting || f.ready < 3) { const char* t = "Loading..."; int w = width(t, 14 * U); drawBox(s, a, cx - w / 2 - 12 * U, cy - 14 * U, w + 24 * U, 28 * U, 14 * U, 0xC01D1F20); word(s, a, cx - w / 2, cy - 14 * U, 28 * U, t, 14 * U, 0xFFFFFF); }
         }
         if (!c.shown) continue;
         const Rect& b = c.bar;
-        drawBox(s, a, b.x, b.y, b.w, b.h, audio ? 10 * U : 0, audio ? 0xFF1B212C : 0xC0141922);
+        drawBox(s, a, b.x, b.y, b.w, b.h, audio ? 10 * U : 0, audio ? 0xFF1D1F20 : 0xC0141516);
         int my = b.y + b.h / 2;
         if (f.paused) triangle(s, a, c.play.x + 14 * U, my - 8 * U, 16 * U, 0xFFFFFFFF); else for (int q = 0; q < 2; q++) drawBox(s, a, c.play.x + (13 + q * 8) * U, my - 7 * U, 4 * U, 14 * U, U, 0xFFFFFFFF);
         if (c.track.x > b.x + 60 * U) { char t[40], e[16], n[16]; timeText(f.time, n, sizeof(n)); timeText(f.duration, e, sizeof(e)); formatText(t, sizeof(t), "%s / %s", n, e); word(s, a, b.x + 42 * U, b.y, b.h, t, 13 * U, 0xE6EAF0); }
         const Rect& r = c.track;
         if (r.w > 10 * U) {
-            drawBox(s, a, r.x, my - 2 * U, r.w, 4 * U, 2 * U, 0xFF5A6476);
+            drawBox(s, a, r.x, my - 2 * U, r.w, 4 * U, 2 * U, 0xFF5F6365);
             bool known = f.duration > 0 && f.duration != FOREVER;
             if (known) {
                 List<int64_t> got;
                 playerRanges(f, -1, got);
-                for (int q = 0; q + 1 < got.n; q += 2) { int x0 = share(got.at[q], f.duration, r.w), x1 = share(got.at[q + 1], f.duration, r.w); if (x1 > r.w) x1 = r.w; drawBox(s, a, r.x + x0, my - 2 * U, x1 - x0, 4 * U, 2 * U, 0xFF98A2B3); }
+                for (int q = 0; q + 1 < got.n; q += 2) { int x0 = share(got.at[q], f.duration, r.w), x1 = share(got.at[q + 1], f.duration, r.w); if (x1 > r.w) x1 = r.w; drawBox(s, a, r.x + x0, my - 2 * U, x1 - x0, 4 * U, 2 * U, 0xFF9A9E9F); }
                 got.release();
                 int at = share(f.time, f.duration, r.w);
-                drawBox(s, a, r.x, my - 2 * U, at, 4 * U, 2 * U, VIOLET);
+                drawBox(s, a, r.x, my - 2 * U, at, 4 * U, 2 * U, MARK);
                 drawBox(s, a, r.x + at - 6 * U, my - 6 * U, 12 * U, 12 * U, 6 * U, 0xFFFFFFFF);
             }
         }
@@ -1766,7 +2065,7 @@ static void drawControls(Ui& u, Surface& s, Elem* only) {
             drawBox(s, a, x, my - 3 * U, 4 * U, 6 * U, 0, 0xFFFFFFFF);
             for (int q = 0; q < 5 * U; q++) drawBox(s, a, x + 3 * U + q, my - 3 * U - q, 1, 6 * U + 2 * q, 0, 0xFFFFFFFF);
             if (!loud) word(s, a, x + 9 * U, b.y, b.h, "\xC3\x97", 14 * U, 0xFFFFFF); else { drawBox(s, a, x + 11 * U, my - 3 * U, 2 * U, 6 * U, U, 0xFFFFFFFF); if (loud > 128) drawBox(s, a, x + 15 * U, my - 6 * U, 2 * U, 12 * U, U, 0xFFFFFFFF); }
-            if (c.level.w) { drawBox(s, a, c.level.x, my - 2 * U, c.level.w, 4 * U, 2 * U, 0xFF5A6476); drawBox(s, a, c.level.x, my - 2 * U, c.level.w * loud / 256, 4 * U, 2 * U, 0xFFFFFFFF); drawBox(s, a, c.level.x + c.level.w * loud / 256 - 5 * U, my - 5 * U, 10 * U, 10 * U, 5 * U, 0xFFFFFFFF); }
+            if (c.level.w) { drawBox(s, a, c.level.x, my - 2 * U, c.level.w, 4 * U, 2 * U, 0xFF5F6365); drawBox(s, a, c.level.x, my - 2 * U, c.level.w * loud / 256, 4 * U, 2 * U, 0xFFFFFFFF); drawBox(s, a, c.level.x + c.level.w * loud / 256 - 5 * U, my - 5 * U, 10 * U, 10 * U, 5 * U, 0xFFFFFFFF); }
         }
         if (c.full.w) for (int q = 0; q < 4; q++) { int x = c.full.x + (q & 1 ? 25 : 9) * U, y = my + (q & 2 ? 6 : -8) * U; drawBox(s, a, q & 1 ? x - 6 * U : x, y, 6 * U + (q & 1 ? 2 * U : 0), 2 * U, 0, 0xFFFFFFFF); drawBox(s, a, x, q & 2 ? y - 4 * U : y, 2 * U, 6 * U, 0, 0xFFFFFFFF); }
     }
@@ -1779,6 +2078,7 @@ static void slideTo(Ui& u, const Controls& c) {
     u.filmDue = true;
 }
 static void playOrPause(Player& f) { f.touched = true; if (f.paused) playerPlay(f); else playerPause(f); }
+static void hover(Ui& u);
 static bool pressFilm(Ui& u, int x, int y, Elem* hit) { // true: it was for the controls of a film
     if (!u.built || !u.built->page.players) return false;
     Page& p = u.built->page;
@@ -1800,6 +2100,40 @@ static void slideFilm(Ui& u) {
     Page& p = u.built->page;
     for (int i = 0; i < p.items.n; i++) { Controls c; if (p.items.at[i].node && p.items.at[i].node->player == u.sliding && controlsOf(u, p.items.at[i], c)) { slideTo(u, c); return; } }
 }
+static void paintFrame(void* o, const Item& k, Surface& s, const Clip& c, int x, int y) {
+    Ui& u = *static_cast<Ui*>(o);
+    Frame* f = frameOf(u, k.node);
+    if (!f || c.x0 >= c.x1 || c.y0 >= c.y1) return;
+    Ui& i = *f->ui;
+    i.spot = {x, y, k.w, k.h};
+    if (!i.built || i.shown != now(i) || !i.visible) return;
+    // Its own corner is 0, 0. Only what lies in the clip is touched, and that is on the surface.
+    Surface in = {s.px + static_cast<ptrdiff_t>(y) * s.stride + x, k.w, k.h, s.stride};
+    Clip v = {c.x0 - x, c.y0 - y, c.x1 - x, c.y1 - y};
+    if (i.built->page.players) showFilms(i);
+    paintPage(i.built->page, in, i.shown->scrollX + v.x0, i.shown->scroll + v.y0, v, i.focus);
+    if (i.built->page.players) drawControls(i, in, nullptr);
+    Rect t = thumb(i);
+    const char* bars = attrOf(k.node, "scrolling");
+    if (t.w && !(bars && *bars == 'n')) drawBox(in, v, t.x, t.y, t.w, t.h, 4 * i.U, 0xA0808080);
+}
+static Ui* listOwner(Ui& u) { if (u.list) return &u; for (Frame* f = u.frames; f; f = f->next) if (Ui* k = listOwner(*f->ui)) return k; return nullptr; }
+static void drawList(Ui& u, Surface& s, const Clip& area) { // the choices of a list
+    Rect b = u.listBox, at = placeOf(u);
+    const int U = u.U, line = 26 * U;
+    b.x += at.x; b.y += at.y;
+    drawBox(s, area, b.x - U, b.y - U, b.w + 2 * U, b.h + 2 * U, 4 * U, 0xFF8A8E8F);
+    drawBox(s, area, b.x, b.y, b.w, b.h, 3 * U, 0xFFFFFFFF);
+    Clip c = {b.x, b.y < area.y0 ? area.y0 : b.y, b.x + b.w, b.y + b.h};
+    for (int i = 0; i * line < b.h; i++) if (Elem* o = option(u.list, u.listTop + i)) {
+        Buffer text;
+        nodeText(o, text);
+        bool on = u.listTop + i == u.listPick;
+        if (on) drawBox(s, c, b.x, b.y + i * line, b.w, line, 0, PICKED);
+        word(s, c, b.x + 10 * U, b.y + i * line, line, text.text(), 14 * U, on ? 0xFFFFFF : 0x1D1F20);
+        text.release();
+    }
+}
 static void draw(Ui& u) {
     int w = u.v->wantW, h = u.v->wantH;
     if (!u.v->px || u.v->w != w || u.v->h != h) {
@@ -1818,40 +2152,26 @@ static void draw(Ui& u) {
         if (u.built->page.players) showFilms(u);
         paintPage(u.built->page, s, u.shown->scrollX, u.shown->scroll, page, u.focus);
         if (u.built->page.players) drawControls(u, s, nullptr);
-        drawBox(s, area, pageW(u), u.barH, w - pageW(u), pageH(u), 0, 0xFFE9ECF1);
+        { uint32_t c = u.built->page.background; bool dark = ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10 < 110; drawBox(s, area, pageW(u), u.barH, w - pageW(u), pageH(u), 0, dark ? 0xFF25282A : 0xFFECECE8); }
         Rect t = thumb(u);
-        if (t.w) drawBox(s, area, t.x, t.y, t.w, t.h, 4 * U, u.dragging >= 0 ? 0xFF7C8699 : 0xFFA6AFBD);
+        if (t.w) drawBox(s, area, t.x, t.y, t.w, t.h, 4 * U, u.dragging >= 0 ? 0xFF7E8283 : 0xFFAEB1AE);
     } else {
-        drawBox(s, area, 0, u.barH, w, pageH(u), 0, 0xFFF5F6FA);
+        drawBox(s, area, 0, u.barH, w, pageH(u), 0, 0xFF000000 | ui::BODY);
         const char* t = !d || (d->state != DOC_LOADING && u.visible) ? "" : !torModeActive() ? "Loading..." : isOnion(d->site) ? "Meeting the onion site... the first one takes longer" : torModeReady() || d->bytes ? "Loading through Tor..." : "Finding a way through Tor...";
-        word(s, area, (w - width(t, 18 * U)) / 2, u.barH + pageH(u) / 3, 30 * U, t, 18 * U, 0x5F6B7D);
+        word(s, area, (w - width(t, 18 * U)) / 2, u.barH + pageH(u) / 3, 30 * U, t, 18 * U, SOFT);
     }
-    if (u.list) { // the choices of a list
-        const Rect& b = u.listBox;
-        drawBox(s, area, b.x - U, b.y - U, b.w + 2 * U, b.h + 2 * U, 6 * U, 0xFF8A93A0);
-        drawBox(s, area, b.x, b.y, b.w, b.h, 5 * U, 0xFFFFFFFF);
-        int line = 26 * U;
-        Clip c = {b.x, b.y, b.x + b.w, b.y + b.h};
-        for (int i = 0; i * line < b.h; i++) if (Elem* o = option(u.list, u.listTop + i)) {
-            Buffer text;
-            nodeText(o, text);
-            bool on = u.listTop + i == u.listPick;
-            if (on) drawBox(s, c, b.x, b.y + i * line, b.w, line, 0, VIOLET);
-            word(s, c, b.x + 10 * U, b.y + i * line, line, text.text(), 14 * U, on ? 0xFFFFFF : 0x1C2330);
-            text.release();
-        }
-    }
+    if (Ui* l = listOwner(u)) drawList(*l, s, area);
     auto strip = [&](int x, int y, const char* t, uint32_t back, uint32_t ink) { int bw = width(t, 13 * U) + 18 * U; if (bw > w - 40 * U) bw = w - 40 * U; if (x < 0) x = w - bw - 20 * U; Clip c = {x, y, x + bw - 6 * U, y + 26 * U}; drawBox(s, area, x, y, bw, 26 * U, 6 * U, back); word(s, c, x + 9 * U, y, 26 * U, t, 13 * U, ink); };
-    if (u.hint[0]) strip(6 * U, h - 32 * U, u.hint, 0xF01B212C, INK);
-    if (u.noteMs) strip(-1, h - 34 * U, u.note, 0xFF5B3FC4, 0xFFFFFF);
+    if (u.hint[0]) strip(6 * U, h - 32 * U, u.hint, 0xF0000000 | ui::PANEL, INK);
+    if (u.noteMs) strip(-1, h - 34 * U, u.note, PICKED, 0xFFFFFF);
     if (u.inFind) {
         int bw = 330 * U, x = w - bw - 24 * U, y = u.barH + 8 * U;
-        drawBox(s, area, x, y, bw, 38 * U, 9 * U, BAR);
+        drawBox(s, area, x, y, bw, 38 * U, 5 * U, 0xFF000000 | ui::EDGE); drawBox(s, area, x + U, y + U, bw - 2 * U, 36 * U, 4 * U, BAR);
         char t[1100];
         formatText(t, sizeof(t), "Find: %s", u.find.text);
         Clip c = {x, y, x + bw - 10 * U, y + 38 * U};
-        word(s, c, x + 12 * U, y, 38 * U, t, 15 * U, 0xFFFFFF);
-        drawBox(s, c, x + 13 * U + width(t, 15 * U), y + 9 * U, U, 20 * U, 0, 0xFFFFFFFF);
+        word(s, c, x + 12 * U, y, 38 * U, t, 15 * U, ui::STRONG);
+        drawBox(s, c, x + 13 * U + width(t, 15 * U), y + 9 * U, U, 20 * U, 0, MARK);
     }
     drawBar(u, s);
     u.v->changed = true;
@@ -1877,6 +2197,29 @@ static void drawFilms(Ui& u) {
         u.v->changed = true;
     }
 }
+static void drawInner(Ui& r, Ui& u) { // the films of the pages inside: that piece of the window anew
+    for (Frame* f = u.frames; f; f = f->next) {
+        Ui& c = *f->ui;
+        drawInner(r, c);
+        if (!c.filmDue) continue;
+        c.filmDue = false;
+        if (!r.built || !r.visible || r.dirty || !r.v->px || r.v->w != r.w || r.v->h != r.h || !c.built || !c.shown) continue;
+        if (listOwner(r) || r.noteMs || r.hint[0] || r.inFind) { r.dirty = true; continue; }
+        Surface s = {r.v->px, r.v->w, r.v->h, r.v->w};
+        const Rect at = placeOf(c);
+        for (int i = 0; i < c.built->page.items.n; i++) {
+            const Item& k = c.built->page.items.at[i];
+            if (k.kind != I_IMAGE || !k.node->player) continue;
+            int x = k.x - c.shown->scrollX, y = k.y - c.shown->scroll;
+            auto cut = [](int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; };
+            Clip v = {at.x + cut(x, 0, c.w), at.y + cut(y, 0, c.h), at.x + cut(x + k.w, 0, c.w), at.y + cut(y + k.h, 0, c.h)};
+            v = {cut(v.x0, 0, pageW(r)), cut(v.y0, r.barH, r.h), cut(v.x1, 0, pageW(r)), cut(v.y1, r.barH, r.h)};
+            if (v.x0 >= v.x1 || v.y0 >= v.y1) continue;
+            paintPage(r.built->page, s, r.shown->scrollX + v.x0, r.shown->scroll + v.y0 - r.barH, v, r.focus);
+            r.v->changed = true;
+        }
+    }
+}
 
 // ---- What a click does ----
 static Elem* elementAt(Ui& u, int x, int y) {
@@ -1893,6 +2236,15 @@ static Elem* byId(Page& p, const char* id) { for (Elem* n = p.html; n; n = nextN
 static Elem* active(Elem* n) { for (; n; n = shownParent(n)) if ((n->tag == T_A && attrOf(n, "href")) || n->tag == T_INPUT || n->tag == T_TEXTAREA || n->tag == T_SELECT || n->tag == T_BUTTON || n->tag == T_LABEL || n->tag == T_SUMMARY) return n; return nullptr; }
 static Elem* formOf(Page& p, Elem* n) { if (const char* id = attrOf(n, "form")) return byId(p, id); for (; n; n = outer(n)) if (n->tag == T_FORM) return n; return nullptr; }
 
+static Ui* byName(Ui& u, const char* name) { for (Frame* f = u.frames; f; f = f->next) { const char* n = attrOf(f->n, "name"); if (n && !strcmp(n, name)) return f->ui; if (Ui* k = byName(*f->ui, name)) return k; } return nullptr; }
+static Ui* aim(Ui& u, const char* target, bool* aside) { // where a link or form with this target goes
+    if (!target || !*target || sameNoCase(target, "_self")) return &u;
+    if (sameNoCase(target, "_top")) return &rootOf(u);
+    if (sameNoCase(target, "_parent")) return u.parent ? u.parent : &u;
+    if (Ui* k = byName(rootOf(u), target)) return k;
+    if (u.parent) *aside = true; // a new window: for the page itself this one does
+    return &u;
+}
 static void askSubmit(Ui& u, Elem* form, Elem* by) { if (fire(u, form, "submit", 'e', true, true)) submit(u, form, by); }
 static void submit(Ui& u, Elem* form, Elem* by) {
     Page& p = u.built->page;
@@ -1933,21 +2285,24 @@ static void submit(Ui& u, Elem* form, Elem* by) {
     if (parts) appendFormat(q, "--%s--\r\n", EDGE);
     char* url = static_cast<char*>(kmallocAny(URL_MAX_LEN));
     Doc* d = now(u);
+    bool aside = false;
+    Ui& to = *aim(u, by && attrOf(by, "formtarget") ? attrOf(by, "formtarget") : attrOf(form, "target"), &aside);
     if (u.dom && action && startsWith(action, "javascript:")) domJump(*u.dom, action);
     else if (!url || !urlJoin(d->internal ? nullptr : baseOf(d, p), action ? action : d->url, url, URL_MAX_LEN) || !startsWith(url, "http")) tell(u, "This form needs scripts, which are switched off");
-    else if (post) go(u, url, &q, parts ? "multipart/form-data; boundary=----geckoformboundary7d1f5b2a90c84e63" : "application/x-www-form-urlencoded");
+    else if (post) go(aside ? rootOf(u) : to, url, &q, parts ? "multipart/form-data; boundary=----geckoformboundary7d1f5b2a90c84e63" : "application/x-www-form-urlencoded");
     else {
         if (char* c = const_cast<char*>(findText(url, "#"))) *c = '\0';
         if (char* c = const_cast<char*>(findText(url, "?"))) *c = '\0';
         size_t n = strlen(url);
         if (n + q.len + 2 > URL_MAX_LEN) tell(u, "Too much text for this form");
-        else { url[n] = '?'; memcpy(url + n + 1, q.text(), q.len + 1); go(u, url); }
+        else { url[n] = '?'; memcpy(url + n + 1, q.text(), q.len + 1); if (aside) deskBrowser(url, !torModeActive()); else go(to, url); }
     }
     q.release();
     kfree(url);
 }
 static void action(Ui& u, const char* a) { // links of our own pages
     Doc* d = now(u);
+    if (u.parent) return;
     if (strcmp(a, "privacy") == 0) internalPage(u, "privacy");
     else if (strcmp(a, "home") == 0) internalPage(u, "home");
     else if (strcmp(a, "back") == 0) step(u, -1);
@@ -1974,7 +2329,7 @@ static void action(Ui& u, const char* a) { // links of our own pages
         reload(u);
     }
 }
-static void follow(Ui& u, const char* href, bool aside) {
+static void follow(Ui& u, const char* href, bool aside, const char* target = nullptr) {
     Doc* d = now(u);
     if (!d) return;
     bool own = d->internal || d->state != DOC_READY || !d->html;
@@ -1989,8 +2344,11 @@ static void follow(Ui& u, const char* href, bool aside) {
         size_t n = f ? static_cast<size_t>(f - url) : 0, m = g ? static_cast<size_t>(g - d->url) : strlen(d->url);
         cleanUrl(url, URL_MAX_LEN);
         if (f && n == m && memcmp(url, d->url, n) == 0) { if (u.dom && u.shown == d) domJump(*u.dom, url); else toFragment(u, url); }
-        else if (aside) deskBrowser(url, !torModeActive()); // the new tab goes the same way
-        else go(u, url);
+        else {
+            Ui& to = *aim(u, target, &aside);
+            if (aside) deskBrowser(url, !torModeActive()); // the new tab goes the same way
+            else go(to, url);
+        }
     }
     kfree(url);
 }
@@ -2011,8 +2369,8 @@ static void openList(Ui& u, Elem* n) {
     const Page& p = u.built->page;
     for (int i = 0; i < p.items.n; i++) if (p.items.at[i].node == n && p.items.at[i].kind == I_FIELD) {
         const Item& k = p.items.at[i];
-        int line = 26 * u.U, x = k.x - u.shown->scrollX, y = k.y + k.h - u.shown->scroll + u.barH + 4 * u.U, room = (u.h - y - 10 * u.U) / line;
-        if (room < 4) { y -= (count < 10 ? count : 10) * line + k.h + 8 * u.U; if (y < u.barH) y = u.barH; room = 10; }
+        int line = 26 * u.U, x = k.x - u.shown->scrollX, y = k.y + k.h - u.shown->scroll + u.barH + 4 * u.U, up = placeOf(u).y, room = (rootOf(u).h - up - y - 10 * u.U) / line;
+        if (room < 4) { y -= (count < 10 ? count : 10) * line + k.h + 8 * u.U; if (y + up < rootOf(u).barH) y = rootOf(u).barH - up; room = 10; }
         int lines = count < room ? count : room;
         u.list = n;
         u.listPick = fieldOf(u.built->page, n)->chosen;
@@ -2071,7 +2429,7 @@ static void activate(Ui& u, Elem* n, bool aside) {
         n = to;
     }
     u.dirty = true;
-    if (n->tag == T_A) { if (!u.dom) setFocus(u, n); follow(u, attrOf(n, "href"), aside); return; }
+    if (n->tag == T_A) { if (!u.dom) setFocus(u, n); follow(u, attrOf(n, "href"), aside, attrOf(n, "target")); return; }
     if (n->tag == T_SUMMARY) { if (n->parent && n->parent->tag == T_DETAILS) { n->parent->open = !n->parent->open; n->parent->wanted = true; n->parent->stale |= C_TREE; u.restyle = true; } return; }
     if (attrOf(n, "disabled")) return;
     if (n->tag == T_SELECT) { setFocus(u, n); openList(u, n); return; }
@@ -2137,6 +2495,7 @@ static void findNext(Ui& u) {
     tell(u, "Not found on this page");
 }
 static void pageKey(Ui& u, char key);
+static void innerKey(Ui& u, char key);
 static void onKey(Ui& u, char key) {
     uint8_t k = static_cast<uint8_t>(key);
     if (k == KEY_RESIZED) return;
@@ -2155,10 +2514,14 @@ static void onKey(Ui& u, char key) {
         return;
     }
     if (key == 27) {
-        if (u.list) u.list = nullptr;
+        Ui* full = &u;                  // the innermost that fills the window
+        while (full->built && full->built->page.filling && full->built->page.filling->framed) { Frame* f = frameOf(*full, full->built->page.filling); if (!f || !f->ui->built || !f->ui->built->page.filling) break; full = f->ui; }
+        if (Ui* l = listOwner(u)) l->list = nullptr;
+        else if (full != &u) { if (full->dom) domMedia(*full->dom, nullptr); if (full->built->page.filling) fillWindow(*full, nullptr); }
         else if (u.built && u.built->page.filling) { if (u.dom) domMedia(*u.dom, nullptr); if (u.built->page.filling) fillWindow(u, nullptr); }
         else if (u.inFind) u.inFind = false;
         else if (u.inAddress) { u.inAddress = false; showAddress(u); }
+        else if (u.inner) { Ui* k = u.inner; while (k->inner) k = k->inner; if (fireKey(*k, "keydown", key)) setFocus(*k, nullptr); }
         else if (!fireKey(u, "keydown", key)) {}
         else if (u.focus) setFocus(u, nullptr);
         else if (Doc* d = now(u)) if (busy(d)) { stopDoc(d); if (d->state == DOC_LOADING) { d->state = DOC_FAILED; copyText(d->problem, sizeof(d->problem), "You stopped it"); u.again = true; } }
@@ -2173,6 +2536,11 @@ static void onKey(Ui& u, char key) {
         return;
     }
     if (u.inFind) { if (key == '\n') findNext(u); else editKey(u.find, key, false); u.dirty = true; return; }
+    innerKey(u, key);
+}
+static void innerKey(Ui& u, char key) { // for the page, or the one in it that has the focus
+    const uint8_t k = static_cast<uint8_t>(key);
+    if (u.inner) { innerKey(*u.inner, key); return; }
     if (u.list) {
         if (k == KEY_DOWN && option(u.list, u.listPick + 1)) u.listPick++;
         else if (k == KEY_UP && u.listPick) u.listPick--;
@@ -2217,6 +2585,7 @@ static void pageKey(Ui& u, char key) { // what the key does by itself
 }
 static void onPress(Ui& u, int button, int x, int y) {
     u.dirty = true;
+    if (!u.parent) if (Ui* l = listOwner(u)) if (l != &u) { Rect at = placeOf(*l); onPress(*l, button, x - at.x, y - at.y); return; }
     if (u.list) { if (in(u.listBox, x, y)) pickOption(u, u.listTop + (y - u.listBox.y) / (26 * u.U)); else u.list = nullptr; return; }
     bool wasAddress = u.inAddress;
     u.inAddress = false;
@@ -2243,6 +2612,15 @@ static void onPress(Ui& u, int button, int x, int y) {
     }
     Elem *hit = elementOf(elementAt(u, x, y)), *n = active(hit);
     did(u);
+    if (Frame* f = hit && hit->framed ? frameOf(u, hit) : nullptr) { // it is for the page in there
+        Ui* c = f->ui;
+        if (u.inner && u.inner != c) setFocus(*u.inner, nullptr);
+        setFocus(u, hit);
+        u.inner = u.pressedIn = c;
+        onPress(*c, button, x - c->spot.x, y - c->spot.y);
+        return;
+    }
+    if (u.inner) { setFocus(*u.inner, nullptr); u.inner = nullptr; }
     if (u.dom && !hit && u.shown == now(u)) hit = u.built->page.body;
     if (button == 0 && pressFilm(u, x, y, hit)) return;
     u.pressed = hit;
@@ -2254,6 +2632,7 @@ static void onPress(Ui& u, int button, int x, int y) {
     setFocus(u, n && n->tag != T_LABEL && !attrOf(n, "disabled") ? n : nullptr);
 }
 static void onRelease(Ui& u, int button, int x, int y) {
+    if (Ui* c = u.pressedIn) { u.pressedIn = nullptr; onRelease(*c, button, x - c->spot.x, y - c->spot.y); return; }
     if (u.dragging >= 0) { u.dragging = -1; u.dirty = true; return; }
     if (u.sliding) { u.sliding = nullptr; u.dirty = true; return; }
     Elem *down = u.pressed, *hit = elementOf(elementAt(u, x, y));
@@ -2274,15 +2653,20 @@ static void hover(Ui& u) {
     if (bar || (lastY >= 0 && lastY < u.barH)) u.dirty = true;
     if (u.built && u.built->page.players) { u.calmMs = timerMillis(); u.filmDue = true; if (u.sliding) { slideFilm(u); return; } }
     if (u.dragging >= 0 && u.shown && lastY >= 0) { int H = pageH(u), h = thumb(u).h; if (H > h) scrollTo(u, static_cast<int>(static_cast<int64_t>(lastY - u.barH - u.dragging) * most(u) / (H - h))); return; }
+    if (!u.parent) if (Ui* l = listOwner(u)) if (l != &u) { Rect at = placeOf(*l); l->own.mouseX = lastX - at.x; l->own.mouseY = lastY - at.y; hover(*l); return; }
     if (u.list && in(u.listBox, lastX, lastY)) { int k = u.listTop + (lastY - u.listBox.y) / (26 * u.U); if (k != u.listPick && option(u.list, k)) { u.listPick = k; u.dirty = true; } return; }
     Elem* n = lastX < 0 ? nullptr : elementOf(elementAt(u, lastX, lastY));
     if (u.built && u.shown == now(u)) moveOver(u, n, lastX, lastY);
+    Frame* f = n && n->framed ? frameOf(u, n) : nullptr;
+    if (u.hovering && (!f || u.hovering != f->ui)) { u.hovering->own.mouseX = u.hovering->own.mouseY = -1; hover(*u.hovering); u.hovering = nullptr; }
+    if (f) { u.hovering = f->ui; f->ui->own.mouseX = lastX - f->ui->spot.x; f->ui->own.mouseY = lastY - f->ui->spot.y; hover(*f->ui); return; }
     n = active(n);
     char* to = static_cast<char*>(kmallocAny(URL_MAX_LEN));
     if (!to) return;
     to[0] = '\0';
     if (n && n->tag == T_A) { const char* h = attrOf(n, "href"); if (!startsWith(h, "browser:") && urlJoin(u.shown->internal ? nullptr : baseOf(u.shown, u.built->page), h, to, URL_MAX_LEN)) cleanUrl(to, URL_MAX_LEN); else to[0] = '\0'; }
-    if (strcmp(to, u.hint)) { copyText(u.hint, sizeof(u.hint), to); u.dirty = true; }
+    Ui& r = rootOf(u);
+    if (strcmp(to, r.hint)) { copyText(r.hint, sizeof(r.hint), to); r.dirty = true; }
     kfree(to);
 }
 
@@ -2293,6 +2677,37 @@ static void lazyPictures(Ui& u) { // those that are asked for when they come nea
     findPictures(d, *u.built, d->scroll + 3 * pageH(u));
     drawSvgs(*u.built, d->scroll - 2 * pageH(u), d->scroll + 3 * pageH(u));
     wantHelpers(d);
+}
+static void wheel(Ui& u, int x, int y, int by) {
+    if (u.list) u.list = nullptr;
+    Frame* f = u.over && u.over->framed ? frameOf(u, u.over) : nullptr;
+    if (f && (most(*f->ui) || f->ui->dom)) { // it moves, unless it is at its end
+        int before = f->ui->shown ? f->ui->shown->scroll : 0;
+        wheel(*f->ui, x - f->ui->spot.x, y - f->ui->spot.y, by);
+        if (most(*f->ui) && f->ui->shown && f->ui->shown->scroll != before) return;
+    }
+    if (!u.shown) return;
+    if (u.over && u.dom && !fire(u, u.over, "wheel", 'm', true, true, x, y, 0, -by * 90)) return;
+    scrollTo(u, u.shown->scroll - by * 90 * u.U);
+}
+static void round(Ui& u) { // what every page does again and again
+    u.passMs = timerMillis();
+    if (u.hotMs && timerMillis() - u.hotMs > (u.layMs < 40 ? 0 : 90)) { u.hotMs = 0; u.restyle = true; }
+    refresh(u);
+    runScripts(u);
+    followScripts(u);
+    lazyPictures(u);
+    if (u.built && !u.dom && u.visible && u.shown && u.shown->html && u.filmsAt != u.laidMs) { u.filmsAt = u.laidMs; findFilms(u); }
+    runFilms(u, false);
+    for (Frame *f = u.frames, *next; f; f = next) {
+        next = f->next;
+        Ui& c = *f->ui;
+        round(c);
+        Doc* d = now(c);
+        bool there = d && d->state != DOC_LOADING && c.shown == d && (c.dom && !domDead(*c.dom) ? c.told3 : c.visible);
+        if (there && c.loadTold != d) { c.loadTold = d; if (u.dom && !domDead(*u.dom)) domLoaded(*u.dom, f->n, true); }
+        if (c.dirty) { c.dirty = false; u.dirty = true; }
+    }
 }
 static void openWindow(Ui& u, const char* first) {
     resizeAgain:
@@ -2312,20 +2727,16 @@ static void openWindow(Ui& u, const char* first) {
             u.v->out = static_cast<uint8_t>((u.v->out + 1) & 31);
             if (e.kind == 0) onPress(u, e.value, e.x, e.y);
             else if (e.kind == 1) onRelease(u, e.value, e.x, e.y);
-            else if (u.shown) { if (u.list) u.list = nullptr; if (u.over && u.dom && !fire(u, u.over, "wheel", 'm', true, true, e.x, e.y, 0, (128 - e.value) * 90)) continue; scrollTo(u, u.shown->scroll - (e.value - 128) * 90 * u.U); }
+            else { if (Ui* l = listOwner(u)) l->list = nullptr; wheel(u, e.x, e.y, e.value - 128); }
         }
         hover(u);
-        if (u.hotMs && timerMillis() - u.hotMs > (u.layMs < 40 ? 0 : 90)) { u.hotMs = 0; u.restyle = true; }
-        refresh(u);
-        runScripts(u);
-        followScripts(u);
-        lazyPictures(u);
-        if (u.built && !u.dom && u.visible && u.shown && u.shown->html && u.filmsAt != u.laidMs) { u.filmsAt = u.laidMs; findFilms(u); }
-        runFilms(u, false);
+        round(u);
+        if (u.mail) deliver(u);
         if (u.noteMs && timerMillis() - u.noteMs > 5000) { u.noteMs = 0; u.dirty = true; }
         Doc* d = now(u);
         if (d && busy(d) && timerMillis() - drawn > 40 && !u.dirty && u.v->px) { Surface s = {u.v->px, u.v->w, u.v->h, u.v->w}; if (u.v->w == u.w) { drawBar(u, s); u.v->changed = true; } drawn = timerMillis(); }
         if (u.dirty) { draw(u); drawn = timerMillis(); } else if (u.filmDue) drawFilms(u);
+        if (u.frames) drawInner(u, u);
         cpuRelax();
     }
 }
@@ -2339,6 +2750,7 @@ static void browserTask(void* arg) {
     if (u && v) {
         memset(static_cast<void*>(u), 0, sizeof(*u));
         u->v = v;
+        u->id = u->lastId = 1;
         u->dragging = -1;
         u->lastX = u->lastY = -2;
         u->b.jar = CookieJar();
@@ -2352,9 +2764,10 @@ static void browserTask(void* arg) {
         openWindow(*u, r->first);
         dropPage(*u);
         setShown(*u, nullptr);
+        while (Mail* m = u->mail) { u->mail = m->next; drop(m); }
         for (int i = 0; i < u->b.count; i++) forget(u->b.history[i]);
         clearKept(u->b);
-        u->b.jar.clear();
+        clearCookies(u->b);
         torModeForget(u->b.id);
         if (u->b.tor) torModeBrowser(false);
         memset(static_cast<void*>(u), 0, sizeof(*u));
@@ -2428,7 +2841,7 @@ static void textTask(void* arg) {
         forget(d);
     } else err("browser: this address cannot be opened\n");
     kfree(url);
-    u->b.jar.clear();
+    clearCookies(u->b);
     torModeForget(u->b.id);
     if (r->tor) torModeBrowser(false);
     kfree(u);
@@ -2461,7 +2874,7 @@ int cmdBrowser(int argc, char** argv) {
             t->user = true;
             if (me == taskCurrent()) c->foreground = t;
             while (t->state != TASK_DONE) { if (taskCurrent()->killed) t->killed = true; cpuRelax(); }
-            if (t->crashed) { bad = 1; if (!r.text) deskViewEnd(); if (r.tor) torModeBrowser(false); }
+            if (t->crashed) { bad = 1; if (!r.text) { deskViewEnd(); deskSay("The browser made a mistake and was closed"); } if (r.tor) torModeBrowser(false); }
             taskReap(t);
             if (me == taskCurrent()) c->foreground = me;
         }

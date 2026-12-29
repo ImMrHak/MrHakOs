@@ -264,18 +264,111 @@ class EventSource extends EventTarget { readyState = 0; withCredentials = false;
 handlers(EventSource.prototype, 'open message error');
 class Worker extends EventTarget { constructor() { super(); later(() => tell(this, 'error', { message: 'workers are not supported' }, ErrorEvent)); } postMessage() {} terminate() {} }
 handlers(Worker.prototype, 'message messageerror error');
-let tie;
+let tie, lend, borrow; // lend: this port lives on in another page, and here only passes things on; borrow: such a one from there
+const listOf = o => Array.isArray(o) ? o : (o && o.transfer) || [];
 class MessagePort extends EventTarget {
-    #to = null; #on = false; #q = [];
-    static { tie = (a, b) => { a.#to = b; b.#to = a; }; }
-    #got(data) { if (this.#on) tell(this, 'message', { data }, MessageEvent); else this.#q.push(data); }
-    postMessage(v) { const t = this.#to; if (t) { const data = structuredClone(v); later(() => t.#got(data)); } } start() { if (this.#on) return; this.#on = true; for (const d of this.#q.splice(0)) later(() => this.#got(d)); } close() { this.#to = null; }
+    #to = null; #far = null; #relay = null; #on = false; #q = [];
+    static {
+        tie = (a, b) => { a.#to = b; b.#to = a; };
+        lend = (p, far) => { p.#relay = far; for (const [d, l] of p.#q.splice(0)) far(d, l); return (d, l) => p.#send(d, l); };
+        borrow = (p, far) => { p.#far = far; return (d, l) => p.#got(d, l); };
+    }
+    #got(data, ports) { if (this.#relay) this.#relay(data, ports); else if (this.#on) tell(this, 'message', { data, ports }, MessageEvent); else this.#q.push([data, ports]); }
+    #send(data, ports) { const t = this.#to; if (t) later(() => t.#got(data, ports)); else if (this.#far) this.#far(data, ports); }
+    postMessage(v, o) { const l = [...listOf(o)].filter(p => p instanceof MessagePort); if (this.#to || this.#far) this.#send(structuredClone(v), l); }
+    start() { if (this.#on) return; this.#on = true; for (const [d, l] of this.#q.splice(0)) later(() => this.#got(d, l)); } close() { this.#to = this.#far = null; }
 }
 handlers(MessagePort.prototype, 'message messageerror');
 { const d = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage'); both(MessagePort.prototype, 'onmessage', d.get, function (f) { d.set.call(this, f); this.start(); }); }
 class MessageChannel { constructor() { this.port1 = Object.setPrototypeOf(new MessagePort(), MessagePort.prototype); this.port2 = new MessagePort(); tie(this.port1, this.port2); } }
 class BroadcastChannel extends EventTarget { constructor(n) { super(); this.name = String(n); } postMessage() {} close() {} }
 handlers(BroadcastChannel.prototype, 'message messageerror');
+// ---- Other pages: the one around this, those inside it ----
+// What they say to each other goes as a text, since each has scripts of its own.
+const VIEWS = { Uint8Array, Int8Array, Uint8ClampedArray, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView };
+const lent = new Map(); // ports that lead to another page, by name
+const pack = (value, list, to) => {
+    const seen = new Map(), all = [], given = list.filter(p => p instanceof MessagePort), ports = given.map(p => {
+        const name = $.me[0] + '.' + $.random(new Uint32Array(2)).join('.');
+        lent.set(name, lend(p, (d, l) => $.post(to, pack(d, l || [], to), '*', name)));
+        return name;
+    });
+    const put = x => {
+        if (x === null || typeof x === 'boolean' || typeof x === 'string') return x;
+        if (x === undefined) return ['u'];
+        if (typeof x === 'number') return Number.isFinite(x) ? x : ['n', String(x)];
+        if (typeof x === 'bigint') return ['b', String(x)];
+        if (typeof x !== 'object' || $.bag(x)) throw oops('DataCloneError', 'this cannot be copied');
+        if (seen.has(x)) return ['r', seen.get(x)];
+        const i = all.length, bytes = () => $.latin(new Uint8Array(x.buffer, x.byteOffset, x.byteLength));
+        seen.set(x, i); all.push(null);
+        all[i] = given.includes(x) ? ['p', given.indexOf(x)] : x instanceof Date ? ['D', x.getTime()] : x instanceof RegExp ? ['X', x.source, x.flags] : x instanceof ArrayBuffer ? ['A', $.latin(new Uint8Array(x))]
+            : ArrayBuffer.isView(x) ? ['V', x.constructor.name, bytes()] : x instanceof Blob ? ['B', x.type, $.latin(blobBytes(x))] : x instanceof ImageData ? ['I', x.width, x.height, $.latin(x.data)]
+            : x instanceof Boolean || x instanceof Number || x instanceof String ? ['P', put(x.valueOf())] : x instanceof Map ? ['M', ...[...x].flat().map(put)] : x instanceof Set ? ['S', ...[...x].map(put)]
+            : x instanceof Error ? ['E', x.name, x.message] : Array.isArray(x) ? ['L', ...Array.from(x, put)] : ['O', ...Object.keys(x).flatMap(k => [k, put(x[k])])];
+        return ['r', i];
+    };
+    const v = put(value);
+    return JSON.stringify([v, all, ports]);
+};
+const unpack = (text, from) => { // [value, ports]
+    const [v, all, names] = JSON.parse(text), made = [], ports = names.map(name => { const p = new MessagePort(); lent.set(name, borrow(p, (d, l) => $.post(from, pack(d, l || [], from), '*', name))); return p; });
+    const get = x => {
+        if (!Array.isArray(x)) return x;
+        const [k, a] = x;
+        if (k === 'u') return undefined; if (k === 'n') return Number(a); if (k === 'b') return BigInt(a);
+        if (a in made) return made[a];
+        const [t, ...r] = all[a], keep = o => made[a] = o;
+        switch (t) {
+            case 'p': return keep(ports[r[0]]); case 'D': return keep(new Date(r[0] ?? NaN)); case 'X': return keep(new RegExp(r[0], r[1])); case 'A': return keep($.latin(r[0]).buffer);
+            case 'V': return keep(new (VIEWS[r[0]] || Uint8Array)($.latin(r[1]).buffer)); case 'B': return keep(new Blob([$.latin(r[1])], { type: r[0] })); case 'I': return keep(new ImageData(new Uint8ClampedArray($.latin(r[2]).buffer), r[0], r[1]));
+            case 'P': return keep(Object(get(r[0]))); case 'E': return keep(new ({ TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError }[r[0]] || Error)(r[1]));
+            case 'M': { const o = keep(new Map()); for (let i = 0; i < r.length; i += 2) o.set(get(r[i]), get(r[i + 1])); return o; }
+            case 'S': { const o = keep(new Set()); for (const w of r) o.add(get(w)); return o; }
+            case 'L': { const o = keep([]); for (const w of r) o.push(get(w)); return o; }
+        }
+        const o = keep({});
+        for (let i = 0; i < r.length; i += 2) Object.defineProperty(o, r[i], { value: get(r[i + 1]), writable: true, enumerable: true, configurable: true });
+        return o;
+    };
+    return [get(v), ports];
+};
+const windows = new Map(); // by number: what stands for the window of another page here
+const windowOf = id => {
+    if (id === $.me[0]) return G;
+    if (windows.has(id)) return windows.get(id);
+    const kin = () => $.kin(id), barred = k => { throw oops('SecurityError', `Permission denied to access property "${String(k)}" on cross-origin object`); };
+    const go = (v, replace) => { const u = split(String(v), baseOf()); if (!u) throw oops('SyntaxError', 'this address is malformed'); $.goFar(id, join(u), !!replace); };
+    const place = new Proxy({ replace: v => go(v, true) }, { get: (t, k) => k === 'replace' ? t.replace : typeof k === 'symbol' || k === 'then' ? undefined : barred(k), set: (_, k, v) => { if (k !== 'href') barred(k); go(v); return true; }, getPrototypeOf: () => null });
+    const own = {
+        postMessage(v, o, l) { const list = [...(Array.isArray(l) ? l : listOf(o))], to = typeof o === 'string' ? o : (o && o.targetOrigin) || '/'; let want = to; if (to !== '*' && to !== '/') { const u = split(to, null); if (!u) throw oops('SyntaxError', 'the target is malformed'); want = originOf(u); } $.post(id, pack(v, list, id), want, ''); },
+        focus: nothing, blur: nothing, close: nothing
+    };
+    const w = new Proxy(own, {
+        get(_, k) {
+            if (k === 'window' || k === 'self' || k === 'frames') return w;
+            if (k === 'location') return place;
+            if (k in own && Object.hasOwn(own, k)) return own[k];
+            if (typeof k === 'symbol' || k === 'then') return undefined;
+            const n = kin();
+            if (k === 'closed') return !n;
+            if (k === 'opener') return null;
+            if (!n) return k === 'length' ? 0 : k === 'parent' || k === 'top' ? null : undefined;
+            if (k === 'parent') return windowOf(n[0]); if (k === 'top') return windowOf(n[1]); if (k === 'length') return n[3].length;
+            if (/^\d+$/.test(k)) return k < n[3].length ? windowOf(n[3][k]) : undefined;
+            for (const c of n[3]) { const q = $.kin(c); if (q && q[2] === k) return windowOf(c); }
+            return barred(k);
+        },
+        set(_, k, v) { if (k !== 'location') barred(k); go(v); return true; }, has: (_, k) => k in own || ['window', 'self', 'frames', 'location', 'closed', 'length', 'parent', 'top', 'opener'].includes(k), getPrototypeOf: () => null, deleteProperty: (_, k) => barred(k), defineProperty: (_, k) => barred(k)
+    });
+    windows.set(id, w);
+    return w;
+};
+const mailed = (from, origin, text, port) => {
+    if (port) { const f = lent.get(port); if (f) f(...unpack(text, from)); return; }
+    const [data, ports] = unpack(text, from);
+    tell(G, 'message', { data, origin, source: windowOf(from), ports }, MessageEvent);
+};
 const structuredClone = v => {
     const seen = new Map(), copy = x => {
         if (typeof x === 'function' || typeof x === 'symbol') throw oops('DataCloneError', 'a function cannot be copied');
@@ -556,15 +649,16 @@ for (const [k, c] of Object.entries({ log: 'l', info: 'l', debug: 'd', warn: 'w'
 } }[k];
 Object.assign(con, { groupEnd: nothing, time: nothing, timeEnd: nothing, timeLog: nothing, timeStamp: nothing, count: nothing, countReset: nothing, clear: nothing, profile: nothing, profileEnd: nothing, assert(ok, ...a) { if (!ok) say('e', ['Assertion failed', ...a]); } });
 Object.defineProperty(con, Symbol.toStringTag, { value: 'console', configurable: true });
-for (const k of ['window', 'top']) Object.defineProperty(G, k, { value: G, enumerable: true });
+Object.defineProperty(G, 'window', { value: G, enumerable: true });
+Object.defineProperty(G, 'top', { value: windowOf($.me[2]), enumerable: true });
 Object.defineProperty(G, 'document', { value: document, enumerable: true });
 Object.defineProperty(G, 'location', { get: () => location, set: v => goTo(v), enumerable: true });
 const replaceable = names => { for (const k in names) both(G, k, names[k], v => { Object.defineProperty(G, k, { value: v, writable: true, enumerable: true, configurable: true }); }); };
 const VIEW = new EventTarget();
 getters(VIEW, { width: () => $.view()[2], height: () => $.view()[3], scale: () => 1, offsetLeft: () => 0, offsetTop: () => 0, pageLeft: () => $.view()[0], pageTop: () => $.view()[1] });
-replaceable({ self: () => G, frames: () => G, parent: () => G, screenX: () => 0, screenY: () => 0, screenLeft: () => 0, screenTop: () => 0, innerWidth: () => $.view()[2], innerHeight: () => $.view()[3], outerWidth: () => $.view()[2], outerHeight: () => $.view()[3], devicePixelRatio: () => 1, scrollX: () => $.view()[0], scrollY: () => $.view()[1], pageXOffset: () => $.view()[0], pageYOffset: () => $.view()[1], length: () => 0, closed: () => false, isSecureContext: () => here.protocol === 'https:' || here.host.endsWith('.onion'), origin: () => originOf(here), crossOriginIsolated: () => false, event: () => undefined, visualViewport: () => VIEW, frameElement: () => null });
+replaceable({ self: () => G, frames: () => G, parent: () => windowOf($.me[1]), screenX: () => 0, screenY: () => 0, screenLeft: () => 0, screenTop: () => 0, innerWidth: () => $.view()[2], innerHeight: () => $.view()[3], outerWidth: () => $.view()[2], outerHeight: () => $.view()[3], devicePixelRatio: () => 1, scrollX: () => $.view()[0], scrollY: () => $.view()[1], pageXOffset: () => $.view()[0], pageYOffset: () => $.view()[1], length: () => document.querySelectorAll('iframe').length, closed: () => false, isSecureContext: () => here.protocol === 'https:' || here.host.endsWith('.onion'), origin: () => originOf(here), crossOriginIsolated: () => false, event: () => undefined, visualViewport: () => VIEW, frameElement: () => null });
 const bar = { visible: true };
-Object.assign(G, { name: '', status: '', opener: null, external: {}, history: new History(HOLDS), navigator, screen, performance, crypto, localStorage, sessionStorage, customElements, console: con, clientInformation: navigator, locationbar: bar, menubar: bar, personalbar: bar, scrollbars: bar, statusbar: bar, toolbar: bar });
+Object.assign(G, { name: $.me[3], status: '', opener: null, external: {}, history: new History(HOLDS), navigator, screen, performance, crypto, localStorage, sessionStorage, customElements, console: con, clientInformation: navigator, locationbar: bar, menubar: bar, personalbar: bar, scrollbars: bar, statusbar: bar, toolbar: bar });
 const maker = (name, tagName, f) => { const c = { [name]: function (...a) { const e = $.element(tagName); f(e, ...a); return e; } }[name]; c.prototype = H['HTML' + name + 'Element'].prototype; return c; };
 const scroller = add => (x, y) => { const v = $.view(), o = x && typeof x === 'object' ? x : { left: x, top: y }, base = add ? v : [0, 0]; $.scroll(o.left == null ? v[0] : base[0] + +o.left, o.top == null ? v[1] : base[1] + +o.top); };
 const SVGS = {};
@@ -579,8 +673,23 @@ hide(G, {
     Image: maker('Image', 'img', (e, w, h) => { if (w !== undefined) e.width = w; if (h !== undefined) e.height = h; }), Audio: maker('Audio', 'audio', (e, s) => { if (s !== undefined) e.src = s; }), Option: maker('Option', 'option', (e, t = '', v, d, s) => { e.textContent = t; if (v !== undefined) e.value = v; if (d) e.setAttribute('selected', ''); if (s) e.selected = true; }),
     getComputedStyle(e) { if (!$.bag(e) || e.nodeType !== 1) throw new TypeError('an element was expected'); return styleOf(e, n => $.computed(e, n)); }, getSelection: () => selection, scrollTo: scroller(false), scroll: scroller(false), scrollBy: scroller(true),
     alert(t = '') { $.log('a', String(t)); }, confirm(t = '') { $.log('a', String(t)); return true; }, prompt(t = '', v = null) { $.log('a', String(t)); return v; }, print() {}, focus() {}, blur() {}, stop() {}, close() {}, moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {}, find() { return false; }, open(u) { if (u) $.go(5, full(u)); return null; }, createImageBitmap() { return refuse('InvalidStateError'); },
-    postMessage(v, o) { const data = structuredClone(v), to = typeof o === 'string' ? o : (o && o.targetOrigin) || '/'; if (to === '*' || to === '/' || originOf(split(to, null) || here) === originOf(here)) later(() => tell(G, 'message', { data, origin: originOf(here), source: G }, MessageEvent)); }
+    postMessage(v, o, l) { const data = structuredClone(v), ports = [...(Array.isArray(l) ? l : listOf(o))].filter(p => p instanceof MessagePort), to = typeof o === 'string' ? o : (o && o.targetOrigin) || '/'; if (to === '*' || to === '/' || originOf(split(to, null) || here) === originOf(here)) later(() => tell(G, 'message', { data, origin: originOf(here), source: G, ports }, MessageEvent)); }
 });
+// Names that pages compare with, or that are only made by the browser.
+for (const n of 'AbstractRange AnimationTimeline AnimationEffect BarProp CSSAnimation CSSTransition CanvasGradient CanvasPattern DOMImplementation DOMQuad DOMRectList DOMStringList DOMStringMap DataTransferItem DataTransferItemList DocumentTimeline ElementInternals FontFaceSet HTMLAllCollection HTMLDataListElement HTMLFrameElement HTMLFrameSetElement HTMLMarqueeElement HTMLParamElement HTMLDirectoryElement ImageBitmap MathMLElement MimeType MimeTypeArray PerformanceEventTiming PerformanceMark PerformanceMeasure PerformanceNavigation PerformanceNavigationTiming PerformanceObserverEntryList PerformancePaintTiming PerformanceResourceTiming PerformanceServerTiming PerformanceTiming PermissionStatus Permissions Plugin PluginArray ReadableStreamDefaultReader ReadableStreamDefaultController ReadableByteStreamController WritableStreamDefaultWriter WritableStreamDefaultController ResizeObserverSize SVGPoint SVGMatrix SVGTransform SVGNumber SVGLength SVGAngle SVGAnimatedTransformList SVGAnimatedNumber SVGAnimatedRect SVGAnimatedEnumeration SVGAnimatedBoolean SVGAnimatedInteger SVGTextContentElement SVGTSpanElement SVGEllipseElement SVGPolygonElement SVGPolylineElement SVGDefsElement SVGSymbolElement SVGStopElement SVGLinearGradientElement SVGRadialGradientElement SVGClipPathElement SVGMaskElement SVGForeignObjectElement ScreenOrientation StyleSheetList MediaList CSSRuleList CSSGroupingRule CSSConditionRule CSSMediaRule CSSSupportsRule CSSKeyframesRule CSSKeyframeRule CSSFontFaceRule CSSImportRule CSSLayerBlockRule TextMetrics Touch TouchList ValidityState VisualViewport XPathResult XPathExpression StorageManager LockManager Lock UserActivation Clipboard'.split(' ')) if (!(n in G)) hide(G, { [n]: { [n]: class { constructor() { illegal(); } } }[n] });
+Object.setPrototypeOf(IMPLEMENTATION, G.DOMImplementation.prototype); Object.setPrototypeOf(FONTS, G.FontFaceSet.prototype);
+class DOMPoint { constructor(x = 0, y = 0, z = 0, w = 1) { Object.assign(this, { x, y, z, w }); } matrixTransform() { return this; } toJSON() { return { ...this }; } static fromPoint(p = {}) { return new DOMPoint(p.x, p.y, p.z, p.w); } }
+class DataTransfer {
+    #d = new Map(); dropEffect = 'none'; effectAllowed = 'none'; files = [];
+    get types() { return [...this.#d.keys()]; } get items() { return this.types.map(type => ({ kind: 'string', type, getAsString: f => later(() => f(this.#d.get(type))), getAsFile: () => null })); }
+    getData(t) { return this.#d.get(t === 'text' ? 'text/plain' : String(t).toLowerCase()) ?? ''; } setData(t, v) { this.#d.set(t === 'text' ? 'text/plain' : String(t).toLowerCase(), String(v)); } clearData(t) { if (t) this.#d.delete(t); else this.#d.clear(); } setDragImage() {}
+}
+class ClipboardItem { constructor(o) { this.o = o; } get types() { return Object.keys(this.o); } async getType(t) { const v = await this.o[t]; return v instanceof Blob ? v : new Blob([v], { type: t }); } static supports(t) { return /^text\/(plain|html)$/.test(t); } }
+class CountQueuingStrategy { constructor(o) { this.highWaterMark = o.highWaterMark; } size() { return 1; } }
+class ByteLengthQueuingStrategy { constructor(o) { this.highWaterMark = o.highWaterMark; } size(c) { return c.byteLength; } }
+hide(G, { DOMPoint, DOMPointReadOnly: DOMPoint, DataTransfer, ClipboardItem, CountQueuingStrategy, ByteLengthQueuingStrategy });
+hide(Element.prototype, { scrollIntoViewIfNeeded() { this.scrollIntoView(); }, moveBefore(n, r) { this.insertBefore(n, r); } });
+hide(Document.prototype, { createAttributeNS(_, n) { return this.createAttribute(n); } });
 Object.defineProperties(SVGElement.prototype, parts({
     getBBox() { const b = $.box(this); return new DOMRect(0, 0, b ? b[2] : 0, b ? b[3] : 0); }, get ownerSVGElement() { const p = this.parentElement; return p ? p.closest('svg') : null; }, get viewportElement() { return this.ownerSVGElement; }, getTotalLength() { return 0; }, getPointAtLength() { return { x: 0, y: 0 }; }, getScreenCTM() { return new DOMMatrix(); }, getCTM() { return new DOMMatrix(); }, createSVGPoint() { return { x: 0, y: 0, matrixTransform() { return this; } }; },
     get width() { return { baseVal: { value: parseFloat(this.getAttribute('width')) || 0 } }; }, get height() { return { baseVal: { value: parseFloat(this.getAttribute('height')) || 0 } }; }, get href() { return { baseVal: this.getAttribute('href') || this.getAttribute('xlink:href') || '' }; },
@@ -607,5 +716,5 @@ function placed(what) {
     lookSoon();
 }
 const pictured = (node, ok) => { tell(node, ok ? 'load' : 'error'); };
-return [fire, due, answer, begin, inserted, removed, note, placed, pictured, back, (name, message) => oops(name, message), report, mediaTold];
+return [fire, due, answer, begin, inserted, removed, note, placed, pictured, back, (name, message) => oops(name, message), report, mediaTold, mailed];
 })

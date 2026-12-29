@@ -83,7 +83,7 @@ static void logIdentity(const char* origin) {
     spoofFormatMac(gProfile.mac, macText, sizeof(macText));
     Serial::writeString(origin);
     Serial::writeString("\n[spoof]   mode=");
-    Serial::writeString(gMode == SPOOF_MODE_PERMANENT ? "permanent (stored on disk)\n" : "temporary (fresh this boot)\n");
+    Serial::writeString(gMode == SPOOF_MODE_PERMANENT ? "permanent (stored on disk)\n" : "new at every start\n");
     Serial::writeString("[spoof]   mac=");      Serial::writeString(macText);
     Serial::writeString("\n[spoof]   host=");   Serial::writeString(gProfile.hostname);
     Serial::writeString("\n[spoof]   vendor="); Serial::writeString(gProfile.manufacturer);
@@ -312,7 +312,7 @@ void spoofSetTemporary() {
         }
     }
     gMode = SPOOF_MODE_TEMPORARY;
-    Serial::writeString("[spoof] switched to a temporary identity: fresh on every boot\n");
+    Serial::writeString("[spoof] a new identity at every start\n");
 }
 
 bool spoofSetPermanent() {

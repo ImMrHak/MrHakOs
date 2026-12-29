@@ -69,7 +69,7 @@ static Icon iconOf(const Node* n, const char* path) {
     uint32_t l = static_cast<uint32_t>(strlen(n->name)), from = l > 15 ? l - 15 : 0;
     for (uint32_t i = from; i <= l; i++) low[i - from] = lowerChar(n->name[i]);
     for (auto& k : ENDS) if (endsWith(low, k.end)) return k.icon;
-    return n->special ? I_FILE : I_TEXT;
+    return n->special ? I_FILE : codeFile(n->name) ? I_CODE : I_TEXT;
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +290,7 @@ static int fitting(const char* t, int room) { // how many letters
     return n;
 }
 static void label(const char* name, int cx, int y, int room, uint32_t rgb, bool glow) {
+    if (glow && paleWall()) { glow = false; rgb = 0x16181A; }
     char first[300], rest[300] = "";
     int n = fitting(name, room);
     if (name[n]) {
@@ -303,7 +304,7 @@ static void label(const char* name, int cx, int y, int room, uint32_t rgb, bool 
     for (int i = 0; i < 2 && lines[i][0]; i++) {
         int w = width(lines[i]), base = y + F + i * F * 6 / 5;
         if (w > room) w = room;
-        if (glow) for (int k = 0; k < 4; k++) sayIn(cx - w / 2 + (k & 1 ? U : -U) * (k < 2), base + (k & 1 ? U : -U) * (k > 1) + U, lines[i], 0x0A0E14, room);
+        if (glow) for (int k = 0; k < 4; k++) sayIn(cx - w / 2 + (k & 1 ? U : -U) * (k < 2), base + (k & 1 ? U : -U) * (k > 1) + U, lines[i], 0x101213, room);
         sayIn(cx - w / 2, base, lines[i], rgb, room);
     }
 }
@@ -312,8 +313,8 @@ static void typing(const Folder& f, const Rect& c) {
     if (w < c.w) w = c.w;
     if (w > most) w = most;
     Rect b = {c.x + (c.w - w) / 2, c.y + iconSize() + F / 2, w, h};
-    box(b, 4 * U, C_BLUE);
-    box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 3 * U, 0x0C1016);
+    box(b, 3 * U, ACCENT);
+    box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 2 * U, FIELD);
     char before[sizeof(f.typed)];
     copyText(before, static_cast<uint32_t>(f.typedAt) + 1, f.typed);
     int room = b.w - F * 2 / 3, all = width(f.typed), to = width(before), x = all <= room ? b.x + (b.w - all) / 2 : to > room ? b.x + F / 3 - (to - room) : b.x + F / 3, base = baseIn(b.y, b.h);
@@ -322,8 +323,8 @@ static void typing(const Folder& f, const Rect& c) {
     if (x1 <= x0) return;
     V->setClip({x0, was.y, x1 - x0, was.h});
     if (f.typedAll) box(x - U, b.y + 3 * U, to + 2 * U, b.h - 6 * U, 2 * U, PICK);
-    say(x, base, f.typed, C_WHITE);
-    if (!f.typedAll) V->fill(x + to, b.y + 4 * U, U, b.h - 8 * U, C_WHITE);
+    say(x, base, f.typed, f.typedAll ? WHITE : STRONG);
+    if (!f.typedAll) V->fill(x + to, b.y + 4 * U, U, b.h - 8 * U, STRONG);
     V->setClip(was);
 }
 void folderDraw(Folder& f, bool active, int hot) {
@@ -340,11 +341,12 @@ void folderDraw(Folder& f, bool active, int hot) {
         Rect c = folderCell(f, i);
         if (!seen({c.x - c.w / 4, c.y, c.w * 3 / 2, c.h})) continue;
         Rect back = {c.x + F / 4, c.y, c.w - F / 2, c.h - F / 4};
-        if (it.picked) { box(back, 8 * U, active ? C_BLUE : 0x9AA7BA, 15, 80); }
-        else if (i == hot) box(back, 8 * U, 0xFFFFFF, 15, 24);
-        if (i == f.at && active && !it.picked) box(back, 8 * U, C_BLUE, 15, 36);
+        const uint32_t light = f.desk ? WHITE : STRONG;
+        if (it.picked) box(back, 4 * U, active ? PICK : light, 15, active ? 200 : 50);
+        else if (i == hot) box(back, 4 * U, light, 15, 24);
+        if (i == f.at && active && !it.picked) box(back, 4 * U, ACCENT, 15, 50);
         icon(it.icon, c.x + (c.w - iconSize()) / 2, c.y + F / 4, iconSize(), it.cut ? 110 : 255);
-        if (i == f.naming) typing(f, c); else label(it.name, c.x + c.w / 2, c.y + iconSize() + F / 3, c.w - F / 2, C_WHITE, f.desk);
+        if (i == f.naming) typing(f, c); else label(it.name, c.x + c.w / 2, c.y + iconSize() + F / 3, c.w - F / 2, f.desk || (it.picked && active) ? WHITE : TEXT, f.desk && !(it.picked && active));
     }
     V->setClip(was);
 }
@@ -489,7 +491,7 @@ void folderOpenItem(Folder& f, int i) {
     if (!n || !FileSystem::may(n, FileSystem::R)) { deskSay("You may not read this file"); return; }
     if (n->special) { command("less", p, "; exit"); return; }
     for (size_t k = 0; k < n->data.len && k < 512; k++) if (!n->data.data[k]) { deskSay("No program here opens this kind of file"); return; }
-    command("nano", p, "; exit");
+    openCode(p);
 }
 static void hold(Folder& f, bool cut) {
     g_held.clear();

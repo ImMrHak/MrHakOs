@@ -1,3 +1,4 @@
+#include <crypto.hpp>
 #include <erase.hpp>
 #include <cpu.hpp>
 #include <desktop.hpp>
@@ -29,6 +30,11 @@ static void hexText(char* to, uintptr_t v) {
 static const char* nameOf(uintptr_t kind) {
     return kind == 0 ? "division by zero" : kind == 6 ? "unknown instruction" : kind == 8 ? "double fault" : kind == 12 ? "stack fault" : kind == 13 ? "protection fault" : kind == 14 ? "wrong memory address" : kind == 16 || kind == 19 ? "arithmetic fault" : "processor fault";
 }
+// Functions that read data from strangers keep this number behind their buffers (WARY in the
+// Makefile). If it has changed when they are done, something wrote too far: the program ends.
+extern "C" { uintptr_t __stack_chk_guard = 0; void __stack_chk_fail() __attribute__((noreturn, used)); void __stack_chk_fail() { Serial::writeString("[fault] written past a buffer\n"); for (;;) asm volatile("ud2"); } }
+void guardStacks() { // once, while nothing of that kind runs
+    uintptr_t v; rng_bytes(reinterpret_cast<uint8_t*>(&v), sizeof(v)); __stack_chk_guard = v & ~static_cast<uintptr_t>(255); } // the zero stops text from giving it away
 static void crashed() { // in the place of the instruction, on the stack of the task
     char what[sizeof(g_what)];
     copyText(what, sizeof(what), g_what);

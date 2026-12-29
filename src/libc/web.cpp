@@ -350,7 +350,8 @@ static bool exchangeIn(Workspace& w, const WebRequest& q, const char* method, bo
     Reader& in = w.in;
     char (&line)[32768] = w.line;
     Buffer req;
-    appendFormat(req, "%s %s HTTP/1.1\r\nHost: %s%s%s", method, u.path, findText(u.host, ":") ? "[" : "", u.host, findText(u.host, ":") ? "]" : "");
+    req.append(method); req.append(" "); req.append(u.path);
+    appendFormat(req, " HTTP/1.1\r\nHost: %s%s%s", findText(u.host, ":") ? "[" : "", u.host, findText(u.host, ":") ? "]" : "");
     if (u.port != (u.https ? 443 : 80)) appendFormat(req, ":%u", u.port);
     appendFormat(req, "\r\nUser-Agent: %s\r\n", q.userAgent ? q.userAgent : "curl/8.0 (MrHakOS)");
     if (!q.headers || !findText(q.headers, "Accept:")) req.append("Accept: */*\r\n");
@@ -457,19 +458,20 @@ static bool request(const WebRequest& q, const char* method, bool withBody, cons
 
 bool webFetch(const WebRequest& q, WebResult* r) {
     WebUrl* u = static_cast<WebUrl*>(kmalloc(sizeof(WebUrl))); // nested calls, small stack
-    if (!u) return fail(r, 27, "Out of memory");
+    const uint32_t room = sizeof(u->path) + 300;
+    char *at = static_cast<char*>(kmalloc(room * 2)), *to = at + room;
+    if (!u || !at) { kfree(u); kfree(at); return fail(r, 27, "Out of memory"); }
     uint32_t start = timerMillis();
     bool ok = false, withBody = true;
     const char* method = q.method;
-    copyText(r->url, sizeof(r->url), q.url);
+    copyText(at, room, q.url);
     r->code = 0;
     for (int hop = 0; ; hop++) {
-        if (strlen(q.url) >= sizeof(r->url) || !webParseUrl(r->url, u)) { ok = fail(r, 3, "URL is malformed or uses an unsupported protocol"); break; }
+        if (strlen(q.url) >= room || !webParseUrl(at, u)) { ok = fail(r, 3, "URL is malformed or uses an unsupported protocol"); break; }
         ok = request(q, method, withBody, *u, r);
         if (!ok) break;
-        char to[2048];
         bool redirect = r->status == 301 || r->status == 302 || r->status == 303 || r->status == 307 || r->status == 308;
-        if (!q.follow || !redirect || !webHeader(r->head, "Location", to, sizeof(to))) break;
+        if (!q.follow || !redirect || !webHeader(r->head, "Location", to, room)) break;
         if (hop == 10) { ok = fail(r, 47, "Maximum (10) redirects followed"); break; }
         if (r->status == 303 || ((r->status == 301 || r->status == 302) && strcmp(method, "POST") == 0)) {
             if (strcmp(method, "HEAD") != 0) method = "GET";
@@ -479,20 +481,21 @@ bool webFetch(const WebRequest& q, WebResult* r) {
         const char* scheme = u->https ? "https" : "http";
         char port[8] = "";
         if (u->port != (u->https ? 443 : 80)) formatText(port, sizeof(port), ":%u", u->port);
-        if (findText(to, "://")) copyText(r->url, sizeof(r->url), to);
-        else if (startsWith(to, "//")) formatText(r->url, sizeof(r->url), "%s:%s", scheme, to);
-        else if (to[0] == '/') formatText(r->url, sizeof(r->url), v6 ? "%s://[%s]%s%s" : "%s://%s%s%s", scheme, u->host, port, to);
+        if (findText(to, "://")) copyText(at, room, to);
+        else if (startsWith(to, "//")) formatText(at, room, "%s:%s", scheme, to);
+        else if (to[0] == '/') formatText(at, room, v6 ? "%s://[%s]%s%s" : "%s://%s%s%s", scheme, u->host, port, to);
         else {
             uint32_t cut = 0;
             for (uint32_t i = 0; u->path[i] && u->path[i] != '?'; i++) if (u->path[i] == '/') cut = i + 1;
             u->path[cut] = '\0';
-            formatText(r->url, sizeof(r->url), v6 ? "%s://[%s]%s%s%s" : "%s://%s%s%s%s", scheme, u->host, port, u->path, to);
+            formatText(at, room, v6 ? "%s://[%s]%s%s%s" : "%s://%s%s%s%s", scheme, u->host, port, u->path, to);
         }
-        say(q, '*', "Following redirect to %s", r->url);
+        say(q, '*', "Following redirect to %s", at);
         // An https page must not send us on in the clear.
-        if (u->https && !startsWith(r->url, "https:")) { ok = fail(r, 1, "Refused a redirect from https to an unencrypted address: %s", r->url); break; }
+        if (u->https && !startsWith(at, "https:")) { ok = fail(r, 1, "Refused a redirect from https to an unencrypted address: %s", at); break; }
     }
-    kfree(u);
+    copyText(r->url, sizeof(r->url), at);
+    kfree(u); kfree(at);
     r->elapsedMs = timerMillis() - start;
     if (!ok) { Serial::writeString("[web] "); Serial::writeString(r->error); Serial::writeString("\n"); }
     return ok;

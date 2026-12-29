@@ -15,6 +15,7 @@ bool deskFull();                    // the terminal or browser has the whole scr
 bool deskKey(int key);              // from the keyboard; false = not used, treat it as a normal key
 void deskMouse(int dx, int dy, int buttons, int wheel); // wheel: positive = up
 void deskTick();                    // pointer and bar, a few times a second
+bool deskEdit(const char* path);        // opens it in MrHakEditor; false: there is no desktop
 void deskSay(const char* text);     // a short notice in the corner
 TabView* deskView();                    // the picture of this tab, made on first use; null = no desktop
 void deskViewEnd();

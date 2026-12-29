@@ -143,6 +143,8 @@ OBJS := \
 	$(BUILD_DIR)/sound.o \
 	$(BUILD_DIR)/chime.o \
 	$(BUILD_DIR)/motion.o \
+	$(BUILD_DIR)/land.o \
+	$(BUILD_DIR)/code.o \
 	$(BUILD_DIR)/erase.o \
 	$(BUILD_DIR)/unix.o \
 	$(BUILD_DIR)/apps.o \
@@ -240,6 +242,8 @@ X64_OBJS := \
 	$(BUILD_DIR)/sound64.o \
 	$(BUILD_DIR)/chime64.o \
 	$(BUILD_DIR)/motion64.o \
+	$(BUILD_DIR)/land64.o \
+	$(BUILD_DIR)/code64.o \
 	$(BUILD_DIR)/erase64.o \
 	$(BUILD_DIR)/unix64.o \
 	$(BUILD_DIR)/apps64.o \
@@ -286,12 +290,12 @@ INCLUDES := -I$(SRC_DIR)/libc/include
 # mismatched struct layout -> stack corruption -> black screen. Rebuilds are
 # cheap here, so depend coarsely on all headers rather than tracking each.
 HEADERS := $(wildcard $(SRC_DIR)/libc/include/*.hpp) $(wildcard $(SRC_DIR)/libc/include/*.h)
-COMMON_CXXFLAGS := -ffreestanding -Os -nostdlib -fno-exceptions -fno-rtti -fcheck-new -Wall -Wextra -Wno-unused-const-variable $(INCLUDES)
+COMMON_CXXFLAGS := -ffreestanding -fwrapv -Os -nostdlib -fno-exceptions -fno-rtti -fcheck-new -Wall -Wextra -Wno-unused-const-variable $(INCLUDES)
 CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := unix apps pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point; nothing else may use those registers.
@@ -310,9 +314,14 @@ $(SCRIPTS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Oz
 $(SCRIPTS:%=$(BUILD_DIR)/%.o) $(SCRIPTS:%=$(BUILD_DIR)/%64.o): $(wildcard $(SRC_DIR)/libc/dom/*.js) $(wildcard $(SRC_DIR)/libc/js_*.hpp)
 
 # What a page keeps busy, and what draws the desktop.
-QUICK := linux linux_mem css layout js_vm js_text js_regex ui vga desktop splash chime motion erase
+QUICK := linux linux_mem css layout js_vm js_text js_regex ui vga desktop splash chime motion erase land
 $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
+
+# What reads data from strangers checks its stack before it returns: see fault.cpp.
+WARY := image webp svg h264 aac html css dom js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network
+$(WARY:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
+$(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 
 LDFLAGS  := -T $(SRC_DIR)/kernel/linker.ld -nostdlib
 X64_LDFLAGS := -T $(SRC_DIR)/kernel/linker64.ld -nostdlib
@@ -326,7 +335,7 @@ $(OBJS) $(X64_OBJS): $(HEADERS)
 $(OBJS) $(X64_OBJS) $(BOOT_BIN) $(BOOT64_BIN): Makefile
 $(BUILD_DIR)/x509.o $(BUILD_DIR)/x50964.o: $(SRC_DIR)/libc/ca_roots.inc
 $(BUILD_DIR)/vga.o $(BUILD_DIR)/vga64.o $(BUILD_DIR)/splash.o $(BUILD_DIR)/splash64.o: $(SRC_DIR)/libc/font.inc
-$(BUILD_DIR)/paint.o $(BUILD_DIR)/paint64.o: $(SRC_DIR)/libc/font_web.inc
+$(BUILD_DIR)/paint.o $(BUILD_DIR)/paint64.o: $(SRC_DIR)/libc/font_web.inc $(SRC_DIR)/libc/font_more.inc
 $(BUILD_DIR)/ui.o $(BUILD_DIR)/ui64.o: $(SRC_DIR)/libc/font_ui.inc
 
 .PHONY: all wifi-firmware usb-image all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean

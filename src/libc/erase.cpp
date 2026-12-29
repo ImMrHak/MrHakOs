@@ -149,7 +149,7 @@ static void lastPicture(Room& r) {
     static const char HINT[] = "Erasing memory. If the computer stays on after this, hold the power button.";
     const char* title = r.off ? "Switching off" : "Restarting";
     Vga* s = g_screen;
-    r.glassAt = s->glass(C_BLUE);
+    r.glassAt = s->glass(0x63BC93);
     if (!s->graphical()) { // text mode: 80 x 25 letters
         volatile uint16_t* t = reinterpret_cast<volatile uint16_t*>(0xB8000);
         for (int i = 0; i < 16384; i++) t[i] = 0x0720;
@@ -163,12 +163,12 @@ static void lastPicture(Room& r) {
     s->fill(0, 0, w, h, C_DARK);
     if (!ui::V) ui::uiStart(s);
     int f = ui::F, middle = h * 42 / 100;
-    ui::logo(w / 2, middle, f * 3);
-    ui::center(title, w / 2, middle + f * 4, ui::TEXT);
-    ui::center(r.off ? HINT : "Erasing memory", w / 2, middle + f * 9, ui::SOFT);
+    ui::logo(w / 2, middle, f * 5, 0x63BC93);
+    ui::center(title, w / 2, middle + f * 5, 0xDBDCDA);
+    ui::center(r.off ? HINT : "Erasing memory", w / 2, middle + f * 9, 0x9A9E9F);
     r.barW = f * 16; r.barH = ui::U * 4;
-    r.barX = (w - r.barW) / 2; r.barY = middle + f * 6;
-    s->fill(r.barX, r.barY, r.barW, r.barH, 0x2C3646);
+    r.barX = (w - r.barW) / 2; r.barY = middle + f * 13 / 2;
+    s->fill(r.barX, r.barY, r.barW, r.barH, 0x333638);
 }
 void eraseMemory(bool off) {
     asm volatile("cli" ::: "memory");

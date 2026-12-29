@@ -9,7 +9,7 @@
 
 Starts from a USB stick. Runs in memory and forgets everything when you switch it off.
 
-[![Version 12.1](https://img.shields.io/badge/version-12.1-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
+[![Version 13.0](https://img.shields.io/badge/version-13.0-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
 [![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c)](LICENSE)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
@@ -44,9 +44,10 @@ lives in memory: switch the computer off, and it's gone.
 |  |  |
 |---|---|
 | 🖥️ **A real desktop** | Folders and files on the desktop, right-click menus, windows you move and resize, drag and drop, a trash, a login screen, and your screen's own resolution up to 4K. |
-| ⚙️ **Settings and task manager** | Background, sound, network, privacy, mouse, time, account and programs in one window. Another one shows what the computer is busy with, and ends it. |
+| 📝 **MrHakEditor** | A code editor of our own: tabs, a folder tree, colours for 22 languages, word completion, find and replace, and a button that runs what you wrote. |
+| ⚙️ **Settings and task manager** | Dark or light style, colours, background, sound, network, privacy, mouse, time, account and programs in one window. Another one shows what the computer is busy with, and ends it. |
 | 👩‍💻 **Real programming tools** | C, C++, Python, Rust, Go, JavaScript, Bash, Git, Make and Vim: `sudo pkg install gcc`, or one click in Settings. Signatures are checked. 64-bit only. |
-| 🌐 **Its own web browser** | HTML, CSS, JavaScript, pictures, and MP4 video with sound. No code from any other browser. |
+| 🌐 **Its own web browser** | HTML, CSS, JavaScript, pictures, pages inside pages, Arabic and Hebrew from right to left, and MP4 video with sound. No code from any other browser. |
 | 🧅 **Tor built in** | Its own Tor client with `.onion` sites and a new IP address whenever you want. If Tor fails, nothing goes out directly. |
 | 🛡️ **Privacy by default** | Trackers are blocked, cookies stay with their site, HTTPS comes first and DNS is encrypted. |
 | 📶 **Wi-Fi and cable** | Drivers for Intel and MediaTek Wi-Fi, Realtek and Intel network cards, and Android phones over USB. |
@@ -79,8 +80,8 @@ flowchart LR
 | <img src="docs/images/login.png" alt="The login screen with a clock and a greeting" width="440"> | <img src="docs/images/boot.png" alt="The boot animation" width="440"> |
 | **Web browser** | **Tor in the browser** |
 | <img src="docs/images/browser.png" alt="The browser showing Wikipedia in a window" width="440"> | <img src="docs/images/tor.png" alt="The browser on check.torproject.org, which confirms that it uses Tor" width="440"> |
-| **C++, Rust and Python** | **Settings** |
-| <img src="docs/images/programming.png" alt="The terminal compiling and running C++ and Rust, then Python and a shell loop" width="440"> | <img src="docs/images/settings.png" alt="The Settings window with programs to install" width="440"> |
+| **MrHakEditor** | **Settings** |
+| <img src="docs/images/programming.png" alt="MrHakEditor with a C++ program, the folder tree and the Run button" width="440"> | <img src="docs/images/settings.png" alt="The Settings window with style, colours and backgrounds" width="440"> |
 | **Task manager** | **Terminal** |
 | <img src="docs/images/task-manager.png" alt="The task manager with processor, memory and network graphs" width="440"> | <img src="docs/images/terminal.png" alt="The terminal with system information, a DNS lookup, an HTTPS request and a loop" width="440"> |
 
@@ -130,7 +131,7 @@ sudo python3 scripts/write_usb.py /dev/sdX bin/mrhakos-usb.img
 ```
 
 Start the PC from the stick. Choose a name or press **Skip**, then click the network
-name at the top right, pick your Wi-Fi and type its password. In a terminal:
+name at the bottom right, pick your Wi-Fi and type its password. In a terminal:
 
 ```bash
 wifi scan
@@ -163,7 +164,8 @@ More in the [user guide](docs/USER-GUIDE.md).
 | Touchpad | PS/2 touchpads. Those connected by I2C, common in newer laptops, don't work yet |
 | Sound | Works in virtual machines, not yet confirmed on a real PC |
 | Video | H.264 with AAC. No VP9, AV1 or copy-protected video. YouTube stops after about 40 seconds |
-| Languages | No Chinese, Japanese, Korean or Arabic letters yet |
+| Websites | Most sites we tried open and work: Wikipedia, Reddit, GitHub, X, YouTube, Al Jazeera and others. Small flaws in the layout are common. Amazon and IMDb stay blank behind their visitor check, and Twitch shows channels but not its home page. YouTube refuses most Tor addresses |
+| Languages | Latin, Greek, Cyrillic, Arabic, Hebrew and Tifinagh letters. No Chinese, Japanese or Korean, and no emoji yet |
 | Programs for Linux | 64-bit system only. The tools above are tested; many others should run. No programs with windows of their own, none that wait for connections (web servers, `tmux`), and `htop` shows no tasks. They are gone after switching off and need memory: Python 35 MB, GCC 190 MB, Rust about 700 MB |
 | Processor | Uses one core |
 | Isolation | The system itself runs in kernel mode, so users and permissions guard against mistakes, not attacks. Programs for Linux run in user mode with memory of their own |

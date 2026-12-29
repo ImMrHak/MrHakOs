@@ -1,5 +1,7 @@
+#include <desktop.hpp>
 #include <top.hpp>
 int cmdBrowser(int argc, char** argv);
+static int cmdEdit(int argc, char** argv);
 #include <aead.hpp>
 #include <clock.hpp>
 #include <crypto.hpp>
@@ -1063,6 +1065,19 @@ static int cmdDirname(int argc, char** argv) {
     return 0;
 }
 
+static int cmdEdit(int argc, char** argv) {
+    char path[FileSystem::PATH_MAX_LEN];
+    if (argc > 2) return usageError("edit");
+    Node* n = g_fs.find(argc > 1 ? argv[1] : ".");
+    if (!n && argc > 1) { // a new file
+        if (const char* e = g_fs.writeText(argv[1], "")) { err("edit: %s: %s\n", argv[1], e); return 1; }
+        n = g_fs.find(argv[1]);
+    }
+    if (!n) return 1;
+    g_fs.pathOf(n, path);
+    if (!deskEdit(path)) { err("edit: there is no desktop here; use nano\n"); return 1; }
+    return 0;
+}
 static int cmdHelp(int argc, char** argv) {
     if (argc > 1) {
         const Command* c = findCommand(argv[1]);
@@ -1124,6 +1139,7 @@ const Command CORE_COMMANDS[] = {
     {"xargs", cmdXargs, "xargs [COMMAND [ARG...]]", "turn input into arguments", G_TEXT},
     {"seq", cmdSeq, "seq [FIRST [STEP]] LAST", "print a sequence of numbers", G_TEXT},
     {"less", cmdLess, "less [FILE]", "view text page by page", G_FILES},
+    {"edit", cmdEdit, "edit [FILE|FOLDER]", "open MrHakEditor, for programs", G_FILES},
     {"nano", cmdNano, "nano [FILE]", "edit a text file", G_FILES},
     {"hash", cmdHash, "hash [-a md5|sha1|sha256|sha384] [FILE...]", "print checksums (SHA-256 unless told otherwise)", G_TEXT},
     {"base64", cmdBase64, "base64 [-d] [FILE]", "encode or decode base64", G_TEXT},

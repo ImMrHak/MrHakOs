@@ -77,7 +77,7 @@ void systemFiles() {
         {"/etc/group", "root:x:0:\nsudo:x:27:user\nuser:x:1000:\n"},
         {"/etc/shells", "/bin/sh\n"},
         {"/etc/os-release", "NAME=\"MrHakOS\"\nVERSION=\"" MRHAKOS_VERSION "\"\nID=mrhakos\nPRETTY_NAME=\"MrHakOS " MRHAKOS_VERSION "\"\n"},
-        {"/etc/motd", "Files live in memory and are gone after switching off.\n"},
+        {"/etc/motd", "Type help for the commands.\n"},
     };
     for (auto& t : TEXTS) g_fs.writeText(t[0], t[1]);
     g_fs.find("/etc/shadow")->mode = 0600;

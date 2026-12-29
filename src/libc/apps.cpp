@@ -43,11 +43,14 @@ static bool control(const Rect& r) {
     return q.mode == PRESS && q.want == q.id;
 }
 static bool draws() { return q.mode == DRAW; }
-static const uint32_t CARD = 0x181E28, HOT = 0x202836, KNOB = 0x39445A;
 
 // ---- Rows ----
 static int g_setScroll = 0;
-static void heading(const char* t) { if (q.y > q.c.y + F * 2 - g_setScroll) q.y += F; if (draws()) say(q.x, q.y + F * 3 / 2, t, C_WHITE, 1 << 20, LARGE); q.y += F * 5 / 2; }
+static void heading(const char* t) { // the first one is that of the page
+    if (q.y > q.c.y + F * 2 - g_setScroll) q.y += F; const bool first = q.y <= q.c.y + F * 2 - g_setScroll;
+    if (draws()) say(q.x, q.y + F * 3 / 2, t, STRONG, 1 << 20, first ? LARGE : BOLD);
+    q.y += first ? F * 3 : F * 9 / 4;
+}
 static void remark(const char* text) { // over several lines
     char t[320];
     copyText(t, sizeof(t), text);
@@ -64,11 +67,12 @@ static void remark(const char* text) { // over several lines
 }
 static Rect card(const char* label, const char* sub, bool lit = false) {
     Rect r = {q.x, q.y, q.w, sub ? F * 16 / 5 : F * 5 / 2};
-    q.y += r.h + F / 3;
-    if (draws()) {
-        box(r, 8 * U, lit ? HOT : CARD);
-        say(r.x + F, sub ? r.y + F * 7 / 5 : baseIn(r.y, r.h), label, TEXT);
-        if (sub) sayIn(r.x + F, r.y + F * 13 / 5, sub, SOFT, r.w - F * 8);
+    q.y += r.h;
+    if (draws()) { // rows with a thin line between them
+        if (lit) box(r.x - F / 2, r.y + U, r.w + F, r.h - 2 * U, 3 * U, HOT);
+        V->fill(r.x, r.y + r.h - U, r.w, U, LINE);
+        say(r.x, sub ? r.y + F * 7 / 5 : baseIn(r.y, r.h), label, TEXT);
+        if (sub) sayIn(r.x, r.y + F * 13 / 5, sub, SOFT, r.w - F * 7);
     }
     return r;
 }
@@ -77,25 +81,25 @@ static bool toggle(const char* label, const char* sub, bool on) {
     bool hit = control(r);
     card(label, sub, q.lit);
     if (draws()) {
-        int w = F * 5 / 2, h = F * 7 / 5, x = r.x + r.w - F - w, y = r.y + (r.h - h) / 2, k = h - 4 * U;
-        box(x, y, w, h, h / 2, on ? 0x3A7BC8 : KNOB);
-        box(on ? x + w - k - 2 * U : x + 2 * U, y + 2 * U, k, k, k / 2, C_WHITE);
+        int w = F * 12 / 5, h = F * 13 / 10, x = r.x + r.w - w, y = r.y + (r.h - h) / 2, k = h - 6 * U;
+        box(x, y, w, h, 4 * U, on ? PICK : KNOB);
+        box(on ? x + w - k - 3 * U : x + 3 * U, y + 3 * U, k, k, 2 * U, WHITE);
     }
     return hit;
 }
 static bool press(const Rect& b, const char* text, bool can = true, bool red = false) {
     bool hit = control(b);
-    if (draws()) { box(b, 6 * U, !can ? 0x232A36 : red ? q.lit ? 0xD6515D : 0xB8434D : q.lit ? 0x4C8FDB : 0x3A7BC8); center(text, b.x + b.w / 2, baseIn(b.y, b.h), can ? C_WHITE : SOFT); }
+    if (draws()) { box(b, 4 * U, !can ? HOT : red ? q.lit ? RED_HOT : RED : q.lit ? PICK_HOT : PICK); center(text, b.x + b.w / 2, baseIn(b.y, b.h), can ? WHITE : FAINT); }
     return hit && can;
 }
 static bool button(const char* label, const char* sub, const char* text, bool can = true) {
     Rect r = card(label, sub);
     int w = width(text) + F * 2, h = F * 9 / 5;
-    return press({r.x + r.w - F * 2 / 3 - w, r.y + (r.h - h) / 2, w, h}, text, can);
+    return press({r.x + r.w - w, r.y + (r.h - h) / 2, w, h}, text, can);
 }
 static void fact(const char* label, const char* value) {
     Rect r = card(label, nullptr);
-    if (draws()) { int room = r.w - F * 11, w = width(value); if (w > room) w = room; sayIn(r.x + r.w - F - w, baseIn(r.y, r.h), value, SOFT, room); }
+    if (draws()) { int room = r.w - F * 11, w = width(value); if (w > room) w = room; sayIn(r.x + r.w - w, baseIn(r.y, r.h), value, SOFT, room); }
 }
 static int slider(const char* label, int value, const char* text) { // 0..100; -1: untouched
     Rect r = card(label, nullptr), t = {r.x + F * 9, r.y, r.w - F * 14, r.h};
@@ -103,9 +107,9 @@ static int slider(const char* label, int value, const char* text) { // 0..100; -
     if (draws()) {
         int cy = r.y + r.h / 2, thick = F * 2 / 5, knob = q.lit ? F * 13 / 10 : F * 11 / 10, at = t.w * value / 100;
         box(t.x, cy - thick / 2, t.w, thick, thick / 2, KNOB);
-        if (at > thick) box(t.x, cy - thick / 2, at, thick, thick / 2, C_BLUE);
-        box(t.x + at - knob / 2, cy - knob / 2, knob, knob, knob / 2, C_WHITE);
-        say(r.x + r.w - F - width(text), baseIn(r.y, r.h), text, SOFT);
+        if (at > thick) box(t.x, cy - thick / 2, at, thick, thick / 2, ACCENT);
+        box(t.x + at - knob / 2, cy - knob / 2, knob, knob, knob / 2, g_dark ? STRONG : ACCENT);
+        say(r.x + r.w - width(text), baseIn(r.y, r.h), text, SOFT);
     }
     if (!hit) return -1;
     int v = ((q.mx - t.x) * 100 + t.w / 2) / t.w;
@@ -115,19 +119,19 @@ static int choice(const char* label, const char* const* names, int n, int now) {
     Rect r = card(label, nullptr);
     int all = 0, hit = -1, h = F * 9 / 5;
     for (int i = 0; i < n; i++) all += width(names[i]) + F * 3 / 2;
-    int x = r.x + r.w - F * 2 / 3 - all;
-    if (draws()) box(x, r.y + (r.h - h) / 2, all, h, 6 * U, 0x0F131A);
+    int x = r.x + r.w - all;
+    if (draws()) box(x, r.y + (r.h - h) / 2, all, h, 4 * U, LINE);
     for (int i = 0; i < n; i++) {
         Rect b = {x, r.y + (r.h - h) / 2, width(names[i]) + F * 3 / 2, h};
         if (control(b)) hit = i;
-        if (draws()) { if (i == now || q.lit) box(b, 6 * U, i == now ? 0x3A7BC8 : HOT); center(names[i], b.x + b.w / 2, baseIn(b.y, b.h), i == now ? C_WHITE : TEXT); }
+        if (draws()) { if (i == now || q.lit) box(b, 4 * U, i == now ? PICK : HOT); center(names[i], b.x + b.w / 2, baseIn(b.y, b.h), i == now ? WHITE : TEXT); }
         x += b.w;
     }
     return hit;
 }
 static int stepper(const char* label, const char* text) { // -1, 0, 1
     Rect r = card(label, nullptr);
-    int h = F * 9 / 5, x = r.x + r.w - F * 2 / 3 - h, by = 0;
+    int h = F * 9 / 5, x = r.x + r.w - h, by = 0;
     if (press({x, r.y + (r.h - h) / 2, h, h}, "+")) by = 1;
     if (draws()) center(text, x - F * 7 / 2, baseIn(r.y, r.h), TEXT);
     if (press({x - F * 7 - h, r.y + (r.h - h) / 2, h, h}, "-")) by = -1;
@@ -140,32 +144,45 @@ static void field(const char* label, int i) {
     Rect r = card(label, nullptr), f = {r.x + F * 11, r.y + F / 3, r.w - F * 12, r.h - F * 2 / 3};
     if (control(f)) g_fieldOn = i;
     if (!draws()) return;
-    box(f, 6 * U, g_fieldOn == i ? C_BLUE : q.lit ? 0x4A566A : 0x323C4C);
-    box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 5 * U, 0x0F131A);
+    box(f, 4 * U, g_fieldOn == i ? ACCENT : q.lit ? SOFT : EDGE);
+    box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 3 * U, FIELD);
     int x = f.x + F * 2 / 3, gap = F * 6 / 10, dot = F * 4 / 10, most = (f.w - F * 2) / gap;
-    for (int k = 0; k < g_field[i].len && k < most; k++, x += gap) box(x, f.y + (f.h - dot) / 2, dot, dot, dot / 2, C_WHITE);
-    if (g_fieldOn == i) V->fill(x + U, f.y + f.h / 4, U, f.h / 2, C_BLUE);
+    for (int k = 0; k < g_field[i].len && k < most; k++, x += gap) box(x, f.y + (f.h - dot) / 2, dot, dot, dot / 2, STRONG);
+    if (g_fieldOn == i) V->fill(x + U, f.y + f.h / 4, U, f.h / 2, ACCENT);
 }
 
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 enum Page { S_LOOK, S_SOUND, S_NETWORK, S_PRIVACY, S_MOUSE, S_TIME, S_USER, S_PROGRAMS, S_ABOUT, PAGES };
-static const struct { const char* name; Icon icon; } PAGE[PAGES] = {{"Appearance", I_IMAGE}, {"Sound", I_SOUND}, {"Network", I_WEB}, {"Privacy", I_FILE}, {"Mouse", I_DESK}, {"Date and time", I_TEXT}, {"Your account", I_USER}, {"Programs", I_DOWN}, {"About", I_DRIVE}};
+static const struct { const char* name; Icon icon; } PAGE[PAGES] = {{"Appearance", G_LOOK}, {"Sound", G_SOUND}, {"Network", G_NET}, {"Privacy", G_SHIELD}, {"Mouse", G_MOUSE}, {"Date and time", G_CLOCK}, {"Your account", G_USER}, {"Programs", G_BOX}, {"About", G_INFO}};
 static int g_pageAt = S_LOOK, g_setHeight = 0, g_dragging = 0;
 
 static void noText(const char*) {}
 static void torTask(void*) { g_torQuiet = true; torModeBuild(noText); }
 static void look() {
+    heading("Appearance");
+    static const char* const STYLE[] = {"Dark", "Light"};
+    int style = choice("Style", STYLE, 2, g_dark ? 0 : 1);
+    if (style >= 0) lookChange(style == 0, g_accent);
+    Rect line = card("Colour", nullptr);
+    for (int i = 0, d = F * 3 / 2; i < ACCENTS; i++) {
+        Rect r = {line.x + line.w - (ACCENTS - i) * (d + F * 2 / 3) + F * 2 / 3, line.y + (line.h - d) / 2, d, d};
+        if (control(r)) lookChange(g_dark, i);
+        if (!draws()) continue;
+        if (i == g_accent || q.lit) { box(r.x - 3 * U, r.y - 3 * U, d + 6 * U, d + 6 * U, 5 * U, i == g_accent ? STRONG : SOFT); box(r.x - 2 * U, r.y - 2 * U, d + 4 * U, d + 4 * U, 4 * U, BODY); }
+        box(r, 3 * U, accentSample(i));
+    }
+    q.y += F / 2;
     heading("Background");
     int n = themeCount(), w = (q.w - (n - 1) * F / 2) / n, h = w * 5 / 8;
     for (int i = 0; i < n; i++) {
         Rect r = {q.x + i * (w + F / 2), q.y, w, h};
         if (control(r)) themeSet(i);
         if (!draws()) continue;
-        if (i == themeNow() || q.lit) box(r.x - 3 * U, r.y - 3 * U, r.w + 6 * U, r.h + 6 * U, 9 * U, i == themeNow() ? C_BLUE : 0x4A566A);
+        if (i == themeNow() || q.lit) { box(r.x - 3 * U, r.y - 3 * U, r.w + 6 * U, r.h + 6 * U, 2 * U, i == themeNow() ? ACCENT : SOFT); box(r.x - U, r.y - U, r.w + 2 * U, r.h + 2 * U, 0, BODY); }
         themeSample(i, r);
-        center(themeName(i), r.x + r.w / 2, r.y + r.h + F * 3 / 2, i == themeNow() ? C_WHITE : SOFT);
+        center(themeName(i), r.x + r.w / 2, r.y + r.h + F * 3 / 2, i == themeNow() ? STRONG : SOFT);
     }
     q.y += h + F * 5 / 2;
     remark("Any picture can be the background as well: right-click it in a folder and choose \"Use as background\".");
@@ -216,7 +233,7 @@ static void privacy() {
     fact("Processor shown", p.cpuBrand);
     fact("Serial number shown", p.serial);
     q.y += F / 2;
-    remark("Files, passwords and the history live in memory only. Switching off or restarting overwrites the memory first.");
+    remark("Passwords, keys and everything else in memory are overwritten with random data when you switch off or restart.");
 }
 static void mouse() {
     heading("Mouse and touchpad");
@@ -261,9 +278,9 @@ static void account() {
 static void programs() {
     heading("Programs");
     if (sizeof(void*) == 4) { remark("Programs for Linux need the 64-bit system."); return; }
-    remark("These are the real programs, from the package servers of Alpine Linux. They are checked, then kept in memory: after switching off they have to be fetched again.");
+    remark("These are the real programs, from the package servers of Alpine Linux. Every package is checked against their signature before it is installed.");
     static const struct { const char *name, *about, *pack, *file; } ALL[] = {
-        {"C", "The GNU compiler, gcc", "gcc", "/usr/bin/gcc"}, {"C++", "The GNU compiler, g++", "g++", "/usr/bin/g++"}, {"Python 3", "The language and its library", "python3", "/usr/bin/python3"},
+        {"C", "The GNU compiler, gcc", "gcc", "/usr/bin/gcc"}, {"C++", "The GNU compiler, g++", "g++", "/usr/bin/g++"}, {"Java", "OpenJDK 21, with the compiler", "openjdk21-jdk", "/usr/bin/java"}, {"Python 3", "The language and its library", "python3", "/usr/bin/python3"},
         {"Rust", "The compiler rustc, with Cargo", "rust cargo", "/usr/bin/rustc"}, {"Go", "The compiler and its tools", "go", "/usr/bin/go"}, {"JavaScript", "Node.js", "nodejs", "/usr/bin/node"}, {"Bash", "The usual shell of Linux", "bash", "/bin/bash"},
         {"Linux commands", "GNU coreutils, findutils, grep, sed, gawk, tar", "coreutils findutils grep sed gawk tar", "/bin/coreutils"}, {"Make", "Builds projects", "make", "/usr/bin/make"}, {"Git", "Keeps the history of projects", "git", "/usr/bin/git"}, {"Vim", "Text editor", "vim", "/usr/bin/vim"}};
     for (auto& p : ALL) {
@@ -287,20 +304,18 @@ static void aboutPage() {
     uint32_t m = timerMillis() / 60000;
     formatText(t, sizeof(t), "%u h %u min", m / 60, m % 60);
     fact("Running for", t);
-    q.y += F / 2;
-    remark("Settings last until the computer is switched off, like all files.");
 }
 static void settings(const Rect& c) {
     int side = c.w > F * 34 ? F * 12 : F * 3;
     q.c = c;
-    if (draws()) { V->fill(c.x, c.y, side, c.h - 10 * U, 0x151A23); V->fill(c.x + side, c.y, U, c.h - 10 * U, LINE); }
+    if (draws()) { V->fill(c.x, c.y, side, c.h, SIDE); V->fill(c.x + side, c.y, U, c.h, LINE); }
     for (int i = 0; i < PAGES; i++) {
         Rect r = {c.x + F / 3, c.y + F / 2 + i * F * 12 / 5, side - F * 2 / 3, F * 11 / 5};
         if (control(r)) { g_pageAt = i; g_setScroll = 0; forgetWords(); }
         if (!draws()) continue;
-        if (i == g_pageAt || q.lit) box(r, 6 * U, i == g_pageAt ? PICK : 0x232B38);
-        icon(PAGE[i].icon, r.x + F / 2, r.y + (r.h - F * 5 / 4) / 2, F * 5 / 4);
-        if (side > F * 5) say(r.x + F * 5 / 2, baseIn(r.y, r.h), PAGE[i].name, i == g_pageAt ? C_WHITE : TEXT, r.x + r.w);
+        if (i == g_pageAt || q.lit) box(r, 4 * U, i == g_pageAt ? PICK : HOT);
+        glyph(PAGE[i].icon, r.x + F / 2, r.y + (r.h - F * 5 / 4) / 2, F * 5 / 4, i == g_pageAt ? WHITE : SOFT);
+        if (side > F * 5) say(r.x + F * 5 / 2, baseIn(r.y, r.h), PAGE[i].name, i == g_pageAt ? WHITE : TEXT, r.x + r.w);
     }
     Rect p = {c.x + side + U, c.y, c.w - side - U, c.h - 8 * U}, was = V->clipped();
     q.c = p;
@@ -318,7 +333,7 @@ static void settings(const Rect& c) {
     int most = g_setHeight - p.h;
     if (draws()) {
         V->setClip(was);
-        if (most > 0) { int size = p.h * p.h / g_setHeight; box(p.x + p.w - 8 * U, p.y + (p.h - size) * g_setScroll / most, 5 * U, size, 2 * U, 0x4A566A); }
+        if (most > 0) { int size = p.h * p.h / g_setHeight; box(p.x + p.w - 8 * U, p.y + (p.h - size) * g_setScroll / most, 5 * U, size, 2 * U, KNOB); }
     }
     if (g_setScroll > (most > 0 ? most : 0)) g_setScroll = most > 0 ? most : 0;
 }
@@ -338,21 +353,21 @@ static void curve(const Rect& r, uint32_t rgb, uint32_t top, uint32_t (*value)(i
         if (b > top) b = top;
         int h = static_cast<int>((static_cast<uint64_t>(a) * static_cast<uint32_t>(3 * U - part) + static_cast<uint64_t>(b) * static_cast<uint32_t>(part)) * static_cast<uint32_t>(r.h - 2 * U) / (3u * static_cast<uint32_t>(U)) / top);
         int y = r.y + r.h - h - 2 * U;
-        V->fill(r.x + x, y, U, r.y + r.h - y, mix(0x0F131A, rgb, 70));
+        V->fill(r.x + x, y, U, r.y + r.h - y, mix(FIELD, rgb, 60));
         int from = before < 0 || before > y ? y : before, to = before > y ? before : y;
         V->fill(r.x + x, from, U, to - from + 2 * U, rgb);
         before = y;
     }
 }
 static void gauge(const Rect& r, const char* name, const char* now, const char* more, uint32_t rgb, uint32_t top, uint32_t (*value)(int)) {
-    box(r, 8 * U, CARD);
-    say(r.x + F * 2 / 3, r.y + F * 3 / 2, name, SOFT);
-    say(r.x + r.w - F * 2 / 3 - width(now), r.y + F * 3 / 2, now, C_WHITE);
-    Rect g = {r.x + F * 2 / 3, r.y + F * 2, r.w - F * 4 / 3, r.h - F * 4};
-    V->fill(g.x, g.y, g.w, g.h, 0x0F131A);
-    for (int i = 1; i < 4; i++) V->fill(g.x, g.y + g.h * i / 4, g.w, U, 0x1C2330);
+    say(r.x, r.y + F * 5 / 4, name, TEXT, 1 << 20, BOLD);
+    say(r.x + r.w - width(now, BOLD), r.y + F * 5 / 4, now, STRONG, 1 << 20, BOLD);
+    Rect g = {r.x + U, r.y + F * 9 / 5 + U, r.w - 2 * U, r.h - F * 19 / 5 - 2 * U};
+    V->fill(g.x - U, g.y - U, g.w + 2 * U, g.h + 2 * U, LINE);
+    V->fill(g.x, g.y, g.w, g.h, FIELD);
+    for (int i = 1; i < 4; i++) V->fill(g.x, g.y + g.h * i / 4, g.w, U, mix(FIELD, LINE, 130));
     curve(g, rgb, top, value);
-    sayIn(r.x + F * 2 / 3, r.y + r.h - F * 2 / 3, more, SOFT, r.w - F * 4 / 3);
+    sayIn(r.x, r.y + r.h - F / 2, more, SOFT, r.w);
 }
 static void askEnd() {
     Task* t = chosenTask();
@@ -382,12 +397,12 @@ static void tasks(const Rect& c) {
         formatText(n, sizeof(n), "%d%%", (g_load.cpu[now] + 5) / 10);
         uint32_t mhz = cpuSpeedMhz();
         formatText(t, sizeof(t), "%u.%02u GHz", mhz / 1000, mhz % 1000 / 10);
-        gauge({c.x + pad, c.y + pad, gw, gh}, "Processor", n, t, C_BLUE, 1000, [](int k) { return static_cast<uint32_t>(g_load.cpu[g_load.at(k)]); });
+        gauge({c.x + pad, c.y + pad, gw, gh}, "Processor", n, t, ACCENT, 1000, [](int k) { return static_cast<uint32_t>(g_load.cpu[g_load.at(k)]); });
         HeapStats m = heapStats();
         formatText(n, sizeof(n), "%d%%", (g_load.memory[now] + 5) / 10);
         humanSize(a, sizeof(a), m.used); humanSize(b, sizeof(b), m.total);
         formatText(t, sizeof(t), "%s of %s", a, b);
-        gauge({c.x + 2 * pad + gw, c.y + pad, gw, gh}, "Memory", n, t, C_VIOLET, 1000, [](int k) { return static_cast<uint32_t>(g_load.memory[g_load.at(k)]); });
+        gauge({c.x + 2 * pad + gw, c.y + pad, gw, gh}, "Memory", n, t, ACCENT, 1000, [](int k) { return static_cast<uint32_t>(g_load.memory[g_load.at(k)]); });
         uint32_t most = 2048;
         for (int i = 0; i < g_load.count && i < 200; i++) { uint32_t v = g_load.received[g_load.at(i)] + g_load.sent[g_load.at(i)]; if (v > most) most = v; }
         humanSize(a, sizeof(a), g_load.received[now] + g_load.sent[now]);
@@ -395,7 +410,7 @@ static void tasks(const Rect& c) {
         const NetworkInfo& i = g_net->getInfo();
         humanSize(a, sizeof(a), i.rxBytes); humanSize(b, sizeof(b), i.txBytes);
         formatText(t, sizeof(t), "%s in, %s out", a, b);
-        gauge({c.x + 3 * pad + 2 * gw, c.y + pad, gw, gh}, "Network", n, t, GREEN, most, [](int k) { return g_load.received[g_load.at(k)] + g_load.sent[g_load.at(k)]; });
+        gauge({c.x + 3 * pad + 2 * gw, c.y + pad, gw, gh}, "Network", n, t, ACCENT, most, [](int k) { return g_load.received[g_load.at(k)] + g_load.sent[g_load.at(k)]; });
     }
     int x = c.x + pad, w = c.w - 2 * pad, y = c.y + gh + 2 * pad, foot = c.y + c.h - F * 3, high = F * 19 / 10;
     // Name, where it runs, processor, memory, time
@@ -406,7 +421,7 @@ static void tasks(const Rect& c) {
         int x0 = i ? right[i - 1] + (i == 1 ? 0 : F / 2) : x, x1 = i < 1 ? right[0] : right[i];
         if (control({x0, y, x1 - x0, high})) { g_order = ORDER[i]; g_first = 0; }
         if (!draws()) continue;
-        uint32_t ink = q.lit ? C_WHITE : g_order == ORDER[i] ? C_BLUE : SOFT;
+        uint32_t ink = q.lit || g_order == ORDER[i] ? STRONG : SOFT;
         if (i < 2) say(i ? x0 : x0 + F / 2, baseIn(y, high), HEAD[i], ink); else say(x1 - width(HEAD[i]), baseIn(y, high), HEAD[i], ink);
     }
     y += high;
@@ -423,16 +438,16 @@ static void tasks(const Rect& c) {
         if (control(r)) g_chosen = k->id;
         if (!draws()) continue;
         bool on = k->id == g_chosen;
-        if (on || q.lit) box(r, 5 * U, on ? PICK : HOT);
-        uint32_t kb = 0, share = k->share, ink = on ? C_WHITE : SOFT;
+        if (on || q.lit) box(r, 3 * U, on ? PICK : HOT);
+        uint32_t kb = 0, share = k->share, ink = on ? WHITE : SOFT;
         linuxTask(k, &kb, &share);
         int base = baseIn(r.y, r.h);
-        sayIn(x + F / 2, base, taskLabel(k), k->user || on ? C_WHITE : TEXT, right[0] - x - F);
+        sayIn(x + F / 2, base, taskLabel(k), on ? WHITE : k->user ? STRONG : TEXT, right[0] - x - F);
         const Console* o = k->console;
         if (k->user && o >= g_consoles && o < g_consoles + CONSOLES) copyText(t, sizeof(t), o->web ? "Browser" : "Terminal"); else copyText(t, sizeof(t), "System");
         say(right[0], base, t, ink);
         formatText(t, sizeof(t), "%u.%u%%", share / 10, share % 10);
-        say(right[2] - width(t), base, t, share > 500 ? 0xE3B65C : share ? C_WHITE : ink);
+        say(right[2] - width(t), base, t, on ? WHITE : share > 500 ? AMBER : share ? STRONG : ink);
         if (kb) humanSize(t, sizeof(t), static_cast<uint64_t>(kb) << 10); else copyText(t, sizeof(t), "-");
         say(right[3] - width(t), base, t, ink);
         uint32_t s = taskMillis(k) / 1000;
@@ -444,7 +459,7 @@ static void tasks(const Rect& c) {
         V->fill(x, foot, w, U, LINE);
         formatText(t, sizeof(t), count == 1 ? "%d task" : "%d tasks", count);
         say(x + F / 2, baseIn(foot, F * 5 / 2), t, SOFT);
-        if (count > rows) { int size = (foot - y) * rows / count; box(x + w + U, y + (foot - y - size) * g_first / (count - rows), 4 * U, size, 2 * U, 0x4A566A); }
+        if (count > rows) { int size = (foot - y) * rows / count; box(x + w + U, y + (foot - y - size) * g_first / (count - rows), 4 * U, size, 2 * U, KNOB); }
     }
     int bw = width("End task") + F * 2;
     if (press({x + w - bw, foot + F / 2, bw, F * 9 / 5}, "End task", one != nullptr, true)) askEnd();
@@ -474,17 +489,19 @@ static void go(AppKind app, Mode mode, const Rect& c, int x, int y, int what) {
     if (app == APP_TASKS) tasks(c); else settings(c);
 }
 // A press can have the whole screen drawn (a new background): it goes on where it was.
-void appDraw(AppKind app, const Rect& c, int hot) { auto was = q; go(app, DRAW, c, 0, 0, hot); q = was; }
-int appAt(AppKind app, const Rect& c, int x, int y) { go(app, FIND, c, x, y, 0); return q.want; }
+void appDraw(AppKind app, const Rect& c, int hot) { if (app == APP_CODE) { codeDraw(c, hot); return; } auto was = q; go(app, DRAW, c, 0, 0, hot); q = was; }
+int appAt(AppKind app, const Rect& c, int x, int y) { if (app == APP_CODE) return codeAt(c, x, y); go(app, FIND, c, x, y, 0); return q.want; }
 void appPress(AppKind app, const Rect& c, int x, int y) {
+    if (app == APP_CODE) { codePress(c, x, y); return; }
     int what = appAt(app, c, x, y);
     g_dragging = what;
     if (g_fieldOn >= 0 && app == APP_SETTINGS) g_fieldOn = -1;
     if (what) go(app, PRESS, c, x, y, what);
 }
-void appDrag(AppKind app, const Rect& c, int x, int y) { if (app == APP_SETTINGS && g_pageAt == S_SOUND && g_dragging == PAGES + 1) go(app, PRESS, c, x, y, g_dragging); }
-void appWheel(AppKind app, int by) { if (app == APP_TASKS) { g_first -= by * 3; if (g_first < 0) g_first = 0; } else { g_setScroll -= by * F * 3; if (g_setScroll < 0) g_setScroll = 0; } }
+void appDrag(AppKind app, const Rect& c, int x, int y) { if (app == APP_CODE) codeDrag(c, x, y); else if (app == APP_SETTINGS && g_pageAt == S_SOUND && g_dragging == PAGES + 1) go(app, PRESS, c, x, y, g_dragging); }
+void appWheel(AppKind app, int by) { if (app == APP_CODE) codeWheel(by); else if (app == APP_TASKS) { g_first -= by * 3; if (g_first < 0) g_first = 0; } else { g_setScroll -= by * F * 3; if (g_setScroll < 0) g_setScroll = 0; } }
 void appKey(AppKind app, char k) {
+    if (app == APP_CODE) { codeKey(k); return; }
     if (app == APP_TASKS) {
         if (k == KEY_UP) stepTask(-1);
         else if (k == KEY_DOWN) stepTask(1);

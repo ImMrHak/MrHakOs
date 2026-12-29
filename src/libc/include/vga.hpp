@@ -84,6 +84,9 @@ public:
     void pixel(int px, int py, uint32_t rgb);
     void blend(int px, int py, uint32_t rgb, int alpha); // alpha 0-255
     void blit(int px, int py, int w, int h, const uint32_t* from, int stride);
+    int letterWidth() const { return cellW; } // of the terminal
+    int letterHeight() const { return cellH; }
+    void letter(int px, int py, uint32_t c, uint32_t rgb); // one of those, anywhere, into memory
     void repaint();                     // forget what is on the glass
     void setClip(const Rect& r) { clip = r; }
     const Rect& clipped() const { return clip; }

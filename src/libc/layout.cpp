@@ -16,7 +16,7 @@ struct Space {                                      // an independent area: its 
     Float floats[24];
     int floatCount;
 };
-struct Atom { int from, to, w, up, down; uint8_t vertical; bool noHeight; }; // items; up, down: from the base line
+struct Atom { int from, to, w, up, down; uint8_t vertical; bool noHeight; int x; uint8_t side; }; // side: 1 its letters run to the left, 2 to the right, 0 has none; items; up, down: from the base line
 struct Deco { Elem* n; int item, x; };
 struct Flow {                                       // the lines of one box
     Elem* box;
@@ -26,6 +26,7 @@ struct Flow {                                       // the lines of one box
     int spaceW;
     Deco deco[10];
     int decos;
+    bool turns;                                     // not everything in this line runs to the right
     const Elem* lastText;                           // to continue its item
 };
 struct Waiting { Elem* n; int x, y; };
@@ -42,7 +43,7 @@ static int lineOf(const Style& s) { return s.lineHeight < 0 ? s.fontSize * -s.li
 static bool isField(const Elem* n) { return n->tag == T_INPUT || n->tag == T_TEXTAREA || n->tag == T_SELECT; }
 static bool isDrawing(const Elem* n) { return n->tag == T_SVG && n->svg; }
 static bool isFilm(const Elem* n) { return n->tag == T_VIDEO || n->tag == T_AUDIO; }
-static bool isReplaced(const Elem* n) { return isField(n) || isDrawing(n) || isFilm(n) || (n->tag == T_IMG && (n->image || n->style->width.set || n->style->height.set)); }
+static bool isReplaced(const Elem* n) { return n->framed || isField(n) || isDrawing(n) || isFilm(n) || (n->tag == T_IMG && (n->image || n->style->width.set || n->style->height.set)); }
 static bool isType(const Elem* n, const char* type) { const char* t = attrOf(n, "type"); return t && sameNoCase(t, type); }
 static bool isButton(const Elem* n) { return n->tag == T_INPUT && (isType(n, "submit") || isType(n, "button") || isType(n, "reset") || isType(n, "image")); }
 static bool isTick(const Elem* n) { return n->tag == T_INPUT && (isType(n, "checkbox") || isType(n, "radio")); }
@@ -189,7 +190,10 @@ struct Layout {
     }
 
     // ---- Widths ----
-    static int edges(const Style& s, int base) { return s.padding[1].of(base) + s.padding[3].of(base) + s.border[1] + s.border[3]; }
+    static __attribute__((noinline)) int edges(const Style& s, int base) { // capped: pages ask for absurd ones
+        int64_t v = static_cast<int64_t>(s.padding[1].of(base)) + s.padding[3].of(base) + s.border[1] + s.border[3];
+        return static_cast<int>(v < 0 ? 0 : v > 1 << 26 ? 1 << 26 : v);
+    }
     static int margins(const Style& s, int base) { return (s.margin[1].set ? s.margin[1].of(base) : 0) + (s.margin[3].set ? s.margin[3].of(base) : 0); }
     static int limited(const Style& s, int w, int base) {
         int e = s.borderBox ? 0 : edges(s, base);
@@ -214,6 +218,15 @@ struct Layout {
     void sizeOf(Elem* n, int base, int* w, int* h) {
         const Style& s = *n->style;
         int e = s.borderBox ? 0 : edges(s, base), v = s.borderBox ? 0 : s.padding[0].of(base) + s.padding[2].of(base) + s.border[0] + s.border[2], ownW = 0, ownH = 0;
+        if (n->framed) { // no shape of its own to keep
+            int tall = high(s.height), top = high(s.maxHeight), low = high(s.minHeight);
+            *w = limited(s, (s.width.set ? s.width.of(base) : zoomed(300)) + e, base);
+            *h = (tall >= 0 ? tall : zoomed(150)) + v;
+            if (top >= 0) *h = least(*h, top + v);
+            if (low >= 0) *h = most(*h, low + v);
+            *w = least(most(*w, 0), 20000); *h = least(most(*h, 0), 20000);
+            return;
+        }
         if (n->tag == T_IMG) {
             if (n->image) { ownW = zoomed(n->image->ownW); ownH = zoomed(n->image->ownH); }
             else {
@@ -368,6 +381,14 @@ struct Layout {
             for (Elem* c = n->first; c; c = c->next) if (c->tag && c->style->display != D_NONE && c->style->display != D_COLUMN) {
                 measure(c);
                 int cells = 0;
+                if (c->style->display == D_CELL) { // cells without a row share one
+                    int w1 = s.cellSpacing, w2 = w1;
+                    for (; c; c = c->next) { if (!c->tag || c->style->display == D_NONE) { if (!c->next) break; continue; } if (c->style->display != D_CELL) break; measure(c); w1 += c->maxW + s.cellSpacing; w2 += c->minW + s.cellSpacing; if (!c->next) break; }
+                    hi = most(hi, w1); lo = most(lo, w2);
+                    if (!c || !c->next) break;
+                    c = c->prev;
+                    continue;
+                }
                 if (c->style->display == D_ROW) for (Elem* k = c->first; k; k = k->next) if (k->tag) cells++;
                 hi = most(hi, c->maxW + (cells ? cells + 1 : 0) * s.cellSpacing); lo = most(lo, c->minW + (cells ? cells + 1 : 0) * s.cellSpacing);
             }
@@ -398,6 +419,7 @@ struct Layout {
             if (f.right - f.left >= need || (f.left == f.x0 && f.right == f.x1) || !belowNext(&sp->y)) break;
         }
         f.started = true;
+        f.turns = f.box->style->rtl;
         f.x = f.left + (f.begun ? 0 : f.box->style->indent);
         f.begun = true;
         f.lastText = nullptr;
@@ -417,11 +439,56 @@ struct Layout {
         if (!a) return;
         int top = up + s.padding[0].px + s.border[0], h = top + down + s.padding[2].px + s.border[2];
         for (int i = from; i < p.items.n; i++) { Item& t = p.items.at[i]; t.x = f.x; t.y = -top; t.h = h; t.radius = static_cast<uint16_t>(least(s.radius, h / 2)); }
-        *a = {from, p.items.n, 0, 0, 0, V_BASE, true};
+        *a = {from, p.items.n, 0, 0, 0, V_BASE, true, f.x, 0};
         f.lastText = nullptr;
     }
     void closeDeco(Flow& f, const Deco& d) {
         for (int i = d.item; i >= 0 && i < p.items.n && i < d.item + 2; i++) { Item& t = p.items.at[i]; if (t.node == d.n && (t.kind == I_BOX || t.kind == I_BORDER)) t.w = f.x - d.x; }
+    }
+    // Puts the pieces of a line in the order in which they are seen.
+    void turn(Flow& f, bool rtl) {
+        int n = atoms.n - f.first;
+        if (n < 2) return;
+        struct Piece { int at, level, gap, to; }; // gap: behind it
+        Piece* q = static_cast<Piece*>(kmallocAny(static_cast<size_t>(n) * 2 * sizeof(Piece)));
+        if (!q) return;
+        Piece* seen = q + n;
+        int k = 0, start = 0;
+        for (int i = f.first; i < atoms.n; i++) if (!atoms.at[i].noHeight) q[k++] = {i, atoms.at[i].side == 1 ? 1 : atoms.at[i].side == 2 ? rtl ? 2 : 0 : -1, 0, 0};
+        if (k) start = atoms.at[q[0].at].x;
+        for (int i = 0; i + 1 < k; i++) q[i].gap = atoms.at[q[i + 1].at].x - atoms.at[q[i].at].x - atoms.at[q[i].at].w;
+        for (int i = 0, e; i < k; i = e) { // what has no letters goes with both its neighbours, or with the line
+            for (e = i + 1; e < k && (q[e].level < 0) == (q[i].level < 0); e++) {}
+            if (q[i].level >= 0) continue;
+            int a = i ? q[i - 1].level : rtl, b = e < k ? q[e].level : rtl;
+            for (int j = i; j < e; j++) q[j].level = a == b ? a : rtl;
+        }
+        for (int i = 0; i < k; i++) { seen[i] = q[i]; seen[i].to = i; } // in `seen`: which one it is
+        for (int level = 2; level; level--) for (int i = 0, e; i < k; i = e) {
+            e = i + 1;
+            if (seen[i].level < level) continue;
+            while (e < k && seen[e].level >= level) e++;
+            for (int a = i, b = e - 1; a < b; a++, b--) { Piece t = seen[a]; seen[a] = seen[b]; seen[b] = t; }
+        }
+        for (int i = 0, x = start; i < k; i++) {
+            q[seen[i].to].to = x;
+            x += atoms.at[seen[i].at].w + (i + 1 < k ? q[least(seen[i].to, seen[i + 1].to)].gap : 0);
+        }
+        // Boxes around some of the pieces go along.
+        for (int i = f.first; i < atoms.n; i++) {
+            const Atom& a = atoms.at[i];
+            if (!a.noHeight || a.from >= a.to) continue;
+            int l = p.items.at[a.from].x, r = l + p.items.at[a.from].w, was0 = 1 << 30, was1 = -(1 << 30), now0 = was0, now1 = was1;
+            for (int j = 0; j < k; j++) {
+                const Atom& b = atoms.at[q[j].at];
+                if (q[j].at < i || b.x < l || b.x + b.w > r) continue;
+                was0 = least(was0, b.x); was1 = most(was1, b.x + b.w); now0 = least(now0, q[j].to); now1 = most(now1, q[j].to + b.w);
+            }
+            if (was0 > was1) continue;
+            for (int j = a.from; j < a.to; j++) { Item& t = p.items.at[j]; t.x += now0 - was0; t.w += now1 - now0 - (was1 - was0); }
+        }
+        for (int j = 0; j < k; j++) { Atom& a = atoms.at[q[j].at]; move(a.from, a.to, q[j].to - a.x, 0); a.x = q[j].to; }
+        kfree(q);
     }
     void endLine(Flow& f) {
         f.space = false;
@@ -436,7 +503,8 @@ struct Layout {
         if (!any) up = down = 0;
         for (int i = f.first; i < atoms.n; i++) { const Atom& a = atoms.at[i]; if (!a.noHeight && a.vertical != V_TOP && a.vertical != V_BOTTOM) { up = most(up, a.up); down = most(down, a.down); } }
         for (int i = f.first; i < atoms.n; i++) { const Atom& a = atoms.at[i]; if (!a.noHeight && (a.vertical == V_TOP || a.vertical == V_BOTTOM)) down = most(down, a.up + a.down - up); }
-        int free = f.right - f.x, dx = s.align == AL_CENTER ? free / 2 : s.align == AL_END ? free : 0, base = sp->y + up;
+        if (f.turns) turn(f, s.rtl);
+        int free = f.right - f.x, dx = s.align == AL_CENTER ? free / 2 : s.align == AL_END || (s.align == AL_START && s.rtl) ? free : 0, base = sp->y + up;
         if (dx < 0) dx = 0;
         for (int i = f.first; i < atoms.n; i++) {
             const Atom& a = atoms.at[i];
@@ -488,6 +556,9 @@ struct Layout {
                 i.len = static_cast<uint32_t>(t + len - i.text);
                 i.w = textWidth(i.text, i.len, s.fontSize, s.face, pre); // measured as a whole: no rounding adds up
                 f.x = i.x + i.w;
+                Atom& a = atoms.at[atoms.n - 1];
+                a.w = i.w;
+                if (f.turns || hasRtl(t, len)) { f.turns = true; if (!a.side) a.side = static_cast<uint8_t>(textSide(i.text, i.len)); }
                 return;
             }
         }
@@ -502,11 +573,12 @@ struct Layout {
             i->x = f.x; i->y = shift - up; i->w = w; i->h = up + down; i->base = up;
             i->text = t; i->len = static_cast<uint32_t>(len);
             i->size = static_cast<uint16_t>(s.fontSize); i->face = s.face; i->color = s.color;
-            i->radius = pre;
+            i->radius = pre; i->edge[0] = f.box->style->rtl;
             for (const Elem* k = n->parent; k; k = k->parent) { i->lines |= k->style->lines; if (k->style->display != D_INLINE) break; }
         }
         int above = up + (line - up - down) / 2;
-        *a = {i ? p.items.n - 1 : 0, i ? p.items.n : 0, w, above - shift, line - above + shift, V_BASE, false};
+        *a = {i ? p.items.n - 1 : 0, i ? p.items.n : 0, w, above - shift, line - above + shift, V_BASE, false, f.x, 0};
+        if (f.box->style->rtl || hasRtl(t, len)) { a->side = static_cast<uint8_t>(textSide(t, len)); f.turns = true; }
         f.x += w;
         f.lastText = i ? n : nullptr;
     }
@@ -543,7 +615,7 @@ struct Layout {
                 size_t len = static_cast<size_t>(e - t);
                 if (len && t[len - 1] == '\r') len--;
                 if (len) longWord(f, n, t, len, true, true); // even <pre> breaks rather than running out of the window
-                if (e < end) { if (!f.started) { startLine(f, 0); Atom* a = atoms.add(); if (a) *a = {0, 0, 0, 0, 0, V_BASE, false}; } endLine(f); }
+                if (e < end) { if (!f.started) { startLine(f, 0); Atom* a = atoms.add(); if (a) *a = {0, 0, 0, 0, 0, V_BASE, false, f.x, 0}; } endLine(f); }
                 t = e + 1;
             }
             return;
@@ -580,7 +652,7 @@ struct Layout {
             Item* i = item(I_DOT, li);
             if (!i) return;
             i->w = i->h = most(size * 3 / 8, 4);
-            i->x = markerX - size * 7 / 8; i->y = base - size * 3 / 8 - i->h / 2;
+            i->x = s.rtl ? markerX + size * 7 / 8 - i->w : markerX - size * 7 / 8; i->y = base - size * 3 / 8 - i->h / 2;
             i->color = s.color; i->face = s.list;
             return;
         }
@@ -600,7 +672,7 @@ struct Layout {
         if (Item* i = item(I_TEXT, li)) {
             i->text = t; i->len = static_cast<uint32_t>(strlen(t));
             i->w = textWidth(t, i->len, size, s.face);
-            i->x = markerX - i->w - size * 3 / 8; i->y = base - up; i->h = up + down; i->base = up;
+            i->x = s.rtl ? markerX + size * 3 / 8 : markerX - i->w - size * 3 / 8; i->y = base - up; i->h = up + down; i->base = up;
             i->size = static_cast<uint16_t>(size); i->face = s.face; i->color = s.color;
         }
     }
@@ -611,7 +683,7 @@ struct Layout {
         Frame k = frame(n);
         setFrame(k, s, x, y, w, h);
         if (s.hidden) return; // but scripts ask where it is
-        Item* i = item(n->tag == T_IMG || isDrawing(n) || isFilm(n) ? I_IMAGE : I_FIELD, n);
+        Item* i = item(n->tag == T_IMG || n->framed || isDrawing(n) || isFilm(n) ? I_IMAGE : I_FIELD, n);
         if (!i) return;
         int l = s.padding[3].px + s.border[3], r = s.padding[1].px + s.border[1], t = s.padding[0].px + s.border[0], b = s.padding[2].px + s.border[2];
         if (isTick(n)) l = r = t = b = 0;
@@ -636,18 +708,19 @@ struct Layout {
         room(f, w + ml + mr, s.white != W_NOWRAP || f.box->style->white != W_NOWRAP);
         int from = p.items.n, y = sp->y, h;
         lastBase = -1;
-        if (isReplaced(n)) { int rw; sizeOf(n, base, &rw, &h); uint16_t before = enter(n); replaced(n, f.x + ml, y, rw, h); layer = before; zoom(s, from, f.x + ml, y, rw, h); shift(s, from, rw, h); w = rw; if (!isTick(n) && n->tag != T_IMG && !isDrawing(n) && !isFilm(n)) { int up, down; fontMetrics(s.fontSize, s.face, &up, &down); lastBase = y + s.padding[0].px + s.border[0] + (lineOf(s) - up - down) / 2 + up; } }
+        if (isReplaced(n)) { int rw; sizeOf(n, base, &rw, &h); uint16_t before = enter(n); replaced(n, f.x + ml, y, rw, h); layer = before; zoom(s, from, f.x + ml, y, rw, h); shift(s, from, rw, h); w = rw; if (!isTick(n) && !n->framed && n->tag != T_IMG && !isDrawing(n) && !isFilm(n)) { int up, down; fontMetrics(s.fontSize, s.face, &up, &down); lastBase = y + s.padding[0].px + s.border[0] + (lineOf(s) - up - down) / 2 + up; } }
         else h = box(n, f.x + ml, y, w, -1);
         int up = lastBase >= y && lastBase <= y + h && !s.clip ? lastBase - y : h;
         move(from, p.items.n, 0, -y - up);
         Atom* a = atoms.add();
         if (!a) return;
-        *a = {from, p.items.n, w + ml + mr, up + mt, h - up + mb, s.vertical, false};
+        *a = {from, p.items.n, w + ml + mr, up + mt, h - up + mb, s.vertical, false, f.x, 0};
         if (s.vertical == V_MIDDLE) {
             int middle = f.box->style->fontSize / 4, shift = up - h / 2 - middle; // its middle at half the height of an x
             move(from, p.items.n, 0, shift);
             a->up = h / 2 + middle + mt; a->down = h - h / 2 - middle + mb;
         }
+        if (s.position == P_RELATIVE) nudge(s, from, base);
         f.x += w + ml + mr;
         f.lastText = nullptr;
         lastBase = -1;
@@ -681,7 +754,7 @@ struct Layout {
             if (!c->tag) { if (parent->tag != T_DETAILS || parent->open) text(f, c); continue; }
             if (s.display == D_NONE || s.display == D_COLUMN) continue;
             if (c->tag == T_BR) {
-                if (!f.started) { startLine(f, 0); if (Atom* a = atoms.add()) *a = {0, 0, 0, 0, 0, V_BASE, false}; }
+                if (!f.started) { startLine(f, 0); if (Atom* a = atoms.add()) *a = {0, 0, 0, 0, 0, V_BASE, false, f.x, 0}; }
                 endLine(f);
                 if (s.clear) clearSide(s.clear);
                 continue;
@@ -724,6 +797,7 @@ struct Layout {
 
     // ---- Boxes among others, one below the other ----
     void block(Elem* n, int x0, int x1) {
+        x0 = most(least(x0, 1 << 23), -(1 << 23)); x1 = most(least(x1, 1 << 23), -(1 << 23)); // shares of shares can grow without end
         const Style& s = *n->style;
         int base = x1 - x0;
         if ((++work & 255) == 0) interruptRequested();
@@ -745,7 +819,9 @@ struct Layout {
         int ml = s.margin[3].set ? s.margin[3].of(base) : 0, mr = s.margin[1].set ? s.margin[1].of(base) : 0, over = space - w - ml - mr;
         int x = left + ml;
         bool centered = n->parent && n->parent->style->align == AL_CENTER && (n->parent->tag == T_CENTER || attrOf(n->parent, "align"));
-        if (over > 0) { if (!s.margin[3].set && !s.margin[1].set) x += over / 2; else if (!s.margin[3].set) x += over; else if (centered) x += over / 2; else if (n->parent && n->parent->style->align == AL_END && attrOf(n->parent, "align")) x += over; }
+        bool rtl = n->parent && n->parent->style->rtl;
+        if (over < 0 && rtl && s.margin[3].set) x += over; // sticks out on the other side
+        if (over > 0) { if (!s.margin[3].set && !s.margin[1].set) x += over / 2; else if (!s.margin[3].set) x += over; else if (centered) x += over / 2; else if (n->parent && n->parent->style->align == AL_END && attrOf(n->parent, "align")) x += over; else if (rtl && s.margin[1].set) x += over; }
         int from = p.items.n, waits = waiting.n;
         if (apart) {
             int h = isReplaced(n) ? anyBox(n, x, sp->y, w) : box(n, x, sp->y, w, -1);
@@ -765,7 +841,7 @@ struct Layout {
         if (top || fixed || n == p.html) flush(); // margins do not reach out of the root
         sp->y += top;
         int in0 = x + s.padding[3].of(base) + s.border[3], in1 = x + w - s.padding[1].of(base) - s.border[1];
-        if (s.display == D_LIST && s.list) { marker = n; markerX = in0; }
+        if (s.display == D_LIST && s.list) { marker = n; markerX = s.rtl ? in1 : in0; }
         if (n->tag == T_SUMMARY && s.list && in0 < p.width) in0 += s.fontSize;
         if (n->tag == T_SUMMARY) markerX = in0;
         { Inside i(*this, inner); contents(n, in0, in1); }
@@ -790,9 +866,10 @@ struct Layout {
     void zoom(const Style& s, int from, int x, int y, int w, int h) {
         if (!s.moreX && !s.moreY) return;
         int ox = x + (s.fromX.set ? s.fromX.of(w) : w / 2), oy = y + (s.fromY.set ? s.fromY.of(h) : h / 2), c0 = 1 << 30, c1 = -1;
-        auto span = [](int o, int more, int* a, int* b) { // from a to b
-            int p0 = o + static_cast<int>(static_cast<int64_t>(*a - o) * (1000 + more) / 1000), p1 = o + static_cast<int>(static_cast<int64_t>(*b - o) * (1000 + more) / 1000);
-            *a = least(p0, p1); *b = most(p0, p1);
+        auto within1 = [](int64_t v) { return static_cast<int>(v < -500000000 ? -500000000 : v > 500000000 ? 500000000 : v); };
+        auto span = [&](int o, int more, int* a, int* b) { // from a to b
+            int64_t p0 = o + (static_cast<int64_t>(*a) - o) * (1000 + more) / 1000, p1 = o + (static_cast<int64_t>(*b) - o) * (1000 + more) / 1000;
+            *a = within1(p0 < p1 ? p0 : p1); *b = within1(p0 < p1 ? p1 : p0);
         };
         for (int i = from; i < p.items.n; i++) {
             Item& k = p.items.at[i];
@@ -805,8 +882,8 @@ struct Layout {
         for (int c = most(c0, 0); c <= c1; c++) { Clip& k = p.clips.at[c]; span(ox, s.moreX, &k.x0, &k.x1); span(oy, s.moreY, &k.y0, &k.y1); }
     }
     void nudge(const Style& s, int from, int base) {
-        int dx = s.inset[3].set ? s.inset[3].of(base) : s.inset[1].set ? -s.inset[1].of(base) : 0, dy = s.inset[0].set ? s.inset[0].px : s.inset[2].set ? -s.inset[2].px : 0;
-        move(from, p.items.n, dx, dy);
+        int dx = s.inset[3].set ? s.inset[3].of(base) : s.inset[1].set ? -s.inset[1].of(base) : 0, tall = most(within, 0), dy = s.inset[0].set ? s.inset[0].of(tall) : s.inset[2].set ? -s.inset[2].of(tall) : 0;
+        if (dx || dy) move(from, p.items.n, dx, dy);
     }
     // A box that arranges its inside by itself. x, y, w: of the border box; tall:
     // a height given from outside, or -1. Returns the height.
@@ -839,15 +916,15 @@ struct Layout {
         Inside in(*this, fixed >= 0 && s.display != D_GRID && s.display != D_TABLE && s.display != D_INLINE_TABLE ? most(fixed - top - bottom, 0) : -1);
         if (s.display == D_FLEX || s.display == D_INLINE_FLEX) flex(n, x0, x1, inner);
         else if (s.display == D_GRID) grid(n, x0, x1);
-        else if (s.display == D_TABLE || s.display == D_INLINE_TABLE) table(n, x0, x1);
+        else if (s.display == D_TABLE || s.display == D_INLINE_TABLE) table(n, x0, x1, inner);
         else {
-            if (s.display == D_LIST && s.list) { marker = n; markerX = x0; }
+            if (s.display == D_LIST && s.list) { marker = n; markerX = s.rtl ? x1 : x0; }
             contents(n, x0, x1);
         }
         flush();
         for (int i = 0; i < own.floatCount; i++) own.y = most(own.y, own.floats[i].y1);
         int h = own.y + bottom - y;
-        if (fixed >= 0 && (h < fixed || (s.clip && !s.scroll))) h = fixed;
+        if (fixed >= 0 && (h < fixed || tall < 0 || (s.clip && !s.scroll)) && (h < fixed || (s.display != D_CELL && s.display != D_TABLE && s.display != D_INLINE_TABLE && s.display != D_ROW))) h = fixed; // what does not fit sticks out
         if (s.clip && h > limit) h = limit;
         h = most(h, least1);
         clip = outer;
@@ -941,6 +1018,7 @@ struct Layout {
                 bool autoL = !k.margin[3].set, autoR = !k.margin[1].set;
                 int w = usedWidth(c.n, W, align != AL_STRETCH || autoL || autoR), free = W - w - ml - mr;
                 int x = x0 + ml + (free > 0 ? autoL && autoR ? free / 2 : autoL ? free : autoR ? 0 : align == AL_CENTER ? free / 2 : align == AL_END ? free : 0 : 0);
+                if (s.rtl && free > 0 && !autoL && !autoR && align != AL_CENTER) x = x0 + ml + (align == AL_END ? 0 : free);
                 if (i) sp->y += gapY;
                 sp->y += k.margin[0].of(W);
                 int from = p.items.n, h = anyBox(c.n, x, sp->y, w);
@@ -1013,20 +1091,20 @@ struct Layout {
                 else if (s.justify == AL_BETWEEN && count > 1) between += free / (count - 1);
                 else if (s.justify == AL_AROUND) { x += free / count / 2; between += free / count; }
             }
-            int top = sp->y, tall = 0, baseline = 0;
+            int top = sp->y, tall = 0, baseline = 0, before = s.rtl ? 1 : 3, behind = 4 - before;
             for (int i = a; i < b; i++) {
                 Child& c = list.at[i];
                 const Style& k = *c.n->style;
-                x += k.margin[3].set ? k.margin[3].of(W) : free > 0 ? free / autos : 0;
+                x += k.margin[before].set ? k.margin[before].of(W) : free > 0 ? free / autos : 0;
                 c.from = p.items.n;
                 lastBase = -1;
                 bool fills = inner >= 0 && !s.wrap && !k.height.set && (k.self == AL_AUTO ? s.items : k.self) == AL_STRETCH && k.margin[0].set && k.margin[2].set && !k.maxHeight.set;
-                c.h = anyBox(c.n, x, top + k.margin[0].of(W), c.w, fills ? most(inner - k.margin[0].of(W) - k.margin[2].of(W), 0) : -1);
+                c.h = anyBox(c.n, s.rtl ? x0 + x1 - x - c.w : x, top + k.margin[0].of(W), c.w, fills ? most(inner - k.margin[0].of(W) - k.margin[2].of(W), 0) : -1);
                 c.y = lastBase >= 0 ? lastBase - top : c.h;
                 baseline = most(baseline, c.y);
                 c.to = p.items.n;
                 tall = most(tall, c.h + k.margin[0].of(W) + k.margin[2].of(W));
-                x += c.w + (k.margin[1].set ? k.margin[1].of(W) : free > 0 ? free / autos : 0) + between;
+                x += c.w + (k.margin[behind].set ? k.margin[behind].of(W) : free > 0 ? free / autos : 0) + between;
             }
             if (!s.wrap || (a == 0 && b == list.n)) tall = most(tall, inner);
             for (int i = a; i < b; i++) {
@@ -1147,7 +1225,7 @@ struct Layout {
         for (; t && *t && k < 2; ) {
             if (*t == '/') { k++; t++; continue; }
             if (startsWith(t, "span")) { spans[k] = true; t += 4; continue; }
-            if ((*t >= '0' && *t <= '9') || *t == '-') { bool minus = *t == '-'; if (minus) t++; int x = 0; bool any = false; while (*t >= '0' && *t <= '9') { x = least(x * 10 + *t++ - '0', 1000); any = true; } if (any) v[k] = minus ? count + 2 - x : x; continue; }
+            if ((*t >= '0' && *t <= '9') || *t == '-') { bool minus = *t == '-'; if (minus) t++; int x = 0; bool any = false; while (*t >= '0' && *t <= '9') { x = least(x * 10 + *t++ - '0', 1000); any = true; } if (any) v[k] = minus ? most(count + 2 - x, 1) : x; /* never before the first line */ continue; }
             size_t n = 0;
             while (t[n] && !isBlank(t[n]) && t[n] != '/') n++;
             if (columns && n) { v[k] = lineNamed(columns, t, n, ""); if (!v[k]) v[k] = lineNamed(columns, t, n, k ? "-end" : "-start"); if (!k && v[0] && !strlen(t + n)) v[1] = lineNamed(columns, t, n, "-end"); }
@@ -1251,6 +1329,7 @@ struct Layout {
             const Style& k = *c.n->style;
             int w = start[c.col + c.cols] - gapX - start[c.col], ml = k.margin[3].set ? k.margin[3].of(w) : 0, bw = usedWidth(c.n, w, isReplaced(c.n)), over = w - bw - margins(k, w);
             c.x = start[c.col] + ml + (over > 0 && !k.margin[3].set ? !k.margin[1].set ? over / 2 : over : 0);
+            if (s.rtl) c.x += x0 + x1 - 2 * start[c.col] - w;
             c.from = p.items.n;
             c.h = anyBox(c.n, c.x, top + k.margin[0].of(w), bw) + k.margin[0].of(w) + k.margin[2].of(w);
             c.to = p.items.n;
@@ -1281,12 +1360,14 @@ struct Layout {
         for (Elem* c = n->first; c; c = c->next) {
             if (!c->tag || c->style->display == D_NONE) continue;
             if (c->style->display == D_GROUP || c->tag == T_FORM) { if (!tooDeep()) { depth++; rowsOf(c, cells, until, row, rowNodes); depth--; } continue; }
-            if (c->style->display != D_ROW || *row > 20000) continue;
+            bool loose = c->style->display == D_CELL;  // cells without a row share one, for which their table stands in
+            if ((c->style->display != D_ROW && !loose) || *row > 20000) continue;
             Elem** r = rowNodes.add();
             if (!r) return;
-            *r = c;
+            *r = loose ? n : c;
             int col = 0;
-            for (Elem* k = c->first; k; k = k->next) {
+            for (Elem* k = loose ? c : c->first; k; k = k->next) {
+                if (loose) { if (k->tag && k->style->display != D_CELL && k->style->display != D_NONE) break; c = k; }
                 if (!k->tag || k->style->display == D_NONE || k->style->position == P_ABSOLUTE) continue;
                 while (col < until.n && until.at[col] > *row) col++; // taken by a cell from above
                 uint32_t cs = 1, rs = 1;
@@ -1303,7 +1384,8 @@ struct Layout {
             (*row)++;
         }
     }
-    void table(Elem* n, int x0, int x1) {
+    static bool isRow(const Elem* n) { return n->style->display == D_ROW; }
+    void table(Elem* n, int x0, int x1, int tall) { // tall: the height it was given, or -1
         const Style& s = *n->style;
         List<Child> cells;
         List<int> until;
@@ -1314,10 +1396,10 @@ struct Layout {
         int cols = until.n, gap = s.cellSpacing;
         // Anything that is not a row would be lost.
         if (!cols) { contents(n, x0, x1); cells.release(); until.release(); rowNodes.release(); return; }
-        int* memory = static_cast<int*>(kmallocAny(static_cast<size_t>(cols * 5 + rows * 2 + 4) * sizeof(int)));
+        int* memory = static_cast<int*>(kmallocAny(static_cast<size_t>(cols * 6 + rows * 2 + 4) * sizeof(int)));
         if (!memory) { cells.release(); until.release(); rowNodes.release(); return; }
-        memset(memory, 0, static_cast<size_t>(cols * 5 + rows * 2 + 4) * sizeof(int));
-        int *lo = memory, *hi = lo + cols, *wide = hi + cols, *part = wide + cols, *at = part + cols, *high = at + cols + 1, *topOf = high + rows;
+        memset(memory, 0, static_cast<size_t>(cols * 6 + rows * 2 + 4) * sizeof(int));
+        int *lo = memory, *hi = lo + cols, *wide = hi + cols, *part = wide + cols, *at = part + cols, *high = at + cols + 1, *topOf = high + rows, *said = topOf + rows; // said: it has a width of its own
         int space = W - gap * (cols + 1);
         for (int span = 1; span <= 100; span = span == 1 ? 2 : 101) for (int i = 0; i < cells.n; i++) { // single columns first
             Child& c = cells.at[i];
@@ -1327,6 +1409,7 @@ struct Layout {
             int min = c.n->minW, max = c.n->maxW;
             if (c.cols == 1) {
                 if (k.width.set && k.width.part) part[c.col] = most(part[c.col], k.width.part);
+                else if (k.width.set) said[c.col] = 1;
                 lo[c.col] = most(lo[c.col], min); hi[c.col] = most(hi[c.col], most(max, min));
                 continue;
             }
@@ -1353,8 +1436,10 @@ struct Layout {
         for (int j = 0; j < cols; j++) {
             if (sumHi <= space) {
                 int extra = space - sumHi, loose = 0;
-                for (int q = 0; q < cols; q++) if (!part[q]) loose += hi[q];
-                wide[j] = hi[j] + (loose ? part[j] ? 0 : static_cast<int>(static_cast<int64_t>(extra) * hi[j] / loose) : extra / cols);
+                for (int q = 0; q < cols; q++) if (!part[q] && !said[q]) loose += hi[q];
+                bool stays = part[j] || said[j];
+                if (!loose) { stays = part[j]; for (int q = 0; q < cols; q++) if (!part[q]) loose += hi[q]; }
+                wide[j] = hi[j] + (loose ? stays ? 0 : static_cast<int>(static_cast<int64_t>(extra) * hi[j] / loose) : extra / cols);
             } else if (sumLo >= space || sumHi == sumLo) wide[j] = lo[j];
             else wide[j] = lo[j] + static_cast<int>(static_cast<int64_t>(hi[j] - lo[j]) * (space - sumLo) / (sumHi - sumLo));
         }
@@ -1363,16 +1448,19 @@ struct Layout {
         int y = sp->y + gap, cell = 0;
         Frame* frames = static_cast<Frame*>(kmallocAny(static_cast<size_t>(rows + 1) * sizeof(Frame)));
         for (int r = 0; r < rows; r++) {
+            const bool made = !isRow(rowNodes.at[r]);
             const Style& q = *rowNodes.at[r]->style;
-            Frame f = frame(rowNodes.at[r]);
+            Frame f = {-1, -1, -1, -1};
+            if (!made) f = frame(rowNodes.at[r]);
             if (frames) frames[r] = f;
             topOf[r] = y;
-            rowNodes.at[r]->top = y;
-            high[r] = q.height.set && !q.height.part ? q.height.px : 0;
+            if (!made) rowNodes.at[r]->top = y;
+            high[r] = !made && q.height.set && !q.height.part ? q.height.px : 0;
             for (; cell < cells.n && cells.at[cell].row == r; cell++) {
                 Child& c = cells.at[cell];
                 c.x = at[c.col];
                 c.w = at[c.col + c.cols] - gap - at[c.col];
+                if (s.rtl) c.x = x0 + at[cols] - c.x - c.w;
                 c.from = p.items.n;
                 c.h = box(c.n, c.x, y, c.w, -1);
                 c.to = p.items.n;
@@ -1385,6 +1473,21 @@ struct Layout {
             }
             setFrame(f, q, x0 + gap, y, at[cols] - 2 * gap - x0, high[r]);
             y += high[r] + gap;
+        }
+        if (tall > y - sp->y && frames) { // the rows share what is left
+            int more = tall - (y - sp->y), loose = 0, given = 0, down = 0, i = 0;
+            for (int r = 0; r < rows; r++) if (!isRow(rowNodes.at[r]) || !rowNodes.at[r]->style->height.set) loose++;
+            for (int r = 0, k = 0; r < rows; r++) {
+                bool takes = !loose || !isRow(rowNodes.at[r]) || !rowNodes.at[r]->style->height.set;
+                int part2 = takes ? static_cast<int>(static_cast<int64_t>(more) * (k + 1) / (loose ? loose : rows)) - given : 0;
+                if (takes) k++;
+                topOf[r] += down; high[r] += part2;
+                if (isRow(rowNodes.at[r])) rowNodes.at[r]->top = topOf[r];
+                setFrame(frames[r], *rowNodes.at[r]->style, x0 + gap, topOf[r], at[cols] - 2 * gap - x0, high[r]);
+                for (; i < cells.n && cells.at[i].row == r; i++) if (down) move(cells.at[i].from, cells.at[i].to, 0, down);
+                given += part2; down = given;
+            }
+            y += more;
         }
         for (int i = 0; i < cells.n; i++) {
             Child& c = cells.at[i];
@@ -1426,7 +1529,9 @@ static void asShown(Page& p, List<Linked>& kept) {
     auto keep = [&](Elem* n) { Linked* k = kept.add(); if (k) *k = {n, n->parent, n->prev, n->next, n->first, n->last}; return k != nullptr; };
     for (int i = 0; i < p.shadows.n; i++) {
         Elem* h = p.shadows.at[i];
-        if (!h->style || h->style->display == D_NONE) continue;
+        const Elem* top = h;
+        while (const Elem* k = outer(top)) top = k;
+        if (top != p.html || !h->style || h->style->display == D_NONE) continue;
         for (Elem* s = h->first; s; s = s->next) if (s->slot && !keep(s)) return; // all first: a list is walked while it changes
         for (Elem* k = h->first, *next; k; k = next) {
             next = k->next;
@@ -1496,8 +1601,9 @@ void layoutPage(Page& p, int width) {
         if (bottom < 2000000) p.height = most(p.height, bottom);
         if (k.kind != I_BOX && k.kind != I_BACK && k.kind != I_CUT && right < width * 4) p.wide = most(p.wide, right);
     }
-    const Style &h = *p.html->style, &b = *p.body->style;
+    const Style &h = *p.html->style, &b = p.body && p.body->style ? *p.body->style : h; // scripts may take the body away
     uint32_t back = h.background >> 24 ? h.background : b.background;
+    p.bare = !(back >> 24);
     p.background = back >> 24 ? back | 0xFF000000 : 0xFFFFFFFF;
 }
 

@@ -416,6 +416,7 @@ static JsV typedSort(Vm& vm, Args& a) { // magic 1: into a new one
     TYPED_THIS;
     if (a[0] != UNDEF && !callable(a[0])) return jsThrow(vm, E_TYPE, "a function was expected");
     Obj* l = jsArray(vm, n);
+    Keep keep(l);
     for (uint32_t i = 0; i < n; i++) { JsV v = UNDEF; jsTypedGet(vm, o, i, &v); jsPush(vm, l, v); }
     if (vm.thrown) return UNDEF;
     JsV f = a[0];
@@ -474,7 +475,7 @@ static JsV intlCall(Vm& vm, Args& a) {
     switch (what) {
         case 0: { // resolvedOptions
             Obj* o = jsObject(vm);
-            if (isObj(opt)) { Buffer b; jsKeys(vm, objOf(opt), b, true, false); for (size_t i = 0; i < b.len; i += 8) { JsV k; memcpy(&k, b.data + i, 8); jsDefine(vm, o, k, jsGet(vm, opt, k)); } b.release(); }
+            if (isObj(opt)) { Keys b(vm); jsKeys(vm, objOf(opt), b, true, false); for (size_t i = 0; i < b.len; i += 8) { JsV k; memcpy(&k, b.data + i, 8); jsDefine(vm, o, k, jsGet(vm, opt, k)); } b.release(); }
             jsPut(vm, of(o), "locale", text(vm, "en-US"));
             if (kind == I_DATE) { jsPut(vm, of(o), "timeZone", text(vm, "UTC")); jsPut(vm, of(o), "calendar", text(vm, "gregory")); }
             jsPut(vm, of(o), "numberingSystem", text(vm, "latn"));

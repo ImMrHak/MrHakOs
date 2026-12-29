@@ -57,7 +57,7 @@ static bool readDesc(Vm& vm, JsV v, Desc* d) {
 static bool defineAll(Vm& vm, Obj* o, JsV from) {
     Obj* f = jsToObject(vm, from);
     if (!f) return false;
-    Buffer b;
+    Keys b(vm);
     jsKeys(vm, f, b, true, true);
     for (size_t i = 0; i < b.len && !vm.thrown; i += 8) {
         JsV k; memcpy(&k, b.data + i, 8);
@@ -74,7 +74,7 @@ static JsV listOf(Vm& vm, JsV v, int what) { // 0 keys, 1 values, 2 entries
     Obj* o = jsToObject(vm, v);
     if (!o) return UNDEF;
     Obj* r = jsArray(vm);
-    Buffer b;
+    Keys b(vm);
     jsKeys(vm, o, b, true, false);
     for (size_t i = 0; i < b.len && !vm.thrown; i += 8) {
         JsV k; memcpy(&k, b.data + i, 8);
@@ -98,7 +98,7 @@ static bool level(Vm& vm, Obj* o, bool freeze) { // seal, freeze
 }
 static bool isLevel(Vm& vm, Obj* o, bool frozen) {
     if (jsExtensible(vm, o)) return false;
-    Buffer b;
+    Keys b(vm);
     jsKeys(vm, o, b, true, true);
     bool yes = true;
     for (size_t i = 0; i < b.len && yes && !vm.thrown; i += 8) { JsV k; memcpy(&k, b.data + i, 8); Desc d; if (jsOwn(vm, o, k, &d) && (d.fl & P_CONFIG || (frozen && !(d.fl & P_ACCESSOR) && d.fl & P_WRITE))) yes = false; }
@@ -123,7 +123,7 @@ static const Item OBJECT[] = {
         for (int i = 1; i < a.n; i++) {
             if (isNullish(a.v[i])) continue;
             Obj* f = jsToObject(vm, a.v[i]);
-            Buffer b;
+            Keys b(vm);
             jsKeys(vm, f, b, true, true);
             for (size_t k = 0; k < b.len && !vm.thrown; k += 8) { JsV key; memcpy(&key, b.data + k, 8); Desc d; if (jsOwn(vm, f, key, &d) && d.fl & P_ENUM) { JsV v = jsGetFrom(vm, f, key, of(f)); if (!vm.thrown) jsPut(vm, of(o), key, v); } }
             b.release();
@@ -173,14 +173,14 @@ static const Item OBJECT[] = {
     {"getOwnPropertyDescriptors", 1, FN {
         Obj *o = jsToObject(vm, a[0]), *r = jsObject(vm);
         if (!o) return UNDEF;
-        Buffer b;
+        Keys b(vm);
         jsKeys(vm, o, b, true, true);
         for (size_t i = 0; i < b.len; i += 8) { JsV k; memcpy(&k, b.data + i, 8); Desc d; if (jsOwn(vm, o, k, &d)) jsDefine(vm, r, k, describe(vm, d)); }
         b.release();
         return of(r);
     }},
-    {"getOwnPropertyNames", 1, FN { Obj *o = jsToObject(vm, a[0]), *r = jsArray(vm); if (!o) return UNDEF; Buffer b; jsKeys(vm, o, b, true, false); for (size_t i = 0; i < b.len; i += 8) { JsV k; memcpy(&k, b.data + i, 8); jsPush(vm, r, isInt(k) ? of(jsString(vm, k)) : k); } b.release(); if (o->a == O_ARRAY || o->a == O_STRING) jsPush(vm, r, of(vm.at.length_)); return of(r); }},
-    {"getOwnPropertySymbols", 1, FN { Obj *o = jsToObject(vm, a[0]), *r = jsArray(vm); if (!o) return UNDEF; Buffer b; jsKeys(vm, o, b, false, true); for (size_t i = 0; i < b.len; i += 8) { JsV k; memcpy(&k, b.data + i, 8); if (isSym(k)) jsPush(vm, r, k); } b.release(); return of(r); }},
+    {"getOwnPropertyNames", 1, FN { Obj *o = jsToObject(vm, a[0]), *r = jsArray(vm); if (!o) return UNDEF; Keys b(vm); jsKeys(vm, o, b, true, false); for (size_t i = 0; i < b.len; i += 8) { JsV k; memcpy(&k, b.data + i, 8); jsPush(vm, r, isInt(k) ? of(jsString(vm, k)) : k); } b.release(); if (o->a == O_ARRAY || o->a == O_STRING) jsPush(vm, r, of(vm.at.length_)); return of(r); }},
+    {"getOwnPropertySymbols", 1, FN { Obj *o = jsToObject(vm, a[0]), *r = jsArray(vm); if (!o) return UNDEF; Keys b(vm); jsKeys(vm, o, b, false, true); for (size_t i = 0; i < b.len; i += 8) { JsV k; memcpy(&k, b.data + i, 8); if (isSym(k)) jsPush(vm, r, k); } b.release(); return of(r); }},
     {"getPrototypeOf", 1, FN { Obj* o = jsToObject(vm, a[0]); if (!o) return UNDEF; o = jsProtoOf(vm, o); return o ? of(o) : NUL; }},
     {"setPrototypeOf", 2, FN {
         if (!isObj(a[1]) && a[1] != NUL) return typeError(vm, "a prototype must be an object or null");
@@ -229,6 +229,7 @@ static const Item FUNCTION[] = {
         if (n > 100000) return jsThrow(vm, E_RANGE, "too many arguments");
         Obj* c = jsArray(vm, n);
         for (uint32_t i = 0; i < n; i++) { JsV v = at(vm, l, i); if (vm.thrown || !jsPush(vm, c, v)) return UNDEF; }
+        Keep keep(c);
         return jsCall(vm, a.self, a[0], c->elems, static_cast<int>(n));
     }},
     {"bind", 1, FN {
@@ -504,10 +505,11 @@ static int order(Vm& vm, JsV f, JsV x, JsV y) {
     Str *s = jsString(vm, x), *t = jsString(vm, y);
     return vm.thrown ? 0 : jsCompare(jsFlat(vm, s), jsFlat(vm, t));
 }
-bool jsSort(Vm& vm, JsV* v, uint32_t n, JsV f) { // stable; v must be reachable for the collector
+bool jsSort(Vm& vm, JsV* v, uint32_t n, JsV f) { // stable; the caller keeps the owner of v, see Keep
     if (n < 2) return true;
     Obj* other = jsArray(vm, n);
     if (vm.thrown) return false;
+    Keep keep(other);
     for (uint32_t i = 0; i < n; i++) other->elems[i] = UNDEF;
     other->elemN = other->arr.len = n;
     JsV *from = v, *to = other->elems;
@@ -534,6 +536,7 @@ bool jsSort(Vm& vm, JsV* v, uint32_t n, JsV f) { // stable; v must be reachable 
 static JsV sortInto(Vm& vm, Obj* o, uint32_t n, JsV f, Obj* into) {
     if (f != UNDEF && !callable(f)) return typeError(vm, "a function was expected");
     Obj* l = jsArray(vm, n < 1000000 ? n : 0);
+    Keep keep(l);
     uint32_t undefined = 0;
     for (uint32_t i = 0; i < n; i++) { if (o == into && !has(vm, o, i)) continue; JsV v = at(vm, o, i); if (vm.thrown) return UNDEF; if (v == UNDEF) undefined++; else jsPush(vm, l, v); }
     if (vm.thrown || !jsSort(vm, l->elems, l->elemN, f)) return UNDEF;
@@ -624,6 +627,7 @@ static const Item ARRAY_PROTO[] = {
         Obj* l = jsArray(vm, static_cast<uint32_t>(a.n) + 2);
         jsPush(vm, l, ofInt(0)); jsPush(vm, l, ofInt(0));
         for (int i = 0; i < a.n; i++) jsPush(vm, l, a.v[i]);
+        Keep keep(l);
         Args b = {a.self, l->elems, a.n + 2, UNDEF, a.callee};
         TRY(splice(vm, b));
         return jsGet(vm, a.self, of(vm.at.length_));
@@ -950,7 +954,7 @@ static JsV proxyNew(Vm& vm, Args& a) {
 #define TARGET if (!isObj(a[0])) return typeError(vm, "Reflect needs an object"); Obj* o = objOf(a[0])
 static const Item REFLECT[] = {
     {"apply", 3, FN { JsV args[2] = {a[1], a[2]}; Args b = {a[0], args, 2, UNDEF, a.callee}; if (isNullish(a[2])) return typeError(vm, "apply needs a list of arguments"); return FUNCTION[1].f(vm, b); }},
-    {"construct", 2, FN { uint32_t n = TRY(jsLength(vm, a[1])); Obj* l = jsArray(vm); for (uint32_t i = 0; i < n && isObj(a[1]); i++) { JsV v = TRY(at(vm, objOf(a[1]), i)); jsPush(vm, l, v); } if (a.n > 2 && (!isObj(a[2]) || !(objOf(a[2])->b & OF_NEW))) return typeError(vm, "new.target must be a class"); return jsNew(vm, a[0], l->elems, static_cast<int>(l->elemN), a[2]); }},
+    {"construct", 2, FN { uint32_t n = TRY(jsLength(vm, a[1])); Obj* l = jsArray(vm); Keep keep(l); for (uint32_t i = 0; i < n && isObj(a[1]); i++) { JsV v = TRY(at(vm, objOf(a[1]), i)); jsPush(vm, l, v); } if (a.n > 2 && (!isObj(a[2]) || !(objOf(a[2])->b & OF_NEW))) return typeError(vm, "new.target must be a class"); return jsNew(vm, a[0], l->elems, static_cast<int>(l->elemN), a[2]); }},
     {"defineProperty", 3, FN { TARGET; JsV k = TRY(jsKey(vm, a[1])); Desc d; if (!readDesc(vm, a[2], &d)) return UNDEF; return ofBool(jsDefineDesc(vm, o, k, d)); }},
     {"deleteProperty", 2, FN { TARGET; JsV k = TRY(jsKey(vm, a[1])); return ofBool(jsDelete(vm, o, k)); }},
     {"get", 2, FN { TARGET; JsV k = TRY(jsKey(vm, a[1])); return jsGetFrom(vm, o, k, a.n > 2 ? a[2] : a[0]); }},
@@ -961,7 +965,7 @@ static const Item REFLECT[] = {
     {"setPrototypeOf", 2, FN { TARGET; return ofBool(jsSetProto(vm, o, isObj(a[1]) ? objOf(a[1]) : nullptr)); }},
     {"isExtensible", 1, FN { TARGET; return ofBool(jsExtensible(vm, o)); }},
     {"preventExtensions", 1, FN { TARGET; return ofBool(jsPreventExtensions(vm, o)); }},
-    {"ownKeys", 1, FN { TARGET; Obj* r = jsArray(vm); Buffer b; jsKeys(vm, o, b, true, true); for (size_t i = 0; i < b.len; i += 8) { JsV k; memcpy(&k, b.data + i, 8); jsPush(vm, r, named(vm, k)); } b.release(); return of(r); }},
+    {"ownKeys", 1, FN { TARGET; Obj* r = jsArray(vm); Keys b(vm); jsKeys(vm, o, b, true, true); for (size_t i = 0; i < b.len; i += 8) { JsV k; memcpy(&k, b.data + i, 8); jsPush(vm, r, named(vm, k)); } b.release(); return of(r); }},
 };
 
 // ---------------------------------------------------------------------------
@@ -1062,7 +1066,7 @@ static JsV revive(Vm& vm, Obj* holder, JsV key, JsV f) {
     if (jsLowStack()) return jsThrow(vm, E_RANGE, "too much recursion");
     JsV v = TRY(jsGetFrom(vm, holder, key, of(holder)));
     if (isObj(v)) {
-        Buffer b;
+        Keys b(vm);
         jsKeys(vm, objOf(v), b, true, false);
         for (size_t i = 0; i < b.len && !vm.thrown; i += 8) {
             JsV k; memcpy(&k, b.data + i, 8);
@@ -1122,7 +1126,7 @@ struct Writer {
             first = !n;
         } else {
             put('{');
-            Buffer b;
+            Keys b(vm);
             if (only) b.append(only->elems, only->elemN * 8u); else jsKeys(vm, o, b, true, false);
             for (size_t i = 0; i < b.len && !vm.thrown; i += 8) {
                 JsV k; memcpy(&k, b.data + i, 8);

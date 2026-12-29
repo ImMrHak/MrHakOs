@@ -9,7 +9,18 @@
 // its parts (desktop.cpp, files.cpp) want from each other.
 namespace ui {
 
-static const uint32_t BAR = 0x11151D, TITLE = 0x1B212C, LINE = 0x2C3544, TEXT = 0xD5DCE6, SOFT = 0x8490A2, RED = 0xE5616B, GREEN = 0x7FCB7A, PANEL = 0x171C26, PICK = 0x2B5F95, BODY = 0x12161E;
+// The colours, by what they are for. There is a dark and a light set, and the accent
+// can be chosen; see lookSet().
+extern uint32_t BAR, TITLE, BODY, SIDE, FIELD, HOT, PANEL;  // surfaces: the bar, the head of a window, its inside, a list beside it, where one types, under the pointer, menus
+extern uint32_t LINE, EDGE, KNOB;                           // between things, around windows, the empty part of a switch or slider
+extern uint32_t STRONG, TEXT, SOFT, FAINT;                  // letters, from the clearest to those that cannot be chosen
+extern uint32_t ACCENT, PICK, PICK_HOT;                     // marks and lines; what is chosen and buttons, with white letters
+static const uint32_t WHITE = 0xFFFFFF, RED = 0xD9534F, RED_HOT = 0xE5655F, GREEN = 0x4FA66B, AMBER = 0xD99A2B;
+static const int ACCENTS = 5;
+extern bool g_dark;
+extern int g_accent;
+void lookSet(bool dark, int accent);
+uint32_t accentSample(int i);
 
 extern Vga* V;
 extern int W, H, U, F;                  // screen, scale, height of the letters
@@ -29,10 +40,10 @@ void panel(const Rect& r, int radius, uint32_t rgb); // with a thin edge
 void ring(int cx, int cy, int radius2, int thick2, uint32_t a, uint32_t b, int from = 0, int to = 1024);
 void cross(int cx, int cy, int s, uint32_t rgb);
 void shadow(const Rect& r);
-void logo(int cx, int cy, int size);
+void logo(int cx, int cy, int size, uint32_t rgb); // size: how wide
 void powerIcon(int cx, int cy, int size, uint32_t rgb);
 
-enum Size { NORMAL, LARGE, CLOCK };
+enum Size { NORMAL, BOLD, LARGE, CLOCK };
 int width(const char* t, Size s = NORMAL);
 int say(int x, int base, const char* t, uint32_t rgb, int limit = 1 << 20, Size s = NORMAL, int alpha = 255); // base: the line the letters stand on
 int smallText(int x, int base, const char* t, void (*dot)(int x, int y, int cover)); // null: only measure
@@ -40,7 +51,9 @@ void sayIn(int x, int base, const char* t, uint32_t rgb, int room); // too long:
 void center(const char* t, int cx, int base, uint32_t rgb, Size s = NORMAL, int alpha = 255);
 int baseIn(int y, int h);
 
-enum Icon : uint8_t { I_NONE, I_FOLDER, I_HOME, I_DOCS, I_DOWN, I_PICS, I_DESK, I_MUSIC, I_FILE, I_TEXT, I_IMAGE, I_SOUND, I_FILM, I_WEB, I_TERM, I_TASKS, I_TRASH, I_TRASHFULL, I_DRIVE, I_USER, I_TOOLS, ICONS };
+enum Icon : uint8_t { I_NONE, I_FOLDER, I_HOME, I_DOCS, I_DOWN, I_PICS, I_DESK, I_MUSIC, I_FILE, I_TEXT, I_IMAGE, I_SOUND, I_FILM, I_WEB, I_TERM, I_TASKS, I_TRASH, I_TRASHFULL, I_DRIVE, I_USER, I_TOOLS, I_CODE, I_EDIT,
+    G_LOGO, G_LOOK, G_SOUND, G_NET, G_SHIELD, G_MOUSE, G_CLOCK, G_USER, G_BOX, G_INFO, G_HOME, G_DESK, G_DOCS, G_DOWN, G_MUSIC, G_PICS, G_DRIVE, G_TRASH, G_FOLDER, G_PLAY, G_SAVE, G_FIND, G_PLUS, ICONS };
+void glyph(Icon which, int x, int y, int size, uint32_t rgb, int alpha = 255); // the G_ ones: signs in one colour
 void icon(Icon which, int x, int y, int size, int alpha = 255);
 
 // ---------------------------------------------------------------------------
@@ -56,6 +69,9 @@ extern bool g_animate;                  // windows and menus move
 void runInTerminal(const char* command);
 void openWeb(const char* address);
 void openFolder(const char* path);
+void openCode(const char* path);         // in the editor
+const char* clipText();                 // what was copied last
+void clipSet(const char* text, size_t n);
 void openPicture(const char* path);
 void nextWallpaper();
 bool wallpaperFrom(const char* path);
@@ -64,8 +80,10 @@ enum { ACT_END = 900 };                 // for a dialog: end the task chosen in 
 int themeCount();
 int themeNow();                         // -1: a picture
 const char* themeName(int i);
+bool paleWall();                        // the background behind the icons is light: dark names
 void themeSet(int i);
 void themeSample(int i, const Rect& r);
+void lookChange(bool dark, int accent);  // seen at once
 void letters(int step);                 // of the terminal: smaller, the usual size, larger
 void showAir();                         // the Wi-Fi panel
 void lockNow();
@@ -74,9 +92,9 @@ extern int g_pointerSpeed;              // apps.cpp
 extern bool g_swapButtons, g_holdMenu;
 
 // ---------------------------------------------------------------------------
-// apps.cpp: what is in the windows "Settings" and "Task manager"
+// apps.cpp: what is in the windows "Settings" and "Task manager"; the editor is in code.cpp
 // ---------------------------------------------------------------------------
-enum AppKind { APP_SETTINGS, APP_TASKS };
+enum AppKind { APP_SETTINGS, APP_TASKS, APP_CODE };
 void appDraw(AppKind app, const Rect& c, int hot);
 int appAt(AppKind app, const Rect& c, int x, int y); // the control there, 0: none
 void appPress(AppKind app, const Rect& c, int x, int y);
@@ -85,6 +103,18 @@ void appWheel(AppKind app, int by);
 void appKey(AppKind app, char k);
 void appClosed(AppKind app);
 void endChosen();
+
+// ---------------------------------------------------------------------------
+// code.cpp: MrHakEditor
+// ---------------------------------------------------------------------------
+void codeOpen(const char* path);       // a folder: shown at the side
+void codeDraw(const Rect& c, int hot);
+int codeAt(const Rect& c, int x, int y);
+void codePress(const Rect& c, int x, int y);
+void codeDrag(const Rect& c, int x, int y);
+void codeWheel(int by);
+void codeKey(char k);
+bool codeFile(const char* name);        // a program or something like it, by its ending
 
 void lookAgain();                       // files changed: every open folder shows it
 

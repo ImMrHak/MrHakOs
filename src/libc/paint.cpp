@@ -6,15 +6,18 @@
 // letters are in 1/256 pixel.
 struct OutlineGlyph { uint16_t code, offset, advance; };
 #include "font_web.inc"
+#include "font_more.inc"
 
 struct Font { const OutlineGlyph* list; const uint8_t* data; int count; };
-static const Font FONTS[3] = {
+static const Font FONTS[4] = {
     {SANS_G, SANS, sizeof(SANS_G) / sizeof(SANS_G[0])},
     {SANS_BOLD_G, SANS_BOLD, sizeof(SANS_BOLD_G) / sizeof(SANS_BOLD_G[0])},
     {MONO_G, MONO, sizeof(MONO_G) / sizeof(MONO_G[0])},
+    {MORE_G, MORE, sizeof(MORE_G) / sizeof(MORE_G[0])}, // other scripts, for all faces
 };
 static const Font& fontOf(int face) { return FONTS[face & F_MONO ? 2 : face & F_BOLD ? 1 : 0]; }
-static uint16_t g_quick[3][256]; // code to place in the list + 1
+static const Font& homeOf(const Font& f, const OutlineGlyph* o) { return o >= MORE_G && o < MORE_G + FONTS[3].count ? FONTS[3] : f; }
+static uint16_t g_quick[4][256]; // code to place in the list + 1
 
 static const OutlineGlyph* glyphOf(const Font& f, uint32_t c) {
     if (c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x3000) c = ' ';
@@ -34,6 +37,7 @@ static int advanceOf(const Font& f, uint32_t c, int size, const OutlineGlyph** g
     *g = nullptr;
     if (isInvisible(c)) return 0;
     *g = glyphOf(f, c);
+    if (!*g && c >= 0x250) *g = glyphOf(FONTS[3], c);
     if (!*g && c > 0x2000) { // one that looks much the same
         static const uint16_t ALIKE[][2] = {{0x276E, 0x2039}, {0x276F, 0x203A}, {0x2770, 0x2039}, {0x2771, 0x203A}, {0x2715, 0xD7}, {0x2716, 0xD7}, {0x2A2F, 0xD7}, {0x2795, '+'}, {0x2796, 0x2013}, {0x2011, '-'}, {0x2012, 0x2013}, {0x2015, 0x2014}, {0x2024, '.'}, {0x22C5, 0xB7}, {0x2219, 0xB7}, {0x30FB, 0xB7}, {0x2215, '/'}, {0x2044, '/'}, {0x2216, '\\'}, {0x2223, '|'}, {0x2758, '|'}, {0xFF5C, '|'}};
         for (const uint16_t* k : ALIKE) if (k[0] == c) *g = glyphOf(f, k[1]);
@@ -65,9 +69,111 @@ struct Walk {
         return false;
     }
 };
+
+// ---- Scripts that run from right to left ----
+bool hasRtl(const char* t, size_t n) { // Hebrew and Arabic, by their first byte
+    for (size_t i = 0; i < n; i++) if (static_cast<uint8_t>(t[i]) >= 0xD6) { uint8_t c = static_cast<uint8_t>(t[i]); if (c <= 0xDB || (c == 0xEF && i + 1 < n && static_cast<uint8_t>(t[i + 1]) >= 0xAC && static_cast<uint8_t>(t[i + 1]) < 0xBC)) return true; }
+    return false;
+}
+static bool isMark(uint32_t c) { return (c >= 0x64B && c <= 0x65F) || c == 0x670 || (c >= 0x6D6 && c <= 0x6DC) || (c >= 0x6DF && c <= 0x6E8) || (c >= 0x610 && c <= 0x61A) || (c >= 0x591 && c <= 0x5C7 && c != 0x5BE); }
+static int strongOf(uint32_t c) { // 1 to the left, 2 to the right, 3 a digit, 0 takes after its neighbours
+    if ((c >= 0x660 && c <= 0x669) || (c >= 0x6F0 && c <= 0x6F9) || (c >= '0' && c <= '9')) return 3;
+    if ((c >= 0x5BE && c <= 0x7FF && c != 0x60C && (c < 0x66A || c > 0x66D)) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF)) return 1;
+    return (c | 32) >= 'a' && (c | 32) <= 'z' ? 2 : c < 0xC0 || c == 0xD7 || c == 0xF7 || (c >= 0x2000 && c < 0x2C00) || (c >= 0x3000 && c < 0x3004) || c == 0x60C || (c >= 0x66A && c <= 0x66D) ? 0 : 2;
+}
+int textSide(const char* t, size_t n) { // of its first letter: 1 to the left, 2 to the right, 0 has none
+    for (const char* end = t + n; t < end;) { int k = strongOf(nextChar(t, end)); if (k == 1 || k == 2) return k; }
+    return 0;
+}
+static uint32_t formsOf(uint32_t c, int* count) { // the first joined form of a letter: alone, at the end, at the beginning, in the middle
+    static const uint8_t COUNT[41] = {1, 2, 2, 2, 2, 4, 2, 4, 2, 4, 4, 4, 4, 4, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 2, 2, 4};
+    static const uint16_t OTHER[][3] = {{0x671, 0xFB50, 2}, {0x679, 0xFB66, 4}, {0x67E, 0xFB56, 4}, {0x686, 0xFB7A, 4}, {0x688, 0xFB88, 2}, {0x691, 0xFB8C, 2}, {0x698, 0xFB8A, 2}, {0x6A4, 0xFB6A, 4}, {0x6A9, 0xFB8E, 4},
+        {0x6AD, 0xFBD3, 4}, {0x6AF, 0xFB92, 4}, {0x6BA, 0xFB9E, 2}, {0x6BE, 0xFBAA, 4}, {0x6C1, 0xFBA6, 4}, {0x6CC, 0xFBFC, 4}, {0x6D2, 0xFBAE, 2}};
+    *count = 0;
+    if (c >= 0x621 && c <= 0x64A) {
+        if (c == 0x640) { *count = 5; return c; } // the line between letters
+        uint32_t at = 0xFE80;
+        for (uint32_t k = 0x621; k < c; k++) at += k == 0x640 ? 0 : COUNT[k - 0x621 - (k > 0x640)];
+        *count = COUNT[c - 0x621 - (c > 0x640)];
+        return *count ? at : c;
+    }
+    for (const uint16_t* k : OTHER) if (k[0] == c) { *count = k[2]; return k[1]; }
+    return c;
+}
+static const int ROW = 1024;
+static uint32_t g_row[ROW];
+static uint8_t g_level[ROW];
+// The next piece of the text as it is shown from left to right. base: 0 the text as a whole runs to the right, 1 to the left, -1 as its first letter says.
+static int arranged(Walk& w, int base) {
+    int n = 0;
+    uint32_t c;
+    while (n < ROW && w.next(&c)) if (!isMark(c)) g_row[n++] = c;
+    // Letters join. A left neighbour in the text is one to the right on the screen.
+    bool open = false; // the one before reaches out to this one
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        c = g_row[i];
+        int forms, after = 0;
+        uint32_t first = formsOf(c, &forms);
+        if (i + 1 < n) { if (g_row[i + 1] == 0x200D) after = 2; else formsOf(g_row[i + 1], &after); }
+        if (c == 0x644 && i + 1 < n && (g_row[i + 1] == 0x622 || g_row[i + 1] == 0x623 || g_row[i + 1] == 0x625 || g_row[i + 1] == 0x627)) { // lam and alef are one sign
+            uint32_t a = g_row[++i];
+            g_row[k++] = (a == 0x622 ? 0xFEF5 : a == 0x623 ? 0xFEF7 : a == 0x625 ? 0xFEF9 : 0xFEFB) + open;
+            open = false;
+            continue;
+        }
+        if (forms >= 4 && forms < 5) { bool on = after >= 2; g_row[k++] = first + (open ? on ? 3 : 1 : on ? 2 : 0); open = true; }
+        else if (forms == 2) { g_row[k++] = first + open; open = false; }
+        else { g_row[k++] = first; open = forms == 5 || c == 0x200D; }
+    }
+    n = k;
+    // Which way each part runs: even levels to the right, odd ones to the left.
+    if (base < 0) { base = 0; for (int i = 0; i < n; i++) { int s = strongOf(g_row[i]); if (s == 1 || s == 2) { base = s == 1; break; } } }
+    const uint8_t right = base ? 2 : 0;
+    int last = base ? 1 : 2;
+    for (int i = 0; i < n; i++) {
+        int s = strongOf(g_row[i]);
+        if (s == 1 || s == 2) last = s;
+        if (!s && i && i + 1 < n && (g_row[i] == '.' || g_row[i] == ',' || g_row[i] == ':' || g_row[i] == '/') && strongOf(g_row[i - 1]) == 3 && strongOf(g_row[i + 1]) == 3) s = 3;
+        g_level[i] = s == 1 ? 1 : s == 2 ? right : s == 3 ? (last == 1 ? 2 : right) : 9;
+    }
+    for (int i = 0, e; i < n; i = e) {
+        for (e = i + 1; e < n && (g_level[e] == 9) == (g_level[i] == 9); e++) {}
+        if (g_level[i] != 9) continue;
+        int a = i ? g_level[i - 1] : base, b = e < n ? g_level[e] : base;
+        if (a == 2 && !base) a = 1; // digits among such letters count as theirs
+        if (b == 2 && !base) b = 1;
+        for (int j = i; j < e; j++) g_level[j] = static_cast<uint8_t>(a == b ? a : base);
+    }
+    static const char PAIRS[] = "()[]{}<>";
+    for (int i = 0; i < n; i++) if (g_level[i] == 1) {
+        if (g_row[i] < 128) { for (int j = 0; j < 8; j++) if (static_cast<uint32_t>(PAIRS[j]) == g_row[i]) { g_row[i] = static_cast<uint32_t>(PAIRS[j ^ 1]); break; } }
+        else if (g_row[i] == 0xAB || g_row[i] == 0xBB) g_row[i] ^= 0xAB ^ 0xBB;
+    }
+    for (int level = 2; level; level--) for (int i = 0, e; i < n; i = e) {
+        e = i + 1;
+        if (g_level[i] < level) continue;
+        while (e < n && g_level[e] >= level) e++;
+        for (int a = i, b = e - 1; a < b; a++, b--) { uint32_t t = g_row[a]; g_row[a] = g_row[b]; g_row[b] = t; uint8_t v = g_level[a]; g_level[a] = g_level[b]; g_level[b] = v; }
+    }
+    return n;
+}
+// Steps through what is to be drawn, left to right.
+struct Shown {
+    Walk w;
+    int base, n = 0, i = 0;
+    bool turns;
+    Shown(const char* t, size_t len, bool pre, int way) : w(t, len, pre), base(way), turns(way == 1 || hasRtl(t, len)) {}
+    bool next(uint32_t* c) {
+        if (!turns) return w.next(c);
+        if (i == n) { n = arranged(w, base); i = 0; if (!n) return false; }
+        *c = g_row[i++];
+        return true;
+    }
+};
 int textWidth(const char* t, size_t n, int size, int face, bool pre) {
     const Font& f = fontOf(face);
-    Walk w(t, n, pre);
+    Shown w(t, n, pre, 0);
     uint32_t c;
     int64_t x = 0;
     const OutlineGlyph* g;
@@ -339,12 +445,12 @@ static void drawBorder(Surface& s, const Clip& c, int x, int y, int w, int h, in
     corners(0, le, h - low, h, false, true);
     corners(w - re, w, h - low, h, false, false);
 }
-void drawText(Surface& s, const Clip& bounds, int x, int base, const char* t, size_t n, int size, int face, uint32_t rgb, bool pre) {
+void drawText(Surface& s, const Clip& bounds, int x, int base, const char* t, size_t n, int size, int face, uint32_t rgb, bool pre, int way) {
     uint32_t part = rgb >> 24 && rgb >> 24 != 255 ? (rgb >> 24) + (rgb >> 31) : 256; // of its strength
     Clip c = inside(s, bounds);
     if (base + size / 2 + 2 < c.y0 || base - size - size / 4 - 2 > c.y1) return;
     const Font& f = fontOf(face);
-    Walk w(t, n, pre);
+    Shown w(t, n, pre, way);
     uint32_t k;
     int64_t pen = static_cast<int64_t>(x) * 256;
     while (w.next(&k)) {
@@ -355,7 +461,7 @@ void drawText(Surface& s, const Clip& bounds, int x, int base, const char* t, si
         if (!adv || k == ' ' || k == 0xA0 || (pen >> 8) + size < c.x0) continue;
         if ((at >> 8) - size > c.x1) break;
         at += 32;
-        const Glyph* g = rendered(f, o, k, size, face, static_cast<int>(at >> 6 & 3));
+        const Glyph* g = rendered(homeOf(f, o), o, k, size, face, static_cast<int>(at >> 6 & 3));
         if (!g || !g->cov) continue;
         int gx = static_cast<int>(at >> 8) + g->x, gy = base + g->y;
         int x0 = gx < c.x0 ? c.x0 - gx : 0, x1 = gx + g->w > c.x1 ? c.x1 - gx : g->w;
@@ -366,12 +472,25 @@ void drawText(Surface& s, const Clip& bounds, int x, int base, const char* t, si
         }
     }
 }
+void textDots(int x, int base, const char* t, size_t n, int size, int face, void (*dot)(void* to, int x, int y, int cover), void* to) {
+    const Font& f = fontOf(face);
+    Shown w(t, n, true, -1);
+    uint32_t k;
+    int64_t pen = static_cast<int64_t>(x) * 256 + 32;
+    while (w.next(&k)) {
+        const OutlineGlyph* o;
+        int adv = advanceOf(f, k, size, &o);
+        const Glyph* g = adv && k != ' ' && k != 0xA0 ? rendered(homeOf(f, o), o, k, size, face, static_cast<int>(pen >> 6 & 3)) : nullptr;
+        if (g && g->cov) for (int j = 0; j < g->h; j++) for (int i = 0; i < g->w; i++) if (int v = g->cov[j * g->w + i]) dot(to, static_cast<int>(pen >> 8) + g->x + i, base + g->y + j, v);
+        pen += adv;
+    }
+}
 int glyphPath(uint32_t c, int face, GlyphPoint* out, int most, int* step) {
     const Font& f = fontOf(face);
     const OutlineGlyph* o;
     *step = advanceOf(f, c, 4096, &o) / 256;
     if (!o || !most) return 0;
-    const uint8_t* d = f.data + o->offset;
+    const uint8_t* d = homeOf(f, o).data + o->offset;
     int x = 0, y = 0, count = 0;
     for (int contours = *d++; contours > 0; contours--) {
         int n = *d++;
@@ -533,7 +652,7 @@ static bool sameLetters(const char* t, const char* small, size_t n) { for (size_
 static const uint32_t GREYS[4] = {0xFF808080, 0xFF808080, 0xFF808080, 0xFF808080}; // the style went away meanwhile
 void paintPage(const Page& p, Surface& s, int left, int top, const Clip& view, const Elem* focus) {
     Clip v = inside(s, view);
-    fillRect(s, v, v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0, p.background | 0xFF000000);
+    if (!p.inFrame || !p.bare) fillRect(s, v, v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0, p.background | 0xFF000000);
     int dx = view.x0 - left, dy = view.y0 - top;
     for (int i = 0; i < p.order.n; i++) {
         const Item& k = p.items.at[p.order.at[i]];
@@ -563,19 +682,20 @@ void paintPage(const Page& p, Surface& s, int left, int top, const Clip& view, c
             case I_BORDER: {
                 uint32_t color[4];
                 for (int q = 0; q < 4; q++) color[q] = faded(k.node->style ? k.node->style->borderColor[q] : GREYS[q], k.alpha);
-                drawBorder(s, c, x, y, k.w, k.h, k.radius, k.edge, color); if (k.node == focus) { const uint32_t f[4] = {FOCUS, FOCUS, FOCUS, FOCUS}; const uint8_t e[4] = {2, 2, 2, 2}; drawBorder(s, c, x, y, k.w, k.h, k.radius, e, f); } break; }
+                drawBorder(s, c, x, y, k.w, k.h, k.radius, k.edge, color); if (k.node == focus && !k.node->framed) { const uint32_t f[4] = {FOCUS, FOCUS, FOCUS, FOCUS}; const uint8_t e[4] = {2, 2, 2, 2}; drawBorder(s, c, x, y, k.w, k.h, k.radius, e, f); } break; }
             case I_TEXT: {
                 if (p.find && *p.find) {
                     size_t n = strlen(p.find);
                     for (size_t q = 0; q + n <= k.len; q++) if (sameLetters(k.text + q, p.find, n)) { int a = textWidth(k.text, q, k.size, k.face, k.radius), b = textWidth(k.text, q + n, k.size, k.face, k.radius); drawBox(s, c, x + a - 1, y, b - a + 2, k.h, 2, 0xFFFFD84D); q += n - 1; }
                 }
-                drawText(s, c, x, y + k.base, k.text, k.len, k.size, k.face, faded(0xFF000000 | k.color, k.alpha), k.radius);
+                drawText(s, c, x, y + k.base, k.text, k.len, k.size, k.face, faded(0xFF000000 | k.color, k.alpha), k.radius, k.edge[0]);
                 int thick = k.size / 14 > 0 ? k.size / 14 : 1;
                 if (k.lines & F_UNDER) fillRect(s, c, x, y + k.base + 1 + k.size / 12, k.w, thick, faded(0xFF000000 | k.color, k.alpha));
                 if (k.lines & F_STRIKE) fillRect(s, c, x, y + k.base - k.size * 3 / 10, k.w, thick, faded(0xFF000000 | k.color, k.alpha));
                 break;
             }
             case I_IMAGE:
+                if (k.node->framed) { if (p.paintFrame) p.paintFrame(p.frameOwner, k, s, both(c, {x, y, x + k.w, y + k.h}), x, y); break; }
                 if (k.node->image) { drawPicture(s, c, x, y, k.w, k.h, *k.node->image, k.radius, k.alpha); break; }
                 if (k.w > 32 && k.h > 20 && k.node->tag == T_IMG) { // a missing icon needs no frame
                     static const uint8_t THIN[4] = {1, 1, 1, 1};

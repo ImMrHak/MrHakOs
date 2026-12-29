@@ -123,7 +123,7 @@ struct Maker {
         if (is("P", "Punctuation") || is("Po", "Other_Punctuation") || is("Pd", "Dash_Punctuation") || is("Ps", "Open_Punctuation") || is("Pe", "Close_Punctuation") || is("Pi", "Pf") || is("Pc", "Connector_Punctuation")) { putAll(s, PUNCT, not_); return; }
         if (is("S", "Symbol") || is("So", "Sc") || is("Sm", "Sk")) { putAll(s, SIGNS, not_); return; }
         if (is("M", "Mark") || is("Mn", "Nonspacing_Mark") || is("Mc", "Spacing_Mark") || is("Me", "Enclosing_Mark")) { putAll(s, MARKS, not_); return; }
-        if (is("Extended_Pictographic", "Emoji_Presentation") || is("Emoji", "RGI_Emoji")) { putAll(s, PICTURES, not_); return; }
+        if (is("Extended_Pictographic", "Emoji_Presentation") || is("Emoji", "RGI_Emoji") || is("ExtPict", "EPres") || is("Emoji_Modifier_Base", "EBase")) { putAll(s, PICTURES, not_); return; }
         if (is("Z", "Separator") || is("Zs", "White_Space")) { kind(s, not_ ? 'S' : 's'); return; }
         if (is("Any", "Any")) { if (!not_) put(s, 0, 0x10FFFF); return; }
         if (is("ASCII", "ASCII")) { if (not_) put(s, 128, 0x10FFFF); else put(s, 0, 127); return; }
@@ -136,9 +136,14 @@ struct Maker {
         }
         if (is("ID_Continue", "XID_Continue")) { if (!not_) { putAll(s, LETTERS, false); putAll(s, DIGITS, false); putAll(s, MARKS, false); put(s, '_', '_'); } return; }
         if (is("Cc", "Control")) { static const Range C[] = {{0, 31}, {127, 159}}; putAll(s, C, not_); return; }
+        if (is("Default_Ignorable_Code_Point", "DI") || is("Cf", "Format")) { static const Range C[] = {{0xAD, 0xAD}, {0x34F, 0x34F}, {0x61C, 0x61C}, {0x115F, 0x1160}, {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x200B, 0x200F}, {0x202A, 0x202E}, {0x2060, 0x206F}, {0x3164, 0x3164}, {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFF8}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A}, {0xE0000, 0xE0FFF}}; putAll(s, C, not_); return; }
+        if (is("Regional_Indicator", "RI")) { static const Range C[] = {{0x1F1E6, 0x1F1FF}}; putAll(s, C, not_); return; }
+        if (is("Emoji_Modifier", "EMod")) { static const Range C[] = {{0x1F3FB, 0x1F3FF}}; putAll(s, C, not_); return; }
+        if (is("Emoji_Component", "EComp")) { static const Range C[] = {{'#', '#'}, {'*', '*'}, {'0', '9'}, {0x200D, 0x200D}, {0x20E3, 0x20E3}, {0xFE0F, 0xFE0F}, {0x1F1E6, 0x1F1FF}, {0x1F3FB, 0x1F3FF}, {0xE0020, 0xE007F}}; putAll(s, C, not_); return; }
+        if (is("Hex_Digit", "ASCII_Hex_Digit") || is("AHex", "Hex")) { static const Range C[] = {{'0', '9'}, {'A', 'F'}, {'a', 'f'}}; putAll(s, C, not_); return; }
         for (auto& q : SCRIPTS) if (strcmp(v, q.name) == 0) { putAll(s, q.r, not_); return; }
         // Not known in detail: matches nothing, which serves pages better than an error.
-        if (k > 1 && name[0] >= 'A' && name[0] <= 'Z' && (v != name || k == 2 || (name[0] == 'E' && name[1] == 'm') || name[0] == 'R')) { if (not_) put(s, 0, 0x10FFFF); return; }
+        if (k > 1 && name[0] >= 'A' && name[0] <= 'Z' && (v != name || k == 2 || (name[0] == 'E' && name[1] == 'm') || name[0] == 'R' || is("Math", "Dash") || is("Diacritic", "Ideographic") || is("Pattern_Syntax", "Pattern_White_Space") || is("Case_Ignorable", "Grapheme_Extend") || is("Grapheme_Base", "Variation_Selector") || is("Quotation_Mark", "Sentence_Terminal") || is("Changes_When_Lowercased", "Changes_When_Uppercased") || is("Unified_Ideograph", "Join_Control") || is("Assigned", "Co"))) { if (not_) put(s, 0, 0x10FFFF); return; }
         bad("unknown property");
     }
     int hex(int digits) { int v = 0; for (int i = 0; i < digits; i++) { uint32_t p = at + static_cast<uint32_t>(i); uint16_t c = p < n ? t[p] : 0; int d = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1; if (d < 0) return -1; v = v * 16 + d; } at += static_cast<uint32_t>(digits); return v; }

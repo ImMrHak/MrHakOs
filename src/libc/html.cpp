@@ -270,7 +270,7 @@ struct Builder {
         up();
         return true;
     }
-    void toBody() { if (at == p.head || at == p.html) { at = p.body; depth = 1; } }
+    void toBody() { if ((at == p.head || at == p.html) && p.body) { at = p.body; depth = 1; } }
     void text(const char* t, size_t n, bool decode) {
         if (!n) return;
         if (at == p.head || at == p.html) {
@@ -351,7 +351,7 @@ static const char* findEnd(const char* t, const char* end, const char* name) {
 static void startTag(Builder& b, Tag tag, Elem* n) { // what a new element ends without saying so
     Page& p = b.p;
     bool inHead = isOneOf(tag, T_TITLE, T_META, T_LINK, T_STYLE, T_SCRIPT, T_BASE, T_TEMPLATE) || (tag == T_NOSCRIPT && b.at == p.head);
-    if (!inHead && (b.at == p.head || b.at == p.html || (b.at->tag == T_NOSCRIPT && b.at->parent == p.head))) { b.at = p.body; b.depth = 1; }
+    if (!inHead && (b.at == p.head || b.at == p.html || (b.at->tag == T_NOSCRIPT && b.at->parent == p.head)) && p.body) { b.at = p.body; b.depth = 1; }
     if (endsParagraph(tag)) b.close(T_P, T_TD, T_TH, T_TABLE, T_BUTTON, T_CAPTION);
     switch (tag) {
         case T_LI: b.close(T_LI, T_UL, T_OL, T_MENU, T_DIR, T_TABLE); break;
@@ -398,6 +398,19 @@ void htmlParse(Page& p, const char* t, size_t len) {
 }
 static void parse(Builder& b, const char* t, const char* end) {
     Page& p = b.p;
+    auto comment = [&](const char* from, size_t n) {
+        if (!p.scripts || b.at == p.html) return;
+        Elem* c = b.add(b.at, T_COMMENT);
+        if (!c) return;
+        c->name = "#comment";
+        c->text = p.arena.copy(from, n);
+        if (c->text) c->len = static_cast<uint32_t>(n); else c->text = "";
+    };
+    auto odd = [&](const char* from) { // <?x>, <!x> and </ x> are comments too; templates mark their places that way
+        while (t < end && *t != '>') t++;
+        comment(from, static_cast<size_t>(t - from));
+        if (t < end) t++;
+    };
     while (t < end && !p.full) {
         const char* open = t;
         while (open < end && !(*open == '<' && open + 1 < end && (isLetter(open[1]) || open[1] == '/' || open[1] == '!' || open[1] == '?'))) open++;
@@ -405,19 +418,20 @@ static void parse(Builder& b, const char* t, const char* end) {
         if (open >= end) break;
         t = open + 1;
         if (*t == '!' || *t == '?') {
-            if (end - t >= 3 && t[1] == '-' && t[2] == '-') { // comment
+            if (*t == '!' && end - t >= 3 && t[1] == '-' && t[2] == '-') {
                 t += 3;
                 if (t < end && *t == '>') { t++; continue; }
                 const char* from = t;
                 while (t < end && !(t[0] == '-' && end - t >= 3 && t[1] == '-' && t[2] == '>')) t++;
-                if (p.scripts && b.at != p.html) if (Elem* c = b.add(b.at, T_COMMENT)) { c->name = "#comment"; c->text = p.arena.copy(from, static_cast<size_t>(t - from)); if (c->text) c->len = static_cast<uint32_t>(t - from); else c->text = ""; }
+                comment(from, static_cast<size_t>(t - from));
                 t = t < end ? t + 3 : end;
-            } else { while (t < end && *t != '>') t++; if (t < end) t++; }
+            } else if (*t == '!' && end - t > 7 && lowerChar(t[1]) == 'd' && lowerChar(t[2]) == 'o' && lowerChar(t[3]) == 'c') { while (t < end && *t != '>') t++; if (t < end) t++; }
+            else odd(*t == '?' ? t : t + 1);
             continue;
         }
         bool closing = *t == '/';
         if (closing) t++;
-        if (t < end && !isLetter(*t)) { while (t < end && *t != '>') t++; if (t < end) t++; continue; }
+        if (t < end && !isLetter(*t)) { if (*t == '>') t++; else odd(t); continue; }
         char name[128];
         uint32_t n = 0;
         while (t < end && !isBlank(*t) && *t != '>' && *t != '/') { if (n < 127) name[n++] = lowerChar(*t); t++; }
@@ -447,7 +461,7 @@ static void parse(Builder& b, const char* t, const char* end) {
         }
         if (tag == T_HTML || tag == T_BODY || tag == T_HEAD) {
             Elem* known = tag == T_HTML ? p.html : tag == T_BODY ? p.body : p.head;
-            t = readAttributes(p, t, end, known->attrs ? nullptr : known, &selfClosed);
+            t = readAttributes(p, t, end, known && !known->attrs ? known : nullptr, &selfClosed); // a script may have taken it away
             if (tag == T_BODY) b.toBody();
             continue;
         }
@@ -498,7 +512,7 @@ static void parse(Builder& b, const char* t, const char* end) {
                     c->len = static_cast<uint32_t>(m);
                 }
             }
-            if (tag == T_IFRAME) if (const char* src = attrOf(k, "src")) if (Elem* a = b.add(k, T_A)) { // never opened by itself
+            if (tag == T_IFRAME && !p.scripts) if (const char* src = attrOf(k, "src")) if (Elem* a = b.add(k, T_A)) { // never opened by itself
                 static const char LABEL[] = "Embedded page (not loaded): ";
                 size_t sl = strlen(src);
                 a->name = "a";

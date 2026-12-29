@@ -1,4 +1,5 @@
 #include <vga.hpp>
+#include <draw.hpp>
 #include <heap.hpp>
 #include <io.hpp>
 #include <string.hpp>
@@ -14,8 +15,8 @@ static uint32_t g_textLive[80 * 25], g_textShown[80 * 25]; // needs no heap
 
 // The first 16 colours; the rest of the 256 are computed.
 static const uint32_t PALETTE[16] = {
-    0x0E1218, 0xE5616B, 0x7FCB7A, 0xE3B65C, 0x5DA4F0, 0xBF83E8, 0x4FC4CF, 0xCBD3DE,
-    0x66707F, 0xFF7F88, 0x9BE896, 0xFFD27A, 0x86C0FF, 0xD9A5FF, 0x79E3EC, 0xFFFFFF,
+    0x141617, 0xE0645C, 0x74BD8B, 0xDDAE55, 0x6BA8E0, 0xC48BC9, 0x5FBDBB, 0xD6D7D5,
+    0x73787A, 0xF28880, 0x97D8AC, 0xF2CB7D, 0x93C3EE, 0xDDAAE1, 0x88DAD7, 0xFFFFFF,
 };
 static uint32_t colour(uint8_t n) {
     if (n < 16) return PALETTE[n];
@@ -445,6 +446,23 @@ void Vga::draw(int col, int row, uint32_t cell) {
             } else for (int px = 0; px < gw; px++) for (int k = 0; k < scale; k++, p += 3) {
                 p[0] = static_cast<uint8_t>(line[px]); p[1] = static_cast<uint8_t>(line[px] >> 8); p[2] = static_cast<uint8_t>(line[px] >> 16);
             }
+        }
+    }
+}
+void Vga::letter(int px, int py, uint32_t c, uint32_t rgb) {
+    if (!canvas || !g_glyphs) return;
+    const int gw = cellW / scale, gh = cellH / scale;
+    int g = glyphOf(c);
+    const bool drawn = c >= 0x2500 && c < 0x25A0 && shape(c, 0, 0, gw, gh) >= 0;
+    if (g < 0 && !drawn) g = glyphOf('?');
+    const uint8_t* bits = g_glyphs + (drawn ? 0 : g) * gw * gh;
+    for (int y = 0; y < cellH; y++) {
+        const int at = py + y;
+        if (at < clip.y || at >= clip.y + clip.h) continue;
+        uint32_t* line = canvas + static_cast<uint32_t>(at) * width;
+        for (int x = 0; x < cellW; x++) {
+            int v = drawn ? shape(c, x / scale, y / scale, gw, gh) : bits[y / scale * gw + x / scale];
+            if (v && px + x >= clip.x && px + x < clip.x + clip.w) line[px + x] = mix(line[px + x], rgb, v * 17);
         }
     }
 }

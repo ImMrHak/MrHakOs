@@ -93,7 +93,7 @@ static int sysIdentity(int argc, char** argv) {
     if (argc > 1) {
         if (strcmp(argv[1], "temp") == 0 || strcmp(argv[1], "perm") == 0 || strcmp(argv[1], "clear") == 0) {
             static const SubCommand MODES[] = {
-                {"temp", [](int, char**) { spoofSetTemporary(); out("Identity is temporary: a fresh one on every boot.\n"); return 0; }, true},
+                {"temp", [](int, char**) { spoofSetTemporary(); out("Identity: a new one at every start.\n"); return 0; }, true},
                 {"perm", [](int, char**) {
                     if (spoofSetPermanent()) out("Identity is permanent: stored on the disk and reused on every boot.\n");
                     else { err("sys identity: not possible here; this needs MrHakOS on its own disk image\n"); return 1; }
@@ -108,7 +108,7 @@ static int sysIdentity(int argc, char** argv) {
         out("usage: sys identity [temp|perm|clear]\n");
         out("  temp   fresh random identity on every boot (default)\n");
         out("  perm   store this identity on the disk and reuse it every boot\n");
-        out("  clear  erase the stored identity and go back to temporary\n");
+        out("  clear  erase the stored identity: a new one at every start\n");
         return 2;
     }
     const SystemSpoofProfile& p = getSpoofProfile();
@@ -117,7 +117,7 @@ static int sysIdentity(int argc, char** argv) {
     out(getSpoofMode() == SPOOF_MODE_PERMANENT
             ? "Stored on disk, so this exact identity comes back on every boot.\n"
             : "Made up by itself at every start. The whole system shows this one, never the real one.\n");
-    outLabel("Lifetime"); out("%s\n", getSpoofMode() == SPOOF_MODE_PERMANENT ? "permanent (stored on the disk)" : "temporary (fresh every boot)");
+    outLabel("Lifetime"); out("%s\n", getSpoofMode() == SPOOF_MODE_PERMANENT ? "permanent (stored on the disk)" : "new at every start");
     outLabel("Network card"); out("%s (what the network sees)\n", mac);
     outLabel("Computer"); out("%s %s, serial %s\n", p.manufacturer, p.product, p.serial);
     outLabel("UUID"); out("%s\n", p.uuid);
@@ -133,9 +133,8 @@ static int sysSecurity(int, char**) {
     outLabel("Kernel code"); out("%s\n", verifyKernelWx() ? "cannot be changed, and data cannot run (W^X enforced, checked now)" : "W^X NOT enforced");
     outLabel("Interrupts"); out("tables are %s\n", m.idtSealed ? "sealed" : "writable");
     outLabel("Processor"); out("write protection %s, no-execute %s, SMEP %s, SMAP %s, UMIP %s\n", m.writeProtectEnabled ? "on" : "off", m.nxEnabled ? "on" : "off", m.smepEnabled ? "on" : "off", m.smapEnabled ? "on" : "off", m.umipEnabled ? "on" : "off");
-    outLabel("Files"); out("only in memory; nothing is written to a disk\n");
     outLabel("Spoof"); out(getSpoofMode() == SPOOF_MODE_PERMANENT
-            ? "identity is permanent, stored on disk sector %u\n" : "identity is temporary; nothing is written to a disk\n", SPOOF_SECTOR);
+            ? "identity is permanent, stored on disk sector %u\n" : "identity is new at every start\n", SPOOF_SECTOR);
     return 0;
 }
 static int sysLog(int, char**) {
