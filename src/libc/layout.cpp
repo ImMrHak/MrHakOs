@@ -29,7 +29,7 @@ struct Flow {                                       // the lines of one box
     bool turns;                                     // not everything in this line runs to the right
     const Elem* lastText;                           // to continue its item
 };
-struct Waiting { Elem* n; int x, y; };
+struct Waiting { Elem* n; int x, y; uint16_t layer; };
 struct Track { int px, share, least; bool fits, range; };
 struct Context { uint16_t up; bool own; int32_t z; int rank; int place; }; // up: the stacking context around it; own: it is one itself
 struct Child { Elem* n; int w, min, h, from, to, x, y, col, row, cols, rows; };
@@ -56,6 +56,7 @@ struct Layout {
     List<Waiting> waiting;
     int depth = 0, lastBase = -1, work = 0;
     int16_t clip = -1;
+    bool asking = false; // how wide it would like to be: a share of a width that is not known yet does not count
     uint16_t layer = 0;
     List<Context> contexts;
     Elem* marker = nullptr;
@@ -288,11 +289,11 @@ struct Layout {
             if (!s.borderBox) { e = edges(s, base); v = s.padding[0].of(base) + s.padding[2].of(base) + s.border[0] + s.border[2]; }
         }
         bool img = n->tag == T_IMG || isDrawing(n) || isFilm(n);
-        int iw = s.width.set ? s.width.of(base) : -1, ih = high(s.height);
+        int iw = s.width.set && !(asking && s.width.part) ? s.width.of(base) : -1, ih = high(s.height);
         if (img && s.aspect && (iw >= 0 || ih >= 0) && !(s.aspectOwn && ownW && ownH)) { ownW = s.aspect; ownH = 1000; }
         if (iw >= 0) *w = iw + e; else if (ih >= 0 && img && ownH) *w = static_cast<int>(static_cast<int64_t>(ownW) * ih / ownH) + e; else *w = ownW + (img ? e : 0);
         int before = *w;
-        *w = limited(s, *w, base);
+        if (asking && s.maxWidth.part) *w = most(*w, s.minWidth.set ? s.minWidth.of(base) + e : 0); else *w = limited(s, *w, base);
         if (ih >= 0) *h = ih + v;
         else if (img && ownW) *h = static_cast<int>(static_cast<int64_t>(ownH) * (*w - e) / ownW) + v;
         else *h = ownH + (img ? v : 0);
@@ -407,11 +408,11 @@ struct Layout {
         int e = edges(s, 0), h;
         n->minW = n->maxW = e;
         if (isReplaced(n)) {
+            asking = true;
             sizeOf(n, 0, &n->maxW, &h);
-            if (isDrawing(n) && !s.width.set && !s.height.set && !attrOf(n, "width")) { n->minW = 0; return; }
-            if (s.width.set && s.width.part) { n->minW = 0; if (n->tag == T_IMG && n->image) n->maxW = most(n->maxW, zoomed(n->image->ownW)); }
-            else n->minW = n->maxW;
-            if (n->tag == T_IMG && s.maxWidth.set && s.maxWidth.part) { n->minW = 0; if (!n->maxW && n->image) n->maxW = zoomed(n->image->ownW); }
+            asking = false;
+            const bool open = isDrawing(n) && !s.width.set && !s.height.set && !attrOf(n, "width");
+            n->minW = open || (s.width.set && s.width.part) || (s.maxWidth.set && s.maxWidth.part) ? 0 : n->maxW;
             return;
         }
         if (const int by = byShape(s, 0); by >= 0) { n->minW = n->maxW = limited(s, by, 0); return; }
@@ -810,7 +811,7 @@ struct Layout {
             }
             c->top = sp->y;
             c->left = f.started ? f.x : f.x0;
-            if (s.position == P_ABSOLUTE) { if (Waiting* w = waiting.add()) *w = {c, f.started ? f.x : f.x0, sp->y + sp->plus - sp->minus}; continue; }
+            if (s.position == P_ABSOLUTE) { if (Waiting* w = waiting.add()) *w = {c, f.started ? f.x : f.x0, sp->y + sp->plus - sp->minus, layer}; continue; }
             if (s.side) { floating(f, c); continue; }
             if (s.display == D_CONTENTS) { if (!tooDeep()) { depth++; children(f, c); depth--; } continue; }
             if (isBlockLevel(s.display)) { endLine(f); if (!tooDeep()) { depth++; block(c, f.x0, f.x1); depth--; } continue; }
@@ -998,6 +999,7 @@ struct Layout {
     }
     // Boxes that lie somewhere in their nearest positioned parent.
     void place(int from, int x, int y, int w, int h, bool root = false) {
+        const uint16_t mine = layer;
         int keep = from, base = lastBase; // fixed ones go on to the root
         Inside in(*this, h);
         for (int i = from; i < waiting.n; i++) { // the list can grow
@@ -1005,6 +1007,7 @@ struct Layout {
             if (k.n->style->fixed && !root) { waiting.at[keep++] = k; continue; }
             const Style& s = *k.n->style;
             if (tooDeep()) break;
+            layer = k.layer;
             int start = p.items.n, ml = s.margin[3].set ? s.margin[3].of(w) : 0, mr = s.margin[1].set ? s.margin[1].of(w) : 0, bw;
             if (!s.width.set && s.inset[1].set && s.inset[3].set && !isReplaced(k.n)) bw = limited(s, w - s.inset[1].of(w) - s.inset[3].of(w) - ml - mr, w); else bw = usedWidth(k.n, w, true);
             int bx = s.inset[3].set ? x + s.inset[3].of(w) + ml : s.inset[1].set ? x + w - s.inset[1].of(w) - mr - bw : k.x + ml;
@@ -1017,6 +1020,7 @@ struct Layout {
         }
         waiting.n = least(waiting.n, keep);
         lastBase = base;
+        layer = mine;
     }
 
     // ---- Flexible rows and columns ----
@@ -1052,7 +1056,7 @@ struct Layout {
         wrapTexts(n);
         for (Elem* c = n->first; c; c = c->next) {
             if (!c->tag || c->style->display == D_NONE || list.n >= 3000) continue;
-            if (c->style->position == P_ABSOLUTE) { if (Waiting* w = waiting.add()) *w = {c, x0, sp->y}; continue; }
+            if (c->style->position == P_ABSOLUTE) { if (Waiting* w = waiting.add()) *w = {c, x0, sp->y, layer}; continue; }
             if (c->style->display == D_CONTENTS) { if (!tooDeep()) { depth++; collect(c, list, x0); depth--; } continue; }
             Child* k = list.add();
             if (!k) return false;
@@ -1450,10 +1454,24 @@ struct Layout {
         start[0] = x0;
         for (int j = 0; j < cols; j++) start[j + 1] = start[j] + t[j].px + gapX;
         int top = sp->y;
+        // Rows whose height is known before anything is in them: what is in them can be a share of that.
+        int early[SAID];
+        bool sure = H >= 0 && rows > 0 && rows <= SAID && said <= SAID;
+        {
+            int64_t all = 0;
+            int room = H - gapY * (most(rows, said) - 1);
+            const bool one = sure && !said && rows == 1 && !s.autoRows && s.content == AL_STRETCH; // a single row fills it
+            if (sure && !one && rows > said) sure = false;
+            for (int r = 0; sure && !one && r < said; r++) { if (rt[r].fits || rt[r].range) sure = false; else if (rt[r].share) all += rt[r].share; else room -= rt[r].px; }
+            for (int r = 0; sure && r < rows; r++) early[r] = one ? H : rt[r].share ? static_cast<int>(most(room, 0) * static_cast<int64_t>(rt[r].share) / all) : rt[r].px;
+        }
         for (int i = 0; i < list.n; i++) {
             Child& c = list.at[i];
             const Style& k = *c.n->style;
-            int w = start[c.col + c.cols] - gapX - start[c.col], ml = k.margin[3].set ? k.margin[3].of(w) : 0, across = k.selfAcross == AL_AUTO ? s.itemsAcross : k.selfAcross, bw = usedWidth(c.n, w, isReplaced(c.n) || across != AL_STRETCH), over = w - bw - margins(k, w);
+            int known = -1;
+            if (sure && c.row + c.rows <= rows) { known = gapY * (c.rows - 1); for (int j = 0; j < c.rows; j++) known += early[c.row + j]; }
+            Inside area(*this, known);
+            int w = start[c.col + c.cols] - gapX - start[c.col], ml = k.margin[3].set ? k.margin[3].of(w) : 0, across = k.selfAcross == AL_AUTO ? s.itemsAcross : k.selfAcross, bw = usedWidth(c.n, w, isReplaced(c.n) || across != AL_STRETCH || !k.margin[1].set || !k.margin[3].set), over = w - bw - margins(k, w);
             c.x = start[c.col] + ml + (over > 0 && !k.margin[3].set ? !k.margin[1].set ? over / 2 : over : 0);
             if (s.rtl) c.x += x0 + x1 - 2 * start[c.col] - w;
             if (over > 0 && k.margin[1].set && k.margin[3].set && across != AL_STRETCH) c.x = start[c.col] + ml + (across == AL_CENTER ? over / 2 : (across == AL_END) != s.rtl ? over : 0);
@@ -1501,6 +1519,8 @@ struct Layout {
             Child& c = list.at[i];
             const Style& k = *c.n->style;
             int tall = at[c.row + c.rows - 1] + height[c.row + c.rows - 1] - at[c.row], align = k.self == AL_AUTO ? s.items : k.self;
+            if (!k.margin[0].set) align = k.margin[2].set ? AL_END : AL_CENTER; // margins that take all that is left
+            else if (!k.margin[2].set) align = AL_START;
             move(c.from, c.to, 0, at[c.row] + (align == AL_CENTER ? (tall - c.h) / 2 : align == AL_END ? tall - c.h : 0));
             if (align == AL_STRETCH && !k.height.set && !k.aspect) stretch(c.from, c.to, c.n, tall - k.margin[0].px - k.margin[2].px);
         }

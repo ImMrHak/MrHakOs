@@ -72,6 +72,9 @@ void domMedia(Dom& d, Elem* n);             // its player has news
 bool domBack(Dom& d, int by);               // true: the page moves within its own history
 void domJump(Dom& d, const char* url);        // to another place of the same page, or a javascript: address
 bool domListens(const Dom& d, const char* type);  // false: surely nobody waits for this event
+// For the developer tools. domTry() runs what was typed there; chosen: is called $0 meanwhile. False: `out` says what went wrong.
+bool domTry(Dom& d, const char* text, Elem* chosen, Buffer& out);
+void domLook(Dom& d, Elem* n, const char* name, Buffer& out); // the value of a style as it is now
 bool domDead(const Dom& d);                 // stopped
 
 #endif

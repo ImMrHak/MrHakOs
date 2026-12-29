@@ -349,6 +349,7 @@ static bool processKeyboardScancode(uint8_t scancode) {
     if (alt_pressed && scancode == 0x0F && deskKey(DESK_SWITCH)) return false;        // Alt+Tab
     if (alt_pressed && scancode == 0x3E && deskKey(DESK_CLOSE)) return false;         // Alt+F4
     if (scancode == 0x3C && g_front == &g_deskKeys) { enqueueKey(static_cast<char>(KEY_NAME)); return true; } // F2
+    if (g_front->web && (scancode == 0x58 || (ctrl_pressed && shift_pressed && scancode == 0x17))) { enqueueKey(static_cast<char>(KEY_TOOLS)); return true; } // F12, Ctrl+Shift+I
     if (scancode == 0x3A) caps_lock = !caps_lock;
     if (scancode & 0x80) {
         return false;

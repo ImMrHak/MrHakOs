@@ -190,6 +190,8 @@ static Status startGrub(Handle self, BootServices* b, char why) {
 }
 
 // ---------------------------------------------------------------------------
+// The installer changes the last word when it puts this file on a hard disk (install.cpp).
+extern "C" { extern const char start_words[] __attribute__((used)); const char start_words[] = "mrhakos.uefi mrhakos.from=stick"; }
 static uint8_t g_map[65536] __attribute__((aligned(16)));
 static uint32_t* g_out;
 static void tag(uint32_t type, uint32_t size) { g_out[0] = type; g_out[1] = size; }
@@ -270,7 +272,9 @@ extern "C" EFI Status efi_main(Handle self, SystemTable* st) {
     info[-3] = static_cast<uint32_t>(room + 19 * PAGE);
     info[-2] = 0; // the memory map says that this is in use
     g_out = info + 2;
-    tag(1, 9); g_out[2] = 0; endTag(); // no options
+    const char* words = start_words;
+    asm volatile("" : "+r"(words)); // read it as it is in the file
+    tag(1, 8 + sizeof(start_words)); memcpy(g_out + 2, words, sizeof(start_words)); endTag();
     const ModeInfo* m = g->mode->info;
     tag(8, 38);
     memcpy(g_out + 2, &g->mode->base, 8);

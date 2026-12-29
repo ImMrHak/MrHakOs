@@ -1121,12 +1121,12 @@ class Window extends EventTarget { constructor() { super(); illegal(); } }
 tag(Window, 'Window');
 Object.setPrototypeOf(G, Window.prototype);
 handlers(G, EVENTS + ' afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pageshow popstate rejectionhandled storage unhandledrejection unload orientationchange');
-const con = {};
+const con = {}, TIMES = new Map(), COUNTS = new Map();
 for (const [k, c] of Object.entries({ log: 'l', info: 'l', debug: 'd', warn: 'w', error: 'e', trace: 'd', dir: 'l', table: 'l', group: 'l', groupCollapsed: 'l' })) con[k] = { [k](...a) {
-    if (typeof a[0] === 'string' && a[0].includes('%')) { let i = 1; const t = a[0].replace(/%[sdifoOc%]/g, m => m === '%%' ? '%' : i >= a.length ? m : m === '%c' ? (i++, '') : $.show(a[i++])); a.splice(0, i, t); }
+    if (typeof a[0] === 'string' && a[0].includes('%')) { let i = 1; const t = a[0].replace(/%[sdifoOc%]/g, m => m === '%%' ? '%' : i >= a.length ? m : m === '%c' ? (i++, '') : typeof a[i] === 'string' ? a[i++] : $.look(a[i++])); a.splice(0, i, t); }
     say(c, a);
 } }[k];
-Object.assign(con, { groupEnd: nothing, time: nothing, timeEnd: nothing, timeLog: nothing, timeStamp: nothing, count: nothing, countReset: nothing, clear: nothing, profile: nothing, profileEnd: nothing, assert(ok, ...a) { if (!ok) say('e', ['Assertion failed', ...a]); } });
+Object.assign(con, { groupEnd: nothing, time(n = 'default') { TIMES.set(String(n), performance.now()); }, timeEnd(n = 'default') { con.timeLog(n); TIMES.delete(String(n)); }, timeLog(n = 'default', ...a) { const t = TIMES.get(String(n)); if (t !== undefined) say('l', [n + ': ' + (performance.now() - t) + ' ms', ...a]); }, timeStamp: nothing, count(n = 'default') { n = String(n); COUNTS.set(n, (COUNTS.get(n) || 0) + 1); say('l', [n + ': ' + COUNTS.get(n)]); }, countReset(n = 'default') { COUNTS.delete(String(n)); }, clear: nothing, profile: nothing, profileEnd: nothing, assert(ok, ...a) { if (!ok) say('e', ['Assertion failed', ...a]); } });
 Object.defineProperty(con, Symbol.toStringTag, { value: 'console', configurable: true });
 if (!WORKER) Object.defineProperty(G, 'window', { value: G, enumerable: true });
 if (!WORKER) Object.defineProperty(G, 'top', { value: windowOf($.me[2]), enumerable: true });

@@ -329,6 +329,21 @@ What it cannot do:
 
 Its TLS looks different from Tor Browser's, so an attentive site can tell that you use MrHakOS. Nobody has audited it: if your safety depends on it, use Tor Browser.
 
+#### Developer tools
+
+Press **F12** or **Ctrl+Shift+I**, or click `</>` beside the address.
+
+| Tab | What it does |
+|---|---|
+| Console | Messages and errors of the page. Type JavaScript; `$0` is the chosen element |
+| Elements | The tree of the page with the styles of the chosen element. **Pick** chooses by pointing |
+| Network | What was loaded, with status, size and time |
+| Storage | Cookies and stored data |
+| Source | The page as it arrived |
+
+The panel lies over the page, so the page sees no change of its size, and it gets none of the keys or clicks that go
+to the panel. Code that you run yourself in the console can of course be noticed.
+
 ### Phone or USB adapter
 
 Connect an Android phone by cable and switch on **USB tethering**. The system uses it by itself while there is no cable and no Wi-Fi; `net` shows it. The phone may use Wi-Fi or mobile data. USB Ethernet adapters that speak a standard protocol (CDC-ECM or CDC-NCM) work too. iPhones do not: they need Apple's own pairing.
@@ -530,6 +545,25 @@ sudo dd if=bin/mrhakos-bootable.bin of=/dev/sdX bs=4M status=progress conv=fsync
 Do not write `bin/kernel.bin` to USB by itself: it is only the kernel payload and intentionally has no `0x55AA` boot-sector signature. Use `bin/mrhakos-grub.iso`, `bin/mrhakos.img`, or `bin/mrhakos-bootable.bin` instead.
 
 Use `scripts/build_iso_usb.sh` for an interactive script with safety checks (verifies you are targeting a whole disk, not a partition, and prompts for confirmation).
+
+### Install on a hard disk, and update
+
+On the welcome page you have the choice: type a name and a password for this session, **Skip**, or **Install on this
+computer**. The installer shows the disks, and you have to type `ERASE` before anything is written. **The whole disk is
+erased.** Then take the stick out and restart.
+
+| Command | |
+|---|---|
+| `mrhak` | Version, and how it was started |
+| `sudo mrhak disks` | The disks, and which version is on them |
+| `sudo mrhak install [DISK]` | Install; asks for the disk and for confirmation |
+| `sudo mrhak update [DISK]` | Get the newest version and save it on the disk. `--force` also takes an older one |
+
+- Only the system is on the disk. Everything you do stays in memory and is forgotten.
+- What was on the disk before is overwritten only where the system lies now. Special programs could still find old
+  files in the rest. Erase the disk with other tools first if that matters.
+- Updates are signed. A damaged or foreign one is refused, and nothing is changed.
+- If the power fails during an update, the computer starts the old or the new version, whichever was complete.
 
 ### USB Keyboard on Real Hardware
 

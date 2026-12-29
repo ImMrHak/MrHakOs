@@ -81,7 +81,7 @@ make run32-net
 When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 13.4  64-bit, 128M memory
+MrHakOS 14.0  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
@@ -854,3 +854,21 @@ MrHakOS is intended to behave more like a real Linux/Windows-style operating sys
 - [AMD64 Architecture Programmer's Manual](https://www.amd.com/en/support/tech-docs) — useful complement for 64-bit specifics
 - [Realtek RTL8139 Programming Guide](https://web.archive.org/web/20200416023534/http://www.cs.usfca.edu/~cruse/cs326f04/RTL8139_ProgrammersGuide.pdf) — datasheet for the QEMU NIC driver
 - [Writing a Simple Operating System from Scratch (Nick Blundell)](https://www.cs.bham.ac.uk/~exr/lectures/opsys/10_11/lectures/os-dev.pdf) — good starting point for bootloader + protected mode
+
+## Installed systems and updates
+
+`src/libc/install.cpp` writes them, `drives.cpp` (NVMe, AHCI) and `usb.cpp` (USB) move the sectors.
+A disk has two places of 96 MiB for the system, at sectors 2048 and 198656, and two for GRUB. An update goes to
+the place not in use, is read back and compared, and then one sector is written: the GPT header, or the boot
+sector on disks set up from a BIOS computer. Before that sector the old system counts, after it the new one.
+The version is in the serial number of the FAT partition (`4D48` and 1400 for 14.0).
+
+To publish an update, with the key that belongs to `UPDATE_KEY` in `install.cpp`:
+
+```bash
+make usb-image
+python3 scripts/make_update.py bin/mrhakos-usb.img KEY.pem OUTPUT_DIRECTORY   # needs python-cryptography
+```
+
+Attach `mrhakos.sys` and `mrhakos.sig` to the newest GitHub release. Keep the key out of the repository, and keep a
+copy: without it, installed systems accept no further updates.

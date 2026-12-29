@@ -43,7 +43,8 @@ enum SpecialKey {
     KEY_WORD_LEFT, KEY_WORD_RIGHT,             // Ctrl with an arrow
     KEY_BACK, KEY_FORWARD,                     // Alt with an arrow
     KEY_RESIZED,                               // the terminal has another size: draw again
-    KEY_NAME                                   // F2, only for the desktop
+    KEY_NAME,                                  // F2, only for the desktop
+    KEY_TOOLS                                  // F12, only for the browser
 };
 
 char getLastKey();

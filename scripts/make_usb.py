@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a USB stick image that starts in legacy BIOS and in UEFI mode.
 
-    make_usb.py OUTPUT LONGMODE_ELF KERNEL32_ELF UEFI_LOADER
+    make_usb.py OUTPUT LONGMODE_ELF KERNEL32_ELF UEFI_LOADER VERSION
 
 Needs grub-mkimage (GRUB with the i386-pc and x86_64-efi platforms), mtools and
 mkfs.vfat. No root, no mounting. GRUB_DIR names another GRUB module directory.
@@ -15,7 +15,8 @@ import tempfile
 
 SECTOR = 512
 START = 2048            # first sector of the FAT partition
-SECTORS = 256 * 2048    # whole image
+SLOT = 96 * 2048         # of the partition; src/libc/install.cpp knows this size and these places
+SECTORS = START + SLOT  # whole image; an update needs as much room again behind it
 MODULES = ("part_msdos part_gpt fat normal configfile multiboot2 video video_fb echo sleep boot ls "
            "reboot halt test font minicmd search search_fs_file cpuid keystatus").split()
 
@@ -27,14 +28,15 @@ set timeout_style=hidden
 set timeout=0
 if [ "$grub_platform" = efi ]; then set timeout_style=menu; set timeout=5; fi
 if keystatus --shift; then set timeout_style=menu; set timeout=-1; fi
+if [ "$grub_platform" = efi ]; then set way=mrhakos.uefi; else set way=mrhakos.bios; fi
 if cpuid -l; then set kernel=new64; else set kernel=new32; fi
 menuentry "MrHakOS" {
- multiboot2 /boot/$kernel.elf
+ multiboot2 /boot/$kernel.elf $way mrhakos.from=stick
  set gfxpayload=auto
  boot
 }
 menuentry "MrHakOS, safe start (no USB, no network, simple screen)" {
- multiboot2 /boot/$kernel.elf mrhakos.nousb mrhakos.nonet
+ multiboot2 /boot/$kernel.elf mrhakos.nousb mrhakos.nonet $way mrhakos.from=stick
  set gfxpayload=1024x768x32,auto
  boot
 }
@@ -42,7 +44,7 @@ menuentry "MrHakOS, safe start (no USB, no network, simple screen)" {
 
 
 def main():
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 6:
         sys.exit(__doc__)
     out, kernels = sys.argv[1], dict(zip(("new64", "new32"), sys.argv[2:4]))
     grub = os.environ.get("GRUB_DIR", "/usr/lib/grub")
@@ -50,6 +52,7 @@ def main():
     missing += [p for p in ("i386-pc", "x86_64-efi") if not os.path.isdir(f"{grub}/{p}")]
     if missing:
         sys.exit("missing: " + ", ".join(missing) + " (packages grub, mtools and dosfstools)")
+    major, minor = map(int, sys.argv[5].split("."))
     with tempfile.TemporaryDirectory() as t:
         os.makedirs(f"{t}/tree/EFI/BOOT")
         os.makedirs(f"{t}/tree/boot/grub")
@@ -72,7 +75,7 @@ def main():
         fat = f"{t}/fat"
         with open(fat, "wb") as f:
             f.truncate((SECTORS - START) * SECTOR)
-        subprocess.run(["mkfs.vfat", "-F", "32", "-n", "MRHAKOS", "-h", str(START), fat],
+        subprocess.run(["mkfs.vfat", "-F", "32", "-s", "2", "-n", "MRHAKOS", "-i", f"4D48{major * 100 + minor:04X}", "-h", str(START), fat],
                        check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["mcopy", "-s", "-i", fat, f"{t}/tree/EFI", f"{t}/tree/boot", "::/"], check=True)
 

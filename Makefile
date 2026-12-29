@@ -103,6 +103,8 @@ OBJS := \
 	$(BUILD_DIR)/idt.o \
 	$(BUILD_DIR)/filesystem.o \
 	$(BUILD_DIR)/disk.o \
+	$(BUILD_DIR)/drives.o \
+	$(BUILD_DIR)/install.o \
 	$(BUILD_DIR)/firmware.o \
 	$(BUILD_DIR)/serial.o \
 	$(BUILD_DIR)/memory.o \
@@ -204,6 +206,8 @@ X64_OBJS := \
 	$(BUILD_DIR)/interrupts64.o \
 	$(BUILD_DIR)/filesystem64.o \
 	$(BUILD_DIR)/disk64.o \
+	$(BUILD_DIR)/drives64.o \
+	$(BUILD_DIR)/install64.o \
 	$(BUILD_DIR)/firmware64.o \
 	$(BUILD_DIR)/serial64.o \
 	$(BUILD_DIR)/memory64.o \
@@ -299,7 +303,7 @@ CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point; nothing else may use those registers.
@@ -327,7 +331,7 @@ $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 
 # What reads data from strangers checks its stack before it returns: see fault.cpp.
-WARY := image webp svg h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network
+WARY := image webp svg h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives
 $(WARY:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 $(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 
@@ -345,6 +349,7 @@ $(BUILD_DIR)/x509.o $(BUILD_DIR)/x50964.o: $(SRC_DIR)/libc/ca_roots.inc
 $(BUILD_DIR)/vga.o $(BUILD_DIR)/vga64.o $(BUILD_DIR)/splash.o $(BUILD_DIR)/splash64.o: $(SRC_DIR)/libc/font.inc
 $(BUILD_DIR)/paint.o $(BUILD_DIR)/paint64.o: $(SRC_DIR)/libc/font_web.inc $(SRC_DIR)/libc/font_more.inc
 $(BUILD_DIR)/ui.o $(BUILD_DIR)/ui64.o: $(SRC_DIR)/libc/font_ui.inc
+$(BUILD_DIR)/browser.o $(BUILD_DIR)/browser64.o: $(SRC_DIR)/libc/devtools.inc
 
 .PHONY: all wifi-firmware usb-image all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
 
@@ -587,7 +592,7 @@ iso: boot-report iso-checksum
 
 # A stick that starts in legacy BIOS and in UEFI mode.
 usb-image: $(KERNEL_ELF) $(LONGBOOT_ELF) $(UEFI_LOADER)
-	@python3 scripts/make_usb.py $(BUILD_DIR)/mrhakos-usb.img $(LONGBOOT_ELF) $(KERNEL_ELF) $(UEFI_LOADER)
+	@python3 scripts/make_usb.py $(BUILD_DIR)/mrhakos-usb.img $(LONGBOOT_ELF) $(KERNEL_ELF) $(UEFI_LOADER) $(shell sed -n 's/.*MRHAKOS_VERSION "\(.*\)"/\1/p' $(SRC_DIR)/libc/include/kernel.hpp)
 
 grubiso: $(KERNEL_ELF) $(KERNEL64_BIN) $(LONGBOOT_ELF) check-grub-tools
 	@echo "=> Checking Multiboot2 headers in $(KERNEL_ELF) and $(LONGBOOT_ELF)"

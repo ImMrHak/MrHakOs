@@ -1,3 +1,4 @@
+#include <install.hpp>
 #include <erase.hpp>
 #include <io.hpp>
 #include <clock.hpp>
@@ -312,6 +313,7 @@ const Command SYSTEM_COMMANDS[] = {
     {"tor", cmdTor, "tor [on|off|new|ip|status|rotate each|MINUTES|off]", "send everything through Tor (`tor help` lists more)", G_NET},
     {"wifi", cmdWifi, "wifi [scan|connect NAME [PASSPHRASE]|disconnect]", "show, find and join wireless networks", G_NET},
     {"pkg", cmdPkg, "pkg install NAME... | remove NAME... | search WORD | list | update", "get programs made for Linux: gcc, python3, rust and thousands more", G_SYSTEM},
+    {"mrhak", cmdMrhak, "mrhak [install [DISK] | update [DISK] | disks]", "install MrHakOS on a hard disk, or bring it up to date", G_SYSTEM},
     {"shutdown", cmdShutdown, "shutdown", "switch the computer off", G_SYSTEM},
     {"reboot", cmdReboot, "reboot", "restart the computer", G_SYSTEM},
     {nullptr, nullptr, nullptr, nullptr, nullptr},

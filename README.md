@@ -7,9 +7,9 @@
 
 ### An operating system written from scratch, with its own desktop, private web browser and Tor.
 
-Starts from a USB stick. Runs in memory and forgets everything when you switch it off.
+Starts from a USB stick or a hard disk. Runs in memory and forgets everything when you switch it off.
 
-[![Version 13.4](https://img.shields.io/badge/version-13.4-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
+[![Version 14.0](https://img.shields.io/badge/version-14.0-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
 [![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c)](LICENSE)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
@@ -36,7 +36,7 @@ When you want to program, it runs the real thing: GCC, Python, Rust, Go, Node.js
 installed from [Alpine Linux](https://alpinelinux.org) with one command. Those are other people's work, not ours, and
 aren't part of MrHakOS: they are downloaded when you ask for them.
 
-You start it from a USB stick, connect to your network and browse the web, through Tor if you like. Everything you do
+You start it from a USB stick or install it on a hard disk, connect to your network and browse the web, through Tor if you like. Everything you do
 lives in memory: switch the computer off, and it's gone.
 
 ## Features
@@ -48,20 +48,22 @@ lives in memory: switch the computer off, and it's gone.
 | ⚙️ **Settings and task manager** | Dark or light style, colours, background, sound, network, privacy, mouse, time, account and programs in one window. Another one shows what the computer is busy with, and ends it. |
 | 👩‍💻 **Real programming tools** | C, C++, Python, Rust, Go, JavaScript, Bash, Git, Make and Vim: `sudo pkg install gcc`, or one click in Settings. Signatures are checked. 64-bit only. |
 | 🌐 **Its own web browser** | HTML, CSS, JavaScript, pictures, pages inside pages, Arabic and Hebrew from right to left, and MP4 video with sound. No code from any other browser. |
+| 🔧 **Developer tools** | Press F12: console, elements with their styles, network, storage and source. They lie over the page and tell it nothing: no change of size, no key, no click. |
 | 🧅 **Tor built in** | Its own Tor client with `.onion` sites and a new IP address whenever you want. If Tor fails, nothing goes out directly. |
 | 🛡️ **Privacy by default** | Trackers are blocked, cookies stay with their site, HTTPS comes first and DNS is encrypted. |
 | 📶 **Wi-Fi and cable** | Drivers for Intel and MediaTek Wi-Fi, Realtek and Intel network cards, and Android phones over USB. |
 | 🔐 **Checked connections** | TLS 1.3 and 1.2 with full certificate and revocation checks, and a clock set from servers that prove who they are. |
 | ⌨️ **A shell you already know** | Over 100 commands, pipes, scripts, variables, background jobs, users and `sudo`, with completion and colours while you type. |
 | 🔊 **Sound** | Intel HD Audio driver, volume keys, a player for WAV and MP4 sound, and soft system sounds that are worked out while they play. |
+| 💽 **Install and update** | Puts itself on a hard disk, only the system and nothing of yours. `mrhak update` gets a signed new version; the old one stays whole until the new one is written and checked. |
 | ✨ **Movement** | Windows grow, fly to the dock and back, menus and messages slide, dock icons hop. One switch turns it off. |
-| 💨 **Runs in memory** | Leaves the files on your PC alone. Your own files, history and cookies are gone after switching off: memory is overwritten with random data first. |
+| 💨 **Runs in memory** | Leaves the disks of your PC alone unless you install it. Your own files, history and cookies are gone after switching off: memory is overwritten with random data first. |
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    A["USB stick<br/>UEFI or BIOS"] --> B["Boot loader"]
+    A["USB stick or disk<br/>UEFI or BIOS"] --> B["Boot loader"]
     B --> C["Kernel<br/>32 or 64-bit"]
     C --> D["Drivers<br/>screen, USB, Wi-Fi, sound"]
     C --> E["Desktop<br/>and shell"]
@@ -138,6 +140,21 @@ wifi scan
 sudo wifi connect "My network"
 ```
 
+### Install it on a hard disk
+
+> [!CAUTION]
+> This erases the whole disk, with every other system and file on it.
+
+Start from the stick and choose **Install on this computer** on the welcome page, or type:
+
+```bash
+sudo mrhak disks                  # which disks there are
+sudo mrhak install                # asks which one, and asks again
+sudo mrhak update                 # later: get the newest version and save it there
+```
+
+Only the system is written. It still runs in memory: names, passwords, files and history are gone after switching off.
+
 <details>
 <summary><b>Common problems</b></summary>
 <br>
@@ -146,6 +163,7 @@ sudo wifi connect "My network"
 |---|---|
 | The stick isn't in the boot menu | Switch off Secure Boot and Fast Boot, and shut Windows down with **Shift** held. Plug the stick in before you switch on. |
 | It starts, then stops | Press **Esc** (UEFI) or hold **Shift** (BIOS) right at the start and choose the safe start. |
+| The installer finds no disk | Set the storage mode to AHCI in the firmware setup (not Intel RST or RAID). A Windows on that computer may no longer start then. |
 | No Wi-Fi card found | Run `make wifi-firmware` before `make usb-image`. A phone with USB tethering works too. |
 | Wi-Fi doesn't connect | Run `sys log \| tail -n 30`. It names the step that failed. |
 | The pointer doesn't move | Wait 20 seconds, or plug in a USB mouse. `sys log \| grep mouse` shows what was found. |
@@ -160,6 +178,7 @@ More in the [user guide](docs/USER-GUIDE.md).
 | Part | State |
 |---|---|
 | Start from USB | Works on a real laptop. UEFI and BIOS both tested in virtual machines |
+| Install on a disk | NVMe, SATA (AHCI) and USB disks, tested in virtual machines only. No eMMC, no old IDE, no disks with 4096-byte sectors, and not next to another system on the same disk |
 | Wi-Fi | Works on a real laptop with an Intel 9560. Other Intel cards and MediaTek MT7921/MT7922 are tested in simulation only |
 | Touchpad | PS/2 touchpads. Those connected by I2C, common in newer laptops, don't work yet |
 | Sound | Works in virtual machines, not yet confirmed on a real PC |
@@ -187,7 +206,7 @@ More in the [user guide](docs/USER-GUIDE.md).
 | `src/kernel` | kernel entry, start-up and memory layout |
 | `src/libc` | everything else: drivers, network, Tor, TLS, desktop, shell and browser |
 | `src/libc/dom` | the part of the browser that is written in JavaScript |
-| `scripts` | USB stick writer, test helpers and font tools |
+| `scripts` | USB stick writer, packing of updates, test helpers and font tools |
 | `firmware` | files that Wi-Fi cards need from their makers |
 | `docs` | the guides and pictures |
 

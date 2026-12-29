@@ -1,3 +1,4 @@
+#include <install.hpp>
 #include <desktop.hpp>
 #include <clock.hpp>
 #include <console.hpp>
@@ -102,7 +103,7 @@ void deskMouse(int dx, int dy, int buttons, int wheel) {
 }
 
 // What the pointer is over. Zero: nothing that lights up.
-enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_NO = 20, S_YES, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
+enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_INSTALL, S_BACK, S_NO = 20, S_YES, S_DISK = 22, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
 enum WinPart { P_MIN = 1, P_MAX, P_SHUT, P_PLUS, P_BACK, P_UP, P_PATH, P_TAB = 16, P_TABSHUT = 32, P_PLACE = 48, P_CRUMB = 64, P_ITEM = 256 }; // in S_WIN * (window + 1)
 static int g_spot = S_NONE;
 static int partOf(int w) { return g_spot >= S_WIN && g_spot < S_ICON && g_spot / S_WIN == w + 1 ? g_spot % S_WIN : 0; }
@@ -708,6 +709,7 @@ static int dots(int x, const Rect& f, int limit, int n) {
     return x;
 }
 static void action(const Rect& r, const char* text, bool can, bool hot) { box(r, 4 * U, !can ? HOT : hot ? PICK_HOT : PICK); center(text, r.x + r.w / 2, baseIn(r.y, r.h), can ? WHITE : FAINT); }
+static Rect installLink();
 static void drawSetup(int left, int shake) {
     for (int k = 0; k < 2; k++) {
         Rect f = k ? setupWord() : setupName();
@@ -725,6 +727,115 @@ static void drawSetup(int left, int shake) {
     action(g, "Start", g_nameLen > 0, g_spot == S_GO);
     if (g_spot == S_SKIP) box(k, 4 * U, HOT);
     center("Skip", k.x + k.w / 2, baseIn(k.y, k.h), g_spot == S_SKIP ? STRONG : SOFT);
+    if (g_bootedDisk || g_message[0]) return;
+    Rect q = installLink();
+    q.x += left;
+    if (g_spot == S_INSTALL) box(q, 4 * U, HOT);
+    say(q.x + F * 3 / 4, baseIn(q.y, q.h), "Install on this computer...", g_spot == S_INSTALL ? STRONG : ACCENT);
+}
+// Instead of the name: putting the system on a hard disk (install.cpp does the work).
+enum Setup : uint8_t { ST_NAME, ST_LOOKS, ST_DISKS, ST_SURE, ST_WORKS };
+static Setup g_step = ST_NAME;
+static const int SHOWN_DISKS = 6;
+static DiskChoice g_disks[SHOWN_DISKS];
+static int g_diskCount = 0, g_diskPick = -1, g_partSeen = -1;
+static bool g_disksHidden = false;
+static InstallState g_stateSeen = IN_REST;
+static char g_eraseWord[8];
+static Rect diskRow(int i) { return loginLine(F * 6 + i * (F * 3 + 4 * U), F * 3); }
+static Rect sureField() { return loginLine(F * 14, F * 12 / 5); }
+static Rect sureGo() { Rect f = loginLine(F * 35 / 2, F * 12 / 5); f.w = F * 9; return f; }
+static Rect sureBack() { Rect f = sureGo(); f.x += f.w + F / 2; f.w = F * 5; return f; }
+static Rect disksBack() { Rect f = loginLine(F * 7 + (g_diskCount ? g_diskCount : 2) * (F * 3 + 4 * U), F * 12 / 5); f.w = F * 5; return f; }
+static Rect installLink() { Rect f = setupGo(); f.y += F * 7 / 2; f.w = F * 14; return f; }
+static bool eraseTyped() { return !strcmp(g_eraseWord, "ERASE"); }
+static void looksTask(void*) {
+    bool hidden = false;
+    static DiskChoice found[MAX_DRIVES];
+    const int n = installDisks(found, MAX_DRIVES, &hidden);
+    g_diskCount = 0;
+    for (int i = 0; i < n && g_diskCount < SHOWN_DISKS; i++) if (found[i].can && !(found[i].usb && found[i].holds[0])) g_disks[g_diskCount++] = found[i]; // not the stick it came from
+    g_disksHidden = hidden;
+    if (g_step == ST_LOOKS) { g_step = ST_DISKS; if (g_locked) paint(loginBand()); }
+}
+static void stepTo(Setup to) {
+    g_step = to;
+    g_message[0] = '\0';
+    g_eraseWord[0] = '\0';
+    if (to == ST_LOOKS && !taskStart(looksTask, nullptr, "disks", 128u << 10)) g_step = ST_NAME;
+    paint(loginBand());
+}
+static void plain(const Rect& r, const char* text, bool hot) { if (hot) box(r, 4 * U, HOT); center(text, r.x + r.w / 2, baseIn(r.y, r.h), hot ? STRONG : SOFT); }
+static int words(int x, int y, const char* t, uint32_t ink, int room) { // over as many lines as it needs; returns the next
+    char line[160];
+    while (*t) {
+        size_t n = 0, last = 0;
+        for (size_t i = 0; ; i++) {
+            if (t[i] && t[i] != ' ') { if (i + 1 >= sizeof(line)) break; continue; }
+            memcpy(line, t, i); line[i] = '\0';
+            if (width(line) > room && last) break;
+            last = n = i;
+            if (!t[i]) break;
+        }
+        if (!n) n = strlen(t) < sizeof(line) - 1 ? strlen(t) : sizeof(line) - 1;
+        memcpy(line, t, n); line[n] = '\0';
+        say(x, y, line, ink);
+        t += n;
+        while (*t == ' ') t++;
+        y += F * 3 / 2;
+    }
+    return y;
+}
+static void drawInstall(int left, int shake) {
+    const int x = loginPad() + left, top = loginTop(), room = loginCard().w - 2 * loginPad();
+    logo(x + F * 3 / 2, top - F, F * 3, ACCENT);
+    say(x - U, top + F * 5 / 2, "Install MrHakOS", STRONG, 1 << 20, LARGE);
+    auto moved = [&](Rect q) { q.x += left; return q; };
+    if (g_step == ST_LOOKS) { say(x, top + F * 5, "Looking for the disks...", SOFT); return; }
+    if (g_step == ST_DISKS) {
+        say(x, top + F * 9 / 2, g_diskCount ? "Choose the disk to use." : "", SOFT);
+        if (!g_diskCount) words(x, top + F * 5, g_disksHidden ? "The disks of this computer are managed by Intel RST or RAID. Set the storage mode to AHCI in its firmware setup." : "No disk was found that can be used.", TEXT, room);
+        for (int i = 0; i < g_diskCount; i++) {
+            const Rect q = moved(diskRow(i));
+            box(q, 4 * U, g_spot == S_DISK + i ? PICK : EDGE);
+            box(q.x + U, q.y + U, q.w - 2 * U, q.h - 2 * U, 3 * U, g_spot == S_DISK + i ? HOT : FIELD);
+            sayIn(q.x + F, q.y + F * 5 / 4, g_disks[i].model, STRONG, q.w - 2 * F);
+            char t[80];
+            formatText(t, sizeof(t), "%s \xC2\xB7 %s%s%s", g_disks[i].size, g_disks[i].usb ? "USB" : "inside this computer", g_disks[i].holds[0] ? " \xC2\xB7 " : "", g_disks[i].holds);
+            sayIn(q.x + F, q.y + F * 5 / 2, t, SOFT, q.w - 2 * F);
+        }
+        plain(moved(disksBack()), "Back", g_spot == S_BACK);
+        return;
+    }
+    if (g_step == ST_SURE) {
+        const DiskChoice& d = g_disks[g_diskPick];
+        char t[200];
+        formatText(t, sizeof(t), "Everything on %s (%s) will be erased: other systems and all files.", d.model, d.size);
+        int y = words(x, top + F * 9 / 2, t, AMBER, room);
+        words(x, y + F / 2, "Only the system goes there. What you do later stays in memory and is forgotten.", SOFT, room);
+        Rect f = sureField();
+        f.x += left + shake;
+        typeHere(f, true, false);
+        int at = f.x + F * 3 / 4;
+        at = say(at, baseIn(f.y, f.h), g_eraseWord[0] ? g_eraseWord : "Type ERASE to go on", g_eraseWord[0] ? STRONG : SOFT);
+        if (g_eraseWord[0]) V->fill(at + U, f.y + f.h / 4, U, f.h / 2, ACCENT);
+        const Rect g = moved(sureGo());
+        box(g, 4 * U, !eraseTyped() ? HOT : g_spot == S_GO ? RED_HOT : RED);
+        center("Erase and install", g.x + g.w / 2, baseIn(g.y, g.h), eraseTyped() ? WHITE : FAINT);
+        plain(moved(sureBack()), "Back", g_spot == S_BACK);
+        return;
+    }
+    const InstallState now = g_install.state;
+    int y = words(x, top + F * 5, g_install.text, now == IN_FAILED ? RED : TEXT, room);
+    if (now == IN_WORKS) {
+        const Rect b = {x, y + F / 2, room, F / 2};
+        box(b, b.h / 2, HOT);
+        box(b.x, b.y, b.w * g_install.part / 1000 > b.h ? b.w * g_install.part / 1000 : b.h, b.h, b.h / 2, ACCENT);
+        words(x, b.y + F * 5 / 2, "Do not switch the computer off.", SOFT, room);
+    } else {
+        if (now == IN_DONE) action(moved(sureGo()), "Restart", true, g_spot == S_GO);
+        plain(moved(now == IN_DONE ? sureBack() : sureGo()), now == IN_DONE ? "Later" : "Back", g_spot == S_BACK);
+    }
 }
 static void drawLogin() {
     int64_t now = clockLocal(clockUnixTime());
@@ -750,6 +861,7 @@ static void drawLogin() {
     if (g_shakeMs) { int q = static_cast<int>(timerMillis() - g_shakeMs); if (q < 420) shake = sine(q * 1024 / 105) * F / 1024 * (420 - q) / 840; }
     logo(x + F, F * 5 / 2, F * 2, ACCENT);
     say(x + F * 5 / 2, baseIn(F * 3 / 2, F * 2), "MrHakOS", STRONG, 1 << 20, BOLD);
+    if (g_setup && g_step != ST_NAME) drawInstall(left, shake); else {
     // Who it is: the first letter of the name on a plain square.
     const int s = F * 7 / 2;
     char first[2] = {g_setup && g_nameLen ? g_name[0] : userShown()[0], '\0'};
@@ -758,7 +870,7 @@ static void drawLogin() {
     if (g_setup && !g_nameLen) glyph(G_USER, x + s / 5, top + s / 5, s * 3 / 5, WHITE); else center(first, x + s / 2, top + s / 2 + 9 * U, WHITE, LARGE);
     const char* hello = g_setup || !now ? "Welcome" : d.hour < 5 ? "Good night" : d.hour < 12 ? "Good morning" : d.hour < 18 ? "Good afternoon" : "Good evening";
     say(x - U, top + F * 13 / 2, hello, STRONG, 1 << 20, LARGE);
-    sayIn(x, top + F * 17 / 2, g_setup ? "What should I call you?" : userShown(), SOFT, c.w - 2 * loginPad());
+    sayIn(x, top + F * 17 / 2, g_setup ? "Choose a name for now, or skip" : userShown(), SOFT, c.w - 2 * loginPad());
     int below = 0;
     if (g_setup) { drawSetup(left, shake); below = setupGo().y + setupGo().h; }
     else {
@@ -789,6 +901,7 @@ static void drawLogin() {
     }
     const char* say2 = g_message[0] ? g_message : !g_setup && g_caps && userHasPassword(DEFAULT_USER) ? "Caps Lock is on" : "";
     sayIn(x, below + F * 2, say2, g_message[0] ? g_shakeMs ? RED : TEXT : AMBER, c.w - 2 * loginPad());
+    }
     // Below: the switches, and what works.
     static const char* const SWITCH[2] = {"Restart", "Switch off"};
     for (int k = 0; k < 2; k++) {
@@ -1854,6 +1967,7 @@ static void enter() {
     cuePlay(CUE_UNLOCK);
     crossfade([] {
         g_locked = g_setup = false;
+        g_step = ST_NAME;
         memset(g_name, 0, sizeof(g_name));
         g_nameLen = 0;
         memset(g_word, 0, sizeof(g_word));
@@ -1868,6 +1982,7 @@ static void enter() {
     });
     if (Serial::consoleActive() && !g_wins[0].open) newTab(); // whoever is on the wire sees no icons
 }
+static void act(int a);
 static void tryPassword() {
     copyText(g_message, sizeof(g_message), "Checking...");
     g_shakeMs = 0;
@@ -1897,8 +2012,25 @@ static void setupDone() {
     enter();
     deskSay(t);
 }
+static void stepGo() { // the button of the step
+    if (g_step == ST_SURE && eraseTyped()) { g_partSeen = -1; char name[8]; copyText(name, sizeof(name), g_disks[g_diskPick].name); stepTo(ST_WORKS); installStart(name); }
+    else if (g_step == ST_WORKS && g_install.state == IN_DONE) act(A_RESTART);
+}
+static void stepBack() {
+    if (g_step == ST_WORKS) { if (g_install.state == IN_WORKS) return; g_install.state = IN_REST; stepTo(ST_NAME); }
+    else stepTo(g_step == ST_SURE ? ST_DISKS : ST_NAME);
+}
 static void setupKey(char k) {
     uint8_t u = static_cast<uint8_t>(k);
+    if (g_step != ST_NAME) {
+        size_t n = strlen(g_eraseWord);
+        if (k == 27) stepBack();
+        else if (k == '\n') stepGo();
+        else if (g_step == ST_SURE && k == '\b' && n) g_eraseWord[n - 1] = '\0';
+        else if (g_step == ST_SURE && n + 1 < sizeof(g_eraseWord) && ((k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z'))) { g_eraseWord[n] = static_cast<char>(k & ~32); g_eraseWord[n + 1] = '\0'; }
+        paint(loginBand());
+        return;
+    }
     char* text = g_onWord ? g_word : g_name;
     int& len = g_onWord ? g_wordLen : g_nameLen;
     int most = static_cast<int>(g_onWord ? sizeof(g_word) : sizeof(g_name)) - 1;
@@ -2068,6 +2200,12 @@ static int spotAt(int x, int y) {
     if (g_locked) {
         if (inside(loginPower(0), x, y)) return S_AGAIN;
         if (inside(loginPower(1), x, y)) return S_OFF;
+        if (g_setup && g_step != ST_NAME) {
+            if (g_step == ST_DISKS) { for (int i = 0; i < g_diskCount; i++) if (inside(diskRow(i), x, y)) return S_DISK + i; return inside(disksBack(), x, y) ? S_BACK : S_NONE; }
+            if (g_step == ST_WORKS && g_install.state == IN_FAILED) return inside(sureGo(), x, y) ? S_BACK : S_NONE;
+            return g_step == ST_LOOKS || (g_step == ST_WORKS && g_install.state == IN_WORKS) ? S_NONE : inside(sureGo(), x, y) ? S_GO : inside(sureBack(), x, y) ? S_BACK : S_NONE;
+        }
+        if (g_setup && !g_bootedDisk && !g_message[0] && inside(installLink(), x, y)) return S_INSTALL;
         if (g_setup) return inside(setupName(), x, y) ? S_NAME : inside(setupWord(), x, y) ? S_WORD : inside(setupGo(), x, y) ? S_GO : inside(setupSkip(), x, y) ? S_SKIP : S_NONE;
         if (!userHasPassword(DEFAULT_USER)) return inside(loginField(), x, y) ? S_GO : S_NONE;
         return inside(loginGo(), x, y) ? S_GO : g_wordLen && inside(loginEye(), x, y) ? S_EYE : S_NONE;
@@ -2211,6 +2349,11 @@ static void press(int button, int x, int y) {
     hover();
     if (g_locked) {
         if (button) return;
+        if (g_install.state == IN_WORKS && (g_spot == S_AGAIN || g_spot == S_OFF)) return; // not in the middle of it
+        if (g_setup && g_spot == S_INSTALL) { stepTo(ST_LOOKS); return; }
+        if (g_setup && g_step != ST_NAME && g_spot == S_BACK) { stepBack(); return; }
+        if (g_setup && g_step != ST_NAME && g_spot == S_GO) { stepGo(); return; }
+        if (g_setup && g_spot >= S_DISK && g_spot < S_DISK + SHOWN_DISKS) { g_diskPick = g_spot - S_DISK; stepTo(ST_SURE); return; }
         if (g_setup && g_spot >= S_SKIP && g_spot <= S_WORD) { if (g_spot == S_SKIP) enter(); else { g_onWord = g_spot == S_WORD; paint(loginBand()); } }
         else if (g_setup && g_spot == S_GO) { if (g_nameLen) setupDone(); }
         else if (g_spot == S_GO) { if (!userHasPassword(DEFAULT_USER)) enter(); else if (g_wordLen) { tryPassword(); if (g_locked) paint(loginBand()); } }
@@ -2436,6 +2579,7 @@ void deskTick() {
             if (timerMillis() - g_loginMs > 700) g_loginMs = 0;
             paintAll();
         } else if (g_shakeMs && timerMillis() - g_shakeMs < 480) paint(loginBand());
+        if (g_step == ST_WORKS && (g_partSeen != g_install.part || g_stateSeen != g_install.state)) { g_partSeen = g_install.part; g_stateSeen = g_install.state; paint(loginBand()); }
         if (g_caps != keyCaps()) { g_caps = keyCaps(); paint(loginBand()); }
     }
     watchText();

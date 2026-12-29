@@ -38,6 +38,7 @@ static int64_t (*g_now)();
 #define FN [](Vm & vm, [[maybe_unused]] Args& a) -> JsV
 
 static Dom& domOf(Vm& vm) { return *static_cast<Dom*>(vm.host); }
+static void look(Vm& vm, JsV v, Buffer& out, int depth);
 static Elem* elemOf(JsV v) { return isClass(v, O_HOST) && objOf(v)->host.q == &MINE ? static_cast<Elem*>(objOf(v)->host.p) : nullptr; }
 static Elem* self(Vm& vm, Args& a) { Elem* e = elemOf(a.self); if (!e) jsThrow(vm, E_TYPE, "this is not a node of a page"); return e; }
 static Elem* nodeArg(Vm& vm, JsV v) { Elem* e = elemOf(v); if (!e) jsThrow(vm, E_TYPE, "a node was expected"); return e; }
@@ -856,6 +857,7 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
     {"activate", FN { Dom& d = domOf(vm); if (Elem* n = elemOf(a[0])) d.h.activate(d.h.owner, n); return UNDEF; }, 1},
     {"title", FN { Dom& d = domOf(vm); Text t(vm, a[0]); if (t.ok) d.h.title(d.h.owner, t.c()); return UNDEF; }, 1},
     {"log", FN { Dom& d = domOf(vm); Text k(vm, a[0]), t(vm, a[1]); if (!vm.thrown) d.h.log(d.h.owner, k.c()[0], t.c()); return UNDEF; }, 2},
+    {"look", FN { Buffer b; look(vm, a[0], b, 0); JsV r = textOf(vm, b.text(), b.len); b.release(); return r; }, 1},
     {"show", FN { Buffer b; jsText(vm, a[0], b); JsV r = textOf(vm, b.text(), b.len); b.release(); return r; }, 1},
     {"clock", FN { Dom& d = domOf(vm); return ofDouble(d.h.clock(d.h.owner)); }, 0},
     {"wake", FN { Dom& d = domOf(vm); double t = jsNumber(vm, a[0]); d.waits = t >= 0; d.due = d.waits ? static_cast<uint32_t>(t) : 0; return UNDEF; }, 1},
@@ -1212,6 +1214,83 @@ void domMail(Dom& d, int from, const char* origin, const char* text, size_t, con
     ask(d, H_MAIL, v, 4);
 }
 void domPlaced(Dom& d, int what) { ENTER(); JsV v = ofInt(what); ask(d, H_PLACED, &v, 1); }
+// A value as the console shows it. Nothing of the page runs for this, no getter and no toString(), so that it cannot be noticed.
+static bool own(Vm& vm, Obj* o, const char* name, JsV* v) { Desc d = {}; if (o->a == O_PROXY || !jsOwn(vm, o, keyOf(jsAtom(vm, name)), &d) || d.fl & P_ACCESSOR) return false; *v = d.v; return true; }
+static void kindName(Vm& vm, Obj* o, Buffer& out) {
+    JsV c, n;
+    for (Obj* p = o->proto; p && p->a != O_PROXY; p = p->proto) if (own(vm, p, "constructor", &c)) { if (isObj(c) && own(vm, objOf(c), "name", &n) && isStr(n)) jsText(vm, n, out); return; }
+}
+static void look(Vm& vm, JsV v, Buffer& out, int depth) {
+    if (out.len > 6000 || vm.killed || vm.thrown) return;
+    if (!isObj(v)) { if (isStr(v) && depth) { out.append("'"); jsText(vm, v, out); out.append("'"); } else jsText(vm, v, out); return; }
+    Obj* o = objOf(v);
+    if (Elem* e = elemOf(v)) {
+        if (e->tag == T_NONE) { out.append("#text "); out.append(e->text ? e->text : "", e->len > 200 ? 200 : e->len); return; }
+        if (!isElement(e->tag)) { out.append(e->name ? e->name : "#fragment"); return; }
+        out.append("<"); out.append(e->name ? e->name : "?");
+        for (const Attr* a = e->attrs; a; a = a->next) { out.append(" "); out.append(a->name); if (a->value && *a->value) { out.append("=\""); size_t n = strlen(a->value); out.append(a->value, n > 80 ? 80 : n); out.append("\""); } }
+        out.append(">");
+        return;
+    }
+    JsV t;
+    if (o->a == O_PROXY) { out.append("Proxy"); return; }
+    if (o->b & OF_CALL) { out.append("function "); if (own(vm, o, "name", &t) && isStr(t)) jsText(vm, t, out); out.append("()"); return; }
+    if (o->a == O_ERROR) {
+        kindName(vm, o, out);
+        if (own(vm, o, "message", &t) && isStr(t)) { out.append(": "); jsText(vm, t, out); }
+        if (!depth && own(vm, o, "stack", &t) && isStr(t)) { Buffer b; jsText(vm, t, b); const char* at = findText(b.text(), "\n"); if (at) out.append(at); else if (b.len && !findText(b.text(), "Error")) { out.append("\n"); out.append(b.text(), b.len); } b.release(); }
+        return;
+    }
+    if (o->a == O_DATE || o->a == O_REGEXP) { // their own text, by the functions that every page has at first
+        if (o->a == O_DATE && !(o->date.time == o->date.time)) { out.append("Invalid Date"); return; }
+        if (o->a == O_DATE) { int64_t sec = static_cast<int64_t>(o->date.time / 1000), day = sec / 86400, left = sec % 86400; if (left < 0) { left += 86400; day--; }
+            int64_t z = day + 719468, era = (z >= 0 ? z : z - 146096) / 146097, doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153, m = mp < 10 ? mp + 3 : mp - 9;
+            char b[60]; formatText(b, sizeof(b), "Date %d-%02d-%02dT%02d:%02d:%02dZ", static_cast<int>(yoe + era * 400 + (m <= 2)), static_cast<int>(m), static_cast<int>(doy - (153 * mp + 2) / 5 + 1), static_cast<int>(left / 3600), static_cast<int>(left / 60 % 60), static_cast<int>(left % 60)); out.append(b); return; }
+        out.append("RegExp"); return;
+    }
+    const bool list = o->a == O_ARRAY;
+    if (!list) { Buffer b; kindName(vm, o, b); if (b.len && strcmp(b.text(), "Object")) { out.append(b.text(), b.len); out.append(" "); } b.release(); }
+    if (depth > 2) { out.append(list ? "[...]" : "{...}"); return; }
+    out.append(list ? "[" : "{");
+    Keys keys(vm);
+    jsKeys(vm, o, keys, true, false);
+    int shown = 0;
+    for (size_t i = 0; i + 8 <= keys.len && !vm.thrown; i += 8) {
+        JsV k; memcpy(&k, keys.data + i, 8);
+        Desc d = {};
+        if (!jsOwn(vm, o, k, &d) || !(d.fl & P_ENUM)) continue;
+        if (shown) out.append(", ");
+        if (++shown > 100 || out.len > 6000) { out.append("..."); break; }
+        if (!list || !isInt(k)) { jsText(vm, k, out); out.append(": "); }
+        if (d.fl & P_ACCESSOR) out.append("(getter)"); else look(vm, d.v, out, depth + 1);
+    }
+    out.append(list ? "]" : "}");
+}
+bool domTry(Dom& d, const char* text, Elem* chosen, Buffer& out) {
+    ENTER(false);
+    const JsV name = keyOf(jsAtom(vm, "$0"));
+    const bool lend = chosen && findText(text, "$0") && !jsHas(vm, vm.global, name); // only while this runs: the page never finds it
+    if (lend) jsDefine(vm, vm.global, name, wrap(d, chosen));
+    Buffer b;
+    const char* t = text;
+    while (*t == ' ') t++;
+    JsV r = UNDEF;
+    bool done = false;
+    if (*t == '{') { // most likely an object
+        b.append("("); b.append(t); b.append("\n)");
+        r = jsRun(vm, b.text(), b.len, "<console>", 1, FN_EVAL);
+        if (vm.thrown && !vm.killed) jsTake(vm); else done = true;
+    }
+    if (!done) r = jsRun(vm, text, strlen(text), "<console>", 1, FN_EVAL);
+    b.release();
+    if (lend) jsDelete(vm, vm.global, name);
+    if (vm.killed) return false;
+    const bool good = !vm.thrown;
+    if (!good) r = jsTake(vm);
+    if (isStr(r)) { out.append("'"); jsText(vm, r, out); out.append("'"); } else look(vm, r, out, 0);
+    return good;
+}
+void domLook(Dom& d, Elem* n, const char* name, Buffer& out) { if (!d.dead && inPage(d, n) && isElement(n->tag) && n->style) computed(d, n, name, out); }
 void domMedia(Dom& d, Elem* n) { ENTER(); JsV v[2] = {wrap(d, n), FALSE_}; ask(d, H_MEDIA, v, 2); }
 void domLoaded(Dom& d, Elem* n, bool ok) { if (n->loads != 1 && n->js == nullptr) { n->loads = ok ? 2 : 3; return; } n->loads = ok ? 2 : 3; ENTER(); JsV v[2] = {wrap(d, n), ofBool(ok)}; ask(d, H_LOADED, v, 2); }
 void domJump(Dom& d, const char* url) { ENTER(); JsV v[2] = {ofInt(0), textOf(vm, url)}; ask(d, H_BACK, v, 2); }

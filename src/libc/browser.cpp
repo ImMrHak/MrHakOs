@@ -71,6 +71,8 @@ struct Sock {
     Sock* next;
 };
 struct Kept { char *origin, *key, *value; bool tab; Kept* next; }; // localStorage and sessionStorage: only here, only as long as the window
+struct Said { char kind; char* text; };     // to the console. kind: as in DomHost::log; > typed, < its answer, - another page
+struct NetLine { uint32_t id, began, took, bytes; char *url, *head; char method[12], why[128]; int status; uint8_t want; bool busy, ok; NetLine* next; }; // a request, for the developer tools
 enum DocState : uint8_t { DOC_LOADING, DOC_READY, DOC_PLAIN, DOC_FAILED };
 struct Browser;
 struct Doc;
@@ -126,6 +128,8 @@ struct Browser {
     int count, at;
     int blocked, cleaned, pages; // since the start
     char plainSite[256];        // http was allowed there
+    List<Said> said;            // for the developer tools
+    NetLine* net; uint32_t netId; int netCount;
 };
 
 // ---------------------------------------------------------------------------
@@ -324,7 +328,44 @@ static void eventsArrive(void* owner, WebResult* r) {
     while (s.in.len > 4u << 20 && !s.gone && !s.d->stop && !taskCurrent()->killed) cpuRelax();
     if (s.gone || s.d->stop) r->body.limit = 0; // the next piece ends it
 }
-static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* r, char* why, uint32_t whyCap, const Ask* a = nullptr, Film* film = nullptr, Sock* line = nullptr) {
+// ---- What the developer tools show; kept whether or not they are open, see devtools.inc ----
+static void saidDrop(Browser& b) { for (int i = 0; i < b.said.n; i++) forgetText(b.said.at[i].text); b.said.release(); }
+static void netDrop(Browser& b) { while (NetLine* n = b.net) { b.net = n->next; forgetText(n->url); forgetText(n->head); memset(static_cast<void*>(n), 0, sizeof(*n)); kfree(n); } b.netCount = 0; }
+static void sayTo(Browser& b, char kind, const char* text) {
+    if (b.said.n >= 1000) { for (int i = 0; i < 200; i++) forgetText(b.said.at[i].text); b.said.n -= 200; memmove(b.said.at, b.said.at + 200, static_cast<size_t>(b.said.n) * sizeof(Said)); }
+    size_t n = strlen(text);
+    if (n > 4000) { n = 4000; while (n && (text[n] & 0xC0) == 0x80) n--; }
+    char* t = static_cast<char*>(kmallocAny(n + 1));
+    if (!t) return;
+    memcpy(t, text, n); t[n] = '\0';
+    Said* s = b.said.add();
+    if (s) *s = {kind, t}; else kfree(t);
+}
+static uint32_t netBegins(Browser& b, int want, const char* method, const char* url) {
+    NetLine* n = static_cast<NetLine*>(kmallocAny(sizeof(NetLine)));
+    if (!n) return 0;
+    memset(static_cast<void*>(n), 0, sizeof(*n));
+    n->id = ++b.netId; n->want = static_cast<uint8_t>(want); n->began = timerMillis(); n->busy = true;
+    n->url = copyOf(url);
+    copyText(n->method, sizeof(n->method), method);
+    NetLine** p = &b.net;
+    while (*p) p = &(*p)->next;
+    *p = n;
+    if (++b.netCount > 400) { NetLine* old = b.net; b.net = old->next; b.netCount--; forgetText(old->url); forgetText(old->head); kfree(old); }
+    return b.netId;
+}
+static void netEnds(Browser& b, uint32_t id, bool ok, const WebResult& r, const char* why, const char* url) {
+    for (NetLine* n = b.net; n; n = n->next) if (n->id == id) {
+        n->busy = false; n->ok = ok; n->took = timerMillis() - n->began;
+        n->status = r.status; n->bytes = static_cast<uint32_t>(r.body.len);
+        copyText(n->why, sizeof(n->why), ok ? "" : *why ? why : "Blocked: a tracker");
+        if (n->url && strcmp(n->url, url)) { if (char* last = copyOf(url)) { forgetText(n->url); n->url = last; } }
+        if (r.head.len && r.head.len < 16384) n->head = copyOf(const_cast<WebResult&>(r).head.text());
+        return;
+    }
+}
+
+static bool fetchIt(Doc* d, Want want, char* url, WebSession* session, WebResult* r, char* why, uint32_t whyCap, const Ask* a = nullptr, Film* film = nullptr, Sock* line = nullptr) {
     Browser* b = d->owner;
     const char* method = a ? a->method : want == WANT_PAGE && d->postType ? "POST" : "GET";
     bool withBody = true;
@@ -477,6 +518,12 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
     return false;
 }
 
+static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* r, char* why, uint32_t whyCap, const Ask* a = nullptr, Film* film = nullptr, Sock* line = nullptr) {
+    const uint32_t id = d->owner && !d->internal ? netBegins(*d->owner, want, a ? a->method : want == WANT_PAGE && d->postType ? "POST" : "GET", url) : 0;
+    const bool ok = fetchIt(d, want, url, session, r, why, whyCap, a, film, line);
+    if (id && d->owner) netEnds(*d->owner, id, ok, *r, why, url);
+    return ok;
+}
 static void loadDoc(Doc* d) {
     WebResult* r = static_cast<WebResult*>(kmallocAny(sizeof(WebResult)));
     if (!r) { copyText(d->problem, sizeof(d->problem), "Not enough memory"); d->state = DOC_FAILED; return; }
@@ -1138,7 +1185,7 @@ static void filePage(const Doc* d, Buffer& h) { // something that is not a page
 #define SOFT ui::SOFT
 #define PICKED (0xFF000000 | ui::PICK)
 #define MARK (0xFF000000 | ui::ACCENT)
-enum Button { B_BACK, B_FORWARD, B_RELOAD, B_HOME, B_FIELD, B_SHIELD, B_IDENTITY, B_MARK, BUTTONS };
+enum Button { B_BACK, B_FORWARD, B_RELOAD, B_HOME, B_FIELD, B_SHIELD, B_IDENTITY, B_MARK, B_TOOLS, BUTTONS };
 struct Ui;
 struct Mail { int from, to; char *origin, *want, *port; Buffer text; uint32_t ms; Mail* next; };
 struct Frame { Elem* n; Ui* ui; const char* from; Frame* next; bool worker; }; // from: what it was loaded for; worker: scripts without a page (4_window.js)
@@ -1188,6 +1235,8 @@ struct Ui {
     uint32_t parsedMs;
     int lastX, lastY;           // of the mouse
     int refreshes;
+    struct Tools* tools;        // of the developer, in the outermost; see devtools.inc
+    bool toolHeld;              // the button of the mouse went down for them
 };
 
 static Ui& rootOf(Ui& u) { Ui* r = &u; while (r->parent) r = r->parent; return *r; }
@@ -1726,7 +1775,11 @@ static void fillWindow(Ui& u, Elem* n) { // null: as before
     u.restyle = true;
 }
 static void onLog(void* o, char kind, const char* text) {
-    if (kind == 'a') tell(rootOf(*static_cast<Ui*>(o)), text); }
+    Ui& r = rootOf(*static_cast<Ui*>(o));
+    if (kind == 'a') tell(r, text);
+    sayTo(r.b, kind, text);
+    if (r.tools) r.dirty = true;
+}
 static void runFilms(Ui& u, bool inside);
 static void drawFilms(Ui& u);
 static bool onTick(void* o) {
@@ -2149,6 +2202,7 @@ static void placeButtons(Ui& u) {
     int U = u.U, h = 34 * U, y = (u.barH - h) / 2, x = 8 * U;
     for (int i = B_BACK; i <= B_HOME; i++) { u.at[i] = {x, y, h, h}; x += h + 2 * U; }
     int right = u.w - 8 * U;
+    u.at[B_TOOLS] = {right - h, y, h, h}; right -= h + 2 * U;
     u.at[B_MARK] = {right - h, y, h, h}; right -= h + 6 * U;
     bool small = u.w < 760 * U;
     int wide = small ? 0 : width("New identity", 14 * U) + 22 * U;
@@ -2220,6 +2274,7 @@ static void drawBar(Ui& u, Surface& s) {
     word(s, all, t.x + (t.w - width(label, 14 * U, F_BOLD)) / 2, t.y, t.h, label, 14 * U, 0xFFFFFF, F_BOLD);
     if (u.at[B_IDENTITY].w) mid(B_IDENTITY, "New identity", 14 * U, INK);
     mid(B_MARK, "\xE2\x98\x86", 19 * U, INK);
+    mid(B_TOOLS, "</>", 13 * U, u.tools ? ui::STRONG : INK);
     if (loads) { // a light runs along the lower edge
         int span = u.w / 5, x = static_cast<int>(timerMillis() / 3 % static_cast<uint32_t>(u.w + span)) - span;
         drawBox(s, all, x, u.barH - 2 * U, span, 2 * U, 0, MARK);
@@ -2471,6 +2526,9 @@ static void drawList(Ui& u, Surface& s, const Clip& area) { // the choices of a 
         text.release();
     }
 }
+static void drawTools(Ui& r, Surface& s);
+static void drawChosen(Ui& r, Surface& s);
+static bool toolsOpen(const Ui& r);
 static void draw(Ui& u) {
     int w = u.v->wantW, h = u.v->wantH;
     if (!u.v->px || u.v->w != w || u.v->h != h) {
@@ -2510,16 +2568,17 @@ static void draw(Ui& u) {
         word(s, c, x + 12 * U, y, 38 * U, t, 15 * U, ui::STRONG);
         drawBox(s, c, x + 13 * U + width(t, 15 * U), y + 9 * U, U, 20 * U, 0, MARK);
     }
+    if (toolsOpen(u)) { drawChosen(u, s); u.dirty = false; drawTools(u, s); } else u.dirty = false;
     drawBar(u, s);
     u.v->changed = true;
-    u.dirty = u.filmDue = false;
+    u.filmDue = false;
 }
 
 // Only the films, when nothing else has changed.
 static void drawFilms(Ui& u) {
     u.filmDue = false;
     if (!u.built || !u.visible || u.dirty || !u.v->px || u.v->w != u.w || u.v->h != u.h || u.v->wantW != u.w || u.v->wantH != u.h) return;
-    if (u.list || u.noteMs || u.hint[0] || u.inFind) { u.dirty = true; return; }
+    if (u.list || u.noteMs || u.hint[0] || u.inFind || toolsOpen(u)) { u.dirty = true; return; }
     showFilms(u);
     Page& p = u.built->page;
     Surface s = {u.v->px, u.v->w, u.v->h, u.v->w};
@@ -2541,7 +2600,7 @@ static void drawInner(Ui& r, Ui& u) { // the films of the pages inside: that pie
         if (!c.filmDue) continue;
         c.filmDue = false;
         if (!r.built || !r.visible || r.dirty || !r.v->px || r.v->w != r.w || r.v->h != r.h || !c.built || !c.shown) continue;
-        if (listOwner(r) || r.noteMs || r.hint[0] || r.inFind) { r.dirty = true; continue; }
+        if (listOwner(r) || r.noteMs || r.hint[0] || r.inFind || toolsOpen(r)) { r.dirty = true; continue; }
         Surface s = {r.v->px, r.v->w, r.v->h, r.v->w};
         const Rect at = placeOf(c);
         for (int i = 0; i < c.built->page.items.n; i++) {
@@ -2833,8 +2892,11 @@ static void findNext(Ui& u) {
 }
 static void pageKey(Ui& u, char key);
 static void innerKey(Ui& u, char key);
+#include "devtools.inc"
+static bool toolsOpen(const Ui& r) { return r.tools && r.tools->open; }
 static void onKey(Ui& u, char key) {
     uint8_t k = static_cast<uint8_t>(key);
+    if (toolKey(u, key)) return;
     if (k == KEY_RESIZED) return;
     if (k == KEY_CTRL + 12) { u.inAddress = u.all = true; u.inFind = false; Doc* d = now(u); setField(u.address, d && !d->internal ? d->url : ""); u.dirty = true; return; }
     if (k == KEY_CTRL + 18) { reload(u); return; }
@@ -2922,6 +2984,7 @@ static void pageKey(Ui& u, char key) { // what the key does by itself
 }
 static void onPress(Ui& u, int button, int x, int y) {
     u.dirty = true;
+    if (!u.parent && toolPress(u, button, x, y)) return;
     if (!u.parent) if (Ui* l = listOwner(u)) if (l != &u) { Rect at = placeOf(*l); onPress(*l, button, x - at.x, y - at.y); return; }
     if (u.list) { if (in(u.listBox, x, y)) pickOption(u, u.listTop + (y - u.listBox.y) / (26 * u.U)); else u.list = nullptr; return; }
     bool wasAddress = u.inAddress;
@@ -2936,6 +2999,7 @@ static void onPress(Ui& u, int button, int x, int y) {
             case B_SHIELD: internalPage(u, "privacy"); return;
             case B_IDENTITY: action(u, "identity"); return;
             case B_MARK: addBookmark(u); return;
+            case B_TOOLS: toolToggle(u); return;
             default: break;
         }
         return;
@@ -2969,6 +3033,7 @@ static void onPress(Ui& u, int button, int x, int y) {
     setFocus(u, n && n->tag != T_LABEL && !attrOf(n, "disabled") ? n : nullptr);
 }
 static void onRelease(Ui& u, int button, int x, int y) {
+    if (!u.parent && toolRelease(u, x, y)) return;
     if (Ui* c = u.pressedIn) { u.pressedIn = nullptr; onRelease(*c, button, x - c->spot.x, y - c->spot.y); return; }
     if (u.dragging >= 0) { u.dragging = -1; u.dirty = true; return; }
     if (u.sliding) { u.sliding = nullptr; u.dirty = true; return; }
@@ -2985,6 +3050,7 @@ static void onRelease(Ui& u, int button, int x, int y) {
 static void hover(Ui& u) {
     int &lastX = u.lastX, &lastY = u.lastY;
     if (u.v->mouseX == lastX && u.v->mouseY == lastY) return;
+    if (!u.parent && toolHover(u)) return;
     bool bar = lastY >= 0 && lastY < u.barH;
     lastX = u.v->mouseX; lastY = u.v->mouseY;
     if (bar || (lastY >= 0 && lastY < u.barH)) u.dirty = true;
@@ -3016,6 +3082,7 @@ static void lazyPictures(Ui& u) { // those that are asked for when they come nea
     wantHelpers(d);
 }
 static void wheel(Ui& u, int x, int y, int by) {
+    if (!u.parent && toolWheel(u, x, y, by)) return;
     if (u.list) u.list = nullptr;
     Frame* f = u.over && u.over->framed ? frameOf(u, u.over) : nullptr;
     if (f && (most(*f->ui) || f->ui->dom)) { // it moves, unless it is at its end
@@ -3101,6 +3168,7 @@ static void browserTask(void* arg) {
         openWindow(*u, r->first);
         dropPage(*u);
         setShown(*u, nullptr);
+        toolDrop(*u);
         while (Mail* m = u->mail) { u->mail = m->next; drop(m); }
         for (int i = 0; i < u->b.count; i++) forget(u->b.history[i]);
         clearKept(u->b);
@@ -3177,6 +3245,7 @@ static void textTask(void* arg) {
         }
         forget(d);
     } else err("browser: this address cannot be opened\n");
+    toolDrop(*u);
     kfree(url);
     clearCookies(u->b);
     torModeForget(u->b.id);

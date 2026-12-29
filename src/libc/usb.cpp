@@ -1,4 +1,5 @@
 #include <desktop.hpp>
+#include <drives.hpp>
 #include <usb.hpp>
 #include <heap.hpp>
 #include <interrupts.hpp>
@@ -109,6 +110,19 @@ struct UsbNet {
     EthernetPort port;
 };
 static UsbNet g_usbNet;
+
+// Sticks and other disks ("bulk-only transport"). Only the installer reads or writes them.
+struct UsbDisk {
+    Controller* c;
+    Device* d;                              // null: none
+    uint8_t in, out;
+    uint8_t* room;                          // 64 KiB for data, then command, answer and rings; kept for the next one
+    Ring from, to;
+    uint32_t wait, code, tag, blocks, blockSize;
+    bool broken, asked;
+    char model[42];
+};
+static UsbDisk g_disks[4];
 static uint8_t* g_netMemory = nullptr;
 
 static uint32_t read32(uintptr_t a) { return *reinterpret_cast<volatile uint32_t*>(a); }
@@ -177,6 +191,7 @@ static Device* bySlot(Controller* c, uint32_t slot) {
     for (Device* d : c->devices) if (d && d->slot && d->slot == slot) return d;
     return nullptr;
 }
+static UsbDisk* diskOf(const Device* d, uint32_t target) { for (UsbDisk& k : g_disks) if (k.d == d && (target == k.in || target == k.out)) return &k; return nullptr; }
 static void takeEvents(Controller* c) {
     bool any = false;
     while ((c->events[c->eventAt].control & 1) == c->eventCycle) {
@@ -191,6 +206,8 @@ static void takeEvents(Controller* c) {
                 if (code != CC_SUCCESS && code != CC_SHORT) n.broken = true;
                 else if (target == n.out) n.done++;
                 else { n.size[n.arrived % NET_BUFFERS] = NET_SIZE - (e.status & 0xFFFFFF); n.arrived++; }
+            } else if (UsbDisk* k = d ? diskOf(d, target) : nullptr) {
+                if (at == k->wait || (code != CC_SUCCESS && code != CC_SHORT)) { k->code = code; k->wait = 0; }
             } else if (d && target == d->keyEp && d->keyEp) {
                 if (code == CC_SUCCESS || code == CC_SHORT) { keyReport(d, d->report()); askReport(c, d); }
                 else d->keyEp = 0; // unplugged, or broken: the task finds out which
@@ -283,6 +300,7 @@ static void endpointContext(Controller* c, Device* d, uint32_t id, uint32_t type
 }
 
 static void forget(Controller* c, Device* d) {
+    for (UsbDisk& k : g_disks) if (k.d == d) { k.d = nullptr; k.code = 0; k.wait = 0; Serial::writeString("[usb] disk removed\n"); }
     if (d == g_usbNet.d) {
         g_usbNet.d = nullptr;
         g_net->offerPort(nullptr);
@@ -496,6 +514,102 @@ static void startHub(Controller* c, Device* d) {
 }
 
 // A device was reset and answers at address 0. Give it a slot and see what it is.
+// ---------------------------------------------------------------------------
+// Disks
+// ---------------------------------------------------------------------------
+static bool diskAt(const Device* d) { for (const UsbDisk& k : g_disks) if (k.d == d) return true; return false; }
+static bool diskPass(UsbDisk& k, bool in, uint8_t* at, uint32_t len, uint32_t ms) { // one piece of data over the wire
+    if (!k.d || k.broken) return false;
+    k.code = 0;
+    k.wait = (in ? k.from : k.to).push(low(at), 0, len, TRB_NORMAL << 10 | 1 << 5 | (in ? 1 << 2 : 0));
+    ring(k.c, k.d->slot, in ? k.in : k.out);
+    for (uint32_t t = timerMillis(); k.wait && timerMillis() - t < ms;) { usbPoll(); if (k.wait) cpuRelax(); }
+    if (k.code == CC_SUCCESS || k.code == CC_SHORT) return true;
+    k.broken = true;                        // the task of the driver starts it afresh
+    return false;
+}
+static bool diskDo(UsbDisk& k, const uint8_t* command, uint8_t size, uint32_t len, bool in, uint32_t ms = 20000) { // a SCSI command; data in k.room
+    uint8_t *cbw = k.room + 65536, *csw = cbw + 64;
+    memset(cbw, 0, 128);
+    put32(cbw, 0x43425355); put32(cbw + 4, ++k.tag); put32(cbw + 8, len);
+    cbw[12] = in ? 0x80 : 0; cbw[14] = size;
+    memcpy(cbw + 15, command, size);
+    if (!diskPass(k, false, cbw, 31, 5000) || (len && !diskPass(k, in, k.room, len, ms)) || !diskPass(k, true, csw, 13, ms)) return false;
+    if (usb32(csw) != 0x53425355 || usb32(csw + 4) != k.tag || csw[12] > 1) { k.broken = true; return false; }
+    return csw[12] == 0;
+}
+static bool diskReady(UsbDisk& k) { // asks what it is, the first time somebody wants to know
+    if (k.asked) return k.blocks != 0;
+    k.asked = true;
+    static const uint8_t WHO[6] = {0x12, 0, 0, 0, 36, 0}, WHY[6] = {3, 0, 0, 0, 18, 0}, READY[6] = {}, SIZE[10] = {0x25};
+    if (!diskDo(k, WHO, 6, 36, true) || k.room[0] & 31) return false; // only disks
+    uint32_t m = 0;
+    for (int i = 8; i < 32; i++) { char c = static_cast<char>(k.room[i]); if (c < ' ' || c > '~') c = ' '; if (c == ' ' && (!m || k.model[m - 1] == ' ')) continue; k.model[m++] = c; }
+    while (m && k.model[m - 1] == ' ') m--;
+    k.model[m] = '\0';
+    for (int i = 0; i < 20 && !diskDo(k, READY, 6, 0, true); i++) { if (k.broken) return false; diskDo(k, WHY, 6, 18, true); sleepMs(150); }
+    if (!diskDo(k, SIZE, 10, 8, true)) return false;
+    auto big = [&](int i) { return static_cast<uint32_t>(k.room[i]) << 24 | static_cast<uint32_t>(k.room[i + 1]) << 16 | static_cast<uint32_t>(k.room[i + 2]) << 8 | k.room[i + 3]; };
+    k.blocks = big(0) == 0xFFFFFFFF ? 0 : big(0) + 1; // more than 2 TiB: not for us
+    k.blockSize = big(4);
+    return k.blocks != 0;
+}
+static bool diskMove(Drive& d, uint64_t lba, uint32_t count, bool write) {
+    const uint8_t c[10] = {static_cast<uint8_t>(write ? 0x2A : 0x28), 0, static_cast<uint8_t>(lba >> 24), static_cast<uint8_t>(lba >> 16), static_cast<uint8_t>(lba >> 8), static_cast<uint8_t>(lba), 0, static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count), 0};
+    return diskDo(g_disks[d.unit], c, 10, count * 512, !write, 60000);
+}
+static bool diskFlush(Drive& d) { static const uint8_t SYNC[10] = {0x35}; UsbDisk& k = g_disks[d.unit]; diskDo(k, SYNC, 10, 0, true, 60000); return !k.broken && k.d; } // some do not know the command
+int usbDisks(Drive* list, int most) {
+    int n = 0;
+    for (int i = 0; i < 4 && n < most; i++) {
+        UsbDisk& k = g_disks[i];
+        if (!k.d || k.broken || !diskReady(k)) continue;
+        Drive& d = list[n++];
+        memset(&d, 0, sizeof(d));
+        formatText(d.name, sizeof(d.name), "usb%d", i);
+        copyText(d.model, sizeof(d.model), k.model[0] ? k.model : "USB disk");
+        d.sectorSize = k.blockSize;
+        d.sectors = static_cast<uint64_t>(k.blocks) * (k.blockSize / 512);
+        d.usb = true; d.unit = i; d.move = diskMove; d.flush = diskFlush; d.room = k.room;
+    }
+    return n;
+}
+static bool startDisk(Controller* c, Device* d, const uint8_t* conf, uint32_t len) {
+    uint8_t in = 0, out = 0;
+    uint32_t inPacket = 0, outPacket = 0;
+    bool here = false;
+    for (uint32_t i = 0; i + 2 <= len && conf[i] >= 2 && i + conf[i] <= len; i += conf[i]) {
+        const uint8_t* x = conf + i;
+        if (x[1] == 4 && x[0] >= 9) { if (in && out) break; here = x[5] == 8 && x[6] == 6 && x[7] == 0x50 && !x[3]; in = out = 0; }
+        else if (here && x[1] == 5 && x[0] >= 7 && (x[3] & 3) == 2) {
+            const uint8_t target = static_cast<uint8_t>((x[2] & 15) * 2 + (x[2] >> 7));
+            if (x[2] & 0x80) { in = target; inPacket = usb16(x + 4) & 0x7FF; } else { out = target; outPacket = usb16(x + 4) & 0x7FF; }
+        }
+    }
+    if (!in || !out || !inPacket || !outPacket) return false;
+    UsbDisk* k = nullptr;
+    for (UsbDisk& q : g_disks) if (!k && !q.d) k = &q;
+    if (!k) return false;
+    uint8_t* room = k->room;
+    if (!room) { // on a 64 KiB boundary: no transfer may cross one
+        uint8_t* raw = static_cast<uint8_t*>(kmalloc(3 * 65536));
+        if (!raw) return false;
+        room = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(raw) + 65535) & ~static_cast<uintptr_t>(65535));
+    }
+    memset(k, 0, sizeof(*k));
+    k->room = room; k->c = c; k->in = in; k->out = out;
+    k->from.init(reinterpret_cast<Trb*>(room + 65536 + 1024));
+    k->to.init(k->from.trb + RING);
+    clearInput(c, d, 1u | 1u << in | 1u << out);
+    slotContext(c, d, in > out ? in : out);
+    endpointContext(c, d, in, 6, inPacket, 0, k->from);
+    endpointContext(c, d, out, 2, outPacket, 0, k->to);
+    if (command(c, CMD_CONFIGURE, d->slot, low(d->page[1])) != CC_SUCCESS) return false;
+    k->d = d;
+    Serial::writeString("[usb] disk ready\n");
+    return true;
+}
+
 static bool attach(Controller* c, uint8_t rootPort, uint8_t speed, Device* hub, uint8_t hubPort) {
     if (command(c, CMD_ENABLE_SLOT, 0) != CC_SUCCESS || !c->resultSlot) return false;
     uint8_t slot = static_cast<uint8_t>(c->resultSlot);
@@ -573,7 +687,7 @@ static bool attach(Controller* c, uint8_t rootPort, uint8_t speed, Device* hub, 
     if (request(c, d, 0x00, 9, net.kind ? net.configuration : conf[5], 0, 0) < 0) return true;
     if (net.kind) { startNet(c, d, net); return true; }
     if (d->cls == 9) { if (d->depth < 5 && speed <= SPEED_HIGH) startHub(c, d); }
-    else startInput(c, d, conf, total);
+    else if (d->cls != 8 || !startDisk(c, d, conf, total)) startInput(c, d, conf, total);
     return true;
 }
 
@@ -722,6 +836,12 @@ static void usbTask(void*) {
             forget(c, d);
             sleepMs(500);
         }
+        for (UsbDisk& k : g_disks) if (k.d && k.broken) {
+            Device* d = k.d;
+            Device* hub = d->parent ? bySlot(k.c, d->parent) : nullptr;
+            if (hub) hub->hubUp &= ~(1u << d->parentPort); else k.c->handled &= ~(1u << d->rootPort);
+            forget(k.c, d);
+        }
         sleepMs(300);
     }
 }
@@ -734,7 +854,7 @@ int usbList() {
         out("  Controller %02x:%02x.%u with %u ports\n", c->bus, c->device, c->function, c->ports);
         for (const Device* d : c->devices) {
             if (!d || !d->slot) continue;
-            const char* what = d == g_usbNet.d ? "network" : d->keyboard ? d->mouse ? "keyboard and mouse" : "keyboard" : d->mouse ? "mouse" : d->cls == 9 ? "hub" : d->cls == 3 ? "input device" : d->cls == 8 ? "storage (no driver)" : d->cls == 0xE0 ? "wireless (no driver)" : "device (no driver)";
+            const char* what = d == g_usbNet.d ? "network" : d->keyboard ? d->mouse ? "keyboard and mouse" : "keyboard" : d->mouse ? "mouse" : d->cls == 9 ? "hub" : diskAt(d) ? "disk" : d->cls == 3 ? "input device" : d->cls == 8 ? "storage (no driver)" : d->cls == 0xE0 ? "wireless (no driver)" : "device (no driver)";
             out("    port %-2u %04x:%04x  %s, %sbit/s\n", d->parent ? d->parentPort : d->rootPort, d->vendor, d->product, what, SPEEDS[d->speed < 7 ? d->speed : 0]);
         }
     }

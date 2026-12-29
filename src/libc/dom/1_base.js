@@ -130,7 +130,7 @@ kind('ClipboardEvent', Event, { clipboardData: null });
 kind('BeforeUnloadEvent', Event, {});
 kind('SecurityPolicyViolationEvent', Event, {});
 
-const say = (what, words) => $.log(what, words.map(w => typeof w === 'string' ? w : $.show(w)).join(' '));
+const say = (what, words) => $.log(what, words.map(w => typeof w === 'string' ? w : $.look(w)).join(' '));
 let reporting = false;
 let hush; // not worth a word: a worker that starts again
 function report(e, waited) {
