@@ -142,6 +142,7 @@ OBJS := \
 	$(BUILD_DIR)/player.o \
 	$(BUILD_DIR)/sound.o \
 	$(BUILD_DIR)/chime.o \
+	$(BUILD_DIR)/motion.o \
 	$(BUILD_DIR)/erase.o \
 	$(BUILD_DIR)/unix.o \
 	$(BUILD_DIR)/apps.o \
@@ -238,6 +239,7 @@ X64_OBJS := \
 	$(BUILD_DIR)/player64.o \
 	$(BUILD_DIR)/sound64.o \
 	$(BUILD_DIR)/chime64.o \
+	$(BUILD_DIR)/motion64.o \
 	$(BUILD_DIR)/erase64.o \
 	$(BUILD_DIR)/unix64.o \
 	$(BUILD_DIR)/apps64.o \
@@ -308,7 +310,7 @@ $(SCRIPTS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Oz
 $(SCRIPTS:%=$(BUILD_DIR)/%.o) $(SCRIPTS:%=$(BUILD_DIR)/%64.o): $(wildcard $(SRC_DIR)/libc/dom/*.js) $(wildcard $(SRC_DIR)/libc/js_*.hpp)
 
 # What a page keeps busy, and what draws the desktop.
-QUICK := linux linux_mem css layout js_vm js_text js_regex ui vga desktop splash chime erase
+QUICK := linux linux_mem css layout js_vm js_text js_regex ui vga desktop splash chime motion erase
 $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 

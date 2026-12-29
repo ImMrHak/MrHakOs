@@ -81,7 +81,7 @@ make run32-net
 When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 12.0  64-bit, 128M memory
+MrHakOS 12.1  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
@@ -223,6 +223,7 @@ MrHakOS/
         ├── dom.cpp, dom/*.js        # What scripts see of a page
         ├── h264.cpp, aac.cpp, player.cpp  # Video, sound, and films as a whole
         ├── sound.cpp, play.cpp      # Intel HD Audio; the commands volume and play
+        ├── chime.cpp, motion.cpp    # The system sounds; pictures on the move
         ├── fault.cpp                # Ends a command that made a mistake, instead of the system
         ├── privacy.cpp              # Trackers, tracking marks, which site is which
         ├── onion.cpp                # .onion sites
@@ -339,6 +340,8 @@ Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` secti
 `erase.cpp` ends every session. It stops the devices that write into memory, moves to a stack and page tables of its own, overwrites all usable memory with random data and then switches off or restarts. Only that room and the kernel's code and constants stay. Nothing in `lastSteps()` may use another variable, call the heap or wait for an interrupt.
 
 `desktop.cpp` runs in its own task: welcome page, login screen, Wi-Fi panel (scanning and joining run in a task called `wifi`), wallpaper, bar, dock, windows, menus and dialogs. `files.cpp` holds the folders: icons, selection, renaming, copy and paste, drag and drop, and the trash (`~/.local/share/Trash`). `ui.cpp` draws the shapes, letters and icons that both use. The picture is put together in memory and only the changed part goes to the screen. File actions run as the normal user, never as root.
+
+Movement: `moving(change)` in `desktop.cpp` runs a change while `ui::paint` only collects what it would draw, then turns the old picture into the new one (`motion.cpp`, only the part that changed, by the clock). `windowMoves` works out from the window before and after whether it opens, closes, goes to the dock or changes its size. Calls inside another one join it. It ends early when a button is pressed, and without memory or a clock interrupt the change is simply shown. The dock and the messages move in `motions()` and stop nobody. The short sounds are made at once by `cueMake` in `chime.cpp` and played by the mixer, so `cuePlay` never waits.
 
 The first window holds the terminals and the second one the browsers, each with its own tabs (`Console::web` says where a tab belongs). `browser` typed in a terminal opens the browser window.
 

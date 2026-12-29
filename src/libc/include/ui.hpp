@@ -52,6 +52,7 @@ void popup(const MenuItem* items, int n, int x, int y);
 struct Dialog { char title[64]; char text[8][2][96]; int lines; const char* yes; int act; Icon icon; }; // text: a name and what it is, or only the first
 void openDialog(const Dialog& d);
 void paint(const Rect& r);
+extern bool g_animate;                  // windows and menus move
 void runInTerminal(const char* command);
 void openWeb(const char* address);
 void openFolder(const char* path);

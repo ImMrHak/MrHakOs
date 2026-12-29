@@ -9,7 +9,7 @@
 
 Starts from a USB stick. Runs in memory and forgets everything when you switch it off.
 
-[![Version 12.0](https://img.shields.io/badge/version-12.0-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
+[![Version 12.1](https://img.shields.io/badge/version-12.1-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
 [![Boot: UEFI and BIOS](https://img.shields.io/badge/boot-UEFI%20%7C%20BIOS-0f766e)](#put-it-on-a-usb-stick)
@@ -51,7 +51,8 @@ lives in memory: switch the computer off, and it's gone.
 | 📶 **Wi-Fi and cable** | Drivers for Intel and MediaTek Wi-Fi, Realtek and Intel network cards, and Android phones over USB. |
 | 🔐 **Checked connections** | TLS 1.3 and 1.2 with full certificate and revocation checks, and a clock set from servers that prove who they are. |
 | ⌨️ **A shell you already know** | Over 100 commands, pipes, scripts, variables, background jobs, users and `sudo`, with completion and colours while you type. |
-| 🔊 **Sound** | Intel HD Audio driver, volume keys, and a player for WAV and MP4 sound. |
+| 🔊 **Sound** | Intel HD Audio driver, volume keys, a player for WAV and MP4 sound, and soft system sounds that are worked out while they play. |
+| ✨ **Movement** | Windows grow, fly to the dock and back, menus and messages slide, dock icons hop. One switch turns it off. |
 | 💨 **Runs in memory** | Leaves the files on your PC alone. Your own files, history and cookies are gone after switching off: memory is overwritten with random data first. |
 
 ## How it works

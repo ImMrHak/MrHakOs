@@ -1,5 +1,6 @@
 // The tools `volume` and `play`.
 #include <console.hpp>
+#include <heap.hpp>
 #include <interrupts.hpp>
 #include <player.hpp>
 #include <shell.hpp>
@@ -97,6 +98,14 @@ static int cmdPlay(int argc, char** argv) {
     if (strcmp(argv[1], "test") == 0) return playTest();
     if (strcmp(argv[1], "chime") == 0) { chimePlay(); return 0; }
     if (strcmp(argv[1], "goodbye") == 0) { chimePlay(true); return 0; }
+    for (int i = 0; i < CUES; i++) if (strcmp(argv[1], CUE_NAME[i]) == 0) {
+        int n = 0;
+        int16_t* d = cueMake(i, &n);
+        Voice* v = d ? soundOpen(CHIME_RATE) : nullptr;
+        bool good = v && put(v, d, n);
+        kfree(d);
+        return v ? finish(v, good) : 1;
+    }
     Buffer data;
     data.limit = bigLimit();
     if (!readInput("play", argc, argv, 1, data)) { data.release(); return 1; }
@@ -118,6 +127,6 @@ static int cmdPlay(int argc, char** argv) {
 }
 const Command SOUND_COMMANDS[] = {
     {"volume", cmdVolume, "volume [0-100|up|down|mute]", "show or change how loud the sound is", G_SYSTEM},
-    {"play", cmdPlay, "play FILE|test|chime|goodbye", "play a WAV or MP4 sound file, three test tones, or the sound of the start or the end", G_SYSTEM},
+    {"play", cmdPlay, "play FILE|test|chime|goodbye|message|wrong|unlock|lock|trash|step", "play a WAV or MP4 sound file, three test tones, or a sound of the system", G_SYSTEM},
     {nullptr, nullptr, nullptr, nullptr, nullptr},
 };

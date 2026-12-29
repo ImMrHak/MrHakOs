@@ -1,11 +1,13 @@
 #include <desktop.hpp>
 #include <clock.hpp>
 #include <console.hpp>
+#include <chime.hpp>
 #include <cpu.hpp>
 #include <filesystem.hpp>
 #include <heap.hpp>
 #include <interrupts.hpp>
 #include <kernel.hpp>
+#include <motion.hpp>
 #include <nettools.hpp>
 #include <serial.hpp>
 #include <shell.hpp>
@@ -287,7 +289,7 @@ static int dockSize() { return F * 5 / 2; }
 static Rect dockRect() { int s = dockSize(), w = APPS * (s + F / 2) + F * 5 / 4, h = s + F * 9 / 10; return {(W - w) / 2, H - h - F / 3, w, h}; }
 static Rect dockItem(int i) { Rect d = dockRect(); int s = dockSize(); return {d.x + F / 2 + i * (s + F / 2) + (i == D_TRASH ? F / 2 : 0), d.y + F / 3, s, s}; }
 static Rect workRect() { int y = dockRect().y - F / 4; return {0, g_bar.h, W, y - g_bar.h}; }
-static Console* tabOf(const char* title) { size_t n = strlen(title); for (Console& c : g_consoles) if (c.open && !c.web && !c.prompting && startsWith(c.title, title) && (c.title[n] == ' ' || !c.title[n])) return &c; return nullptr; }
+
 static bool openKind(Kind k) { for (const Win& w : g_wins) if (w.open && w.kind == k) return true; return false; }
 static bool running(int app) {
     if (app == D_FILES) { for (const Win& w : g_wins) if (w.open && w.kind == W_FILES) return true; return false; }
@@ -296,6 +298,16 @@ static bool running(int app) {
 static uint8_t g_dockSeen = 0;          // what runs, as drawn
 static uint8_t dockNow() { uint8_t v = trashFull() ? 128 : 0; for (int i = 0; i < APPS; i++) if (running(i)) v = static_cast<uint8_t>(v | 1 << i); return v; }
 static Rect dockLabel(int i) { Rect c = dockItem(i); int w = width(DOCK[i].name) + F * 3 / 2; return {c.x + c.w / 2 - w / 2, dockRect().y - F * 9 / 4, w, F * 9 / 5}; }
+bool ui::g_animate = true;
+static int g_lift[APPS];                // how far each icon has come up under the pointer, 0..256
+static uint32_t g_hopMs[APPS];          // since when it hops because its program starts, 0 = it does not
+static const uint32_t HOP = 640;
+static int hopNow(int i) { // two hops, the second one lower
+    uint32_t t = g_hopMs[i] ? timerMillis() - g_hopMs[i] : HOP;
+    if (t >= HOP) return 0;
+    int first = t < 380, x = first ? static_cast<int>(t) * 512 / 380 : static_cast<int>(t - 380) * 512 / 260;
+    return sine(x) * (first ? F : F * 2 / 5) / 1024;
+}
 static void drawDock() {
     Rect d = dockRect();
     if (!seen({d.x - F * 5, d.y - F * 3, d.w + F * 10, d.h + F * 4})) return;
@@ -306,8 +318,9 @@ static void drawDock() {
     for (int i = 0; i < APPS; i++) {
         Rect c = dockItem(i);
         bool hot = g_spot == S_DOCK + i;
-        if (hot) box(c.x - F / 5, c.y - F / 5, c.w + F * 2 / 5, c.h + F * 2 / 5, F / 2, 0xFFFFFF, 15, 30);
-        icon(i == D_TRASH && trashFull() ? I_TRASHFULL : DOCK[i].icon, c.x, c.y, c.w);
+        int up = g_lift[i] * (F * 2 / 5) / 256 + hopNow(i);
+        if (g_lift[i]) box(c.x - F / 5, c.y - F / 5, c.w + F * 2 / 5, c.h + F * 2 / 5, F / 2, 0xFFFFFF, 15, 30 * g_lift[i] / 256);
+        icon(i == D_TRASH && trashFull() ? I_TRASHFULL : DOCK[i].icon, c.x, c.y - up, c.w);
         if (running(i)) box(c.x + c.w / 2 - F / 4, d.y + d.h - F / 3, F / 2, 3 * U, 3 * U / 2, C_BLUE);
         if (hot) { Rect l = dockLabel(i); panel(l, 7 * U, PANEL); center(DOCK[i].name, l.x + l.w / 2, baseIn(l.y, l.h), C_WHITE); }
     }
@@ -702,9 +715,18 @@ static void drawDialog() {
 static char g_note[64];
 static uint32_t g_noteMs = 0;           // since when, 0 = none
 static Rect g_noteBox;
-static void drawNote() {
-    const Rect& n = g_noteBox;
-    if (!seen(n)) return;
+static uint32_t g_noteEndMs = 0;         // since when it leaves
+static const int NOTE_IN = 280, NOTE_OUT = 200;
+static Rect noteArea() { return {g_noteBox.x, g_noteBox.y, W - g_noteBox.x, g_noteBox.h}; }
+static bool noteMoves() { return g_noteMs && g_animate && (g_noteEndMs || timerMillis() - g_noteMs < static_cast<uint32_t>(NOTE_IN) + 40); }
+static void drawNote() { // it comes in from the right and leaves there
+    Rect n = g_noteBox;
+    if (!seen(noteArea())) return;
+    if (noteMoves()) {
+        int t = g_noteEndMs ? static_cast<int>(timerMillis() - g_noteEndMs) * 1024 / NOTE_OUT : 1024 - glide(static_cast<int>(timerMillis() - g_noteMs), NOTE_IN);
+        if (t > 1024) t = 1024;
+        n.x += (W - n.x) * (g_noteEndMs ? t * t / 1024 : t) / 1024;
+    }
     panel(n, 10 * U, 0x1A202B);
     ring(n.x + F * 5 / 4, n.y + n.h / 2, F * 4 / 5, 4 * U, C_BLUE, C_VIOLET);
     say(n.x + F * 9 / 4, baseIn(n.y, n.h), g_note, C_WHITE);
@@ -915,9 +937,12 @@ static void toGlass(const Rect& r, const uint32_t* from) {
     V->blit(r.x, r.y, r.w, r.h, from + static_cast<size_t>(r.y) * static_cast<size_t>(W) + r.x, W);
     V->drop();
 }
+static bool g_quiet = false;            // something is about to move: changes are only collected
+static Rect g_changed;
 void ui::paint(const Rect& where) {
     Rect r = onScreen(where);
     if (!g_active || !r.w || !r.h) return;
+    if (g_quiet) { g_changed = around(g_changed, r); return; }
     compose(r);
     toGlass(r, g_canvas);
 }
@@ -925,16 +950,19 @@ static void paintAll() { paint({0, 0, W, H}); }
 static void repaintText(const Rect& r) { paint(r); }
 
 // From one picture to the next, softly.
+static int g_softMs = 0;                 // how long the change may take that is being collected
 template <class Change> static void crossfade(Change change, int span = 260) {
+    if (g_quiet) { change(); paintAll(); if (span > g_softMs) g_softMs = span; return; }
     size_t n = static_cast<size_t>(W) * static_cast<size_t>(H);
     uint32_t* old = static_cast<uint32_t*>(kmallocAny(n * 4));
     if (old) { compose({0, 0, W, H}); memcpy(old, g_canvas, n * 4); }
     change();
     compose({0, 0, W, H});
     uint32_t start = timerMillis();
+    if (!g_animate) span = 0;
     V->lift();
     for (int part = 0; old && part < 256;) {
-        int now = static_cast<int>(timerMillis() - start) * 256 / span;
+        int now = span ? static_cast<int>(timerMillis() - start) * 256 / span : 256;
         if (now >= 256 || !timerInterruptsLive()) break;
         if (now <= part) { asm volatile("pause"); continue; }
         // What is left of the old one: the part that was mixed in already counts.
@@ -951,6 +979,75 @@ template <class Change> static void crossfade(Change change, int span = 260) {
     toGlass({0, 0, W, H}, g_canvas);
 }
 
+// Windows, menus and panels do not just appear: they grow, slide or fade. The change
+// is made at once and only collected; then the old picture turns into the new one.
+struct Path2 { Rect from, to, start, end; int ms, solid0, solid1; int8_t rest; }; // from, to: where it was and will be (w 0: nowhere); start, end: the way it goes; rest: what does not travel changes early (-1), late (1) or evenly
+static Path2 g_way;                     // ms 0: nothing travels, the pictures only melt together
+static void watchText();
+static bool pressWaits() { for (uint8_t i = g_eventOut; i != g_eventIn; i = static_cast<uint8_t>((i + 1) & 63)) if (g_events[i].kind == E_PRESS) return true; return false; }
+template <class Change> static void moving(Change change, int ms = 110) {
+    if (g_quiet) { change(); if (ms > g_softMs) g_softMs = ms; return; }
+    if (!g_active || g_locked || !g_animate || !timerInterruptsLive()) { change(); return; }
+    compose({0, 0, W, H});              // text and pages have been drawn past it
+    g_changed = {0, 0, 0, 0};
+    g_way = {};
+    g_softMs = ms;
+    g_quiet = true;
+    V->covered = [](const Rect&) {};
+    change();
+    g_quiet = false;
+    watchText();
+    Rect all = onScreen(g_changed);
+    if (!all.w || !all.h) return;
+    Path2 w = g_way;
+    if (!w.ms) w.ms = g_softMs;
+    Motion m;
+    bool good = motionStart(m, all, g_canvas, W);
+    compose(all);
+    const uint32_t start = timerMillis();
+    for (uint32_t last = start - 100; good;) {
+        uint32_t now = timerMillis();
+        int age = static_cast<int>(now - start);
+        if (age >= w.ms || pressWaits()) break; // who goes on working does not wait for it
+        if (now - last < 7) { asm volatile("pause"); continue; }
+        last = now;
+        int t = glide(age + 4, w.ms), solid = w.solid0 + (w.solid1 - w.solid0) * t / 1024, part = w.rest < 0 ? t * 256 / 400 : w.rest ? (t - 700) * 256 / 324 : t / 4;
+        motionFrame(m, w.from, w.to, between(w.start, w.end, t), part > 256 ? 256 : part < 0 ? 0 : part, solid > 256 ? 256 : solid < 0 ? 0 : solid);
+        V->lift();
+        V->blit(all.x, all.y, all.w, all.h, m.out, all.w);
+        V->drop();
+        if (V->pointerOn) V->movePointer(g_mouseX, g_mouseY);
+    }
+    motionEnd(m);
+    toGlass(all, g_canvas);
+}
+static Rect smaller(const Rect& r, int percent) { int w = r.w * percent / 100, h = r.h * percent / 100; return {r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h}; }
+static void dropsDown(const Rect& r) { g_way = {{0, 0, 0, 0}, r, {r.x, r.y - F / 2, r.w, r.h}, r, 130, 0, 400, 0}; }
+static int dockOf(Kind k) { return k == W_TERM ? D_TERM : k == W_WEB ? D_WEB : k == W_TASKS ? D_TASKS : k == W_SETTINGS ? D_SETTINGS : D_FILES; }
+static Rect placeNow(int at) { // of a window that can be seen
+    if (at < 0 || !g_wins[at].open || g_wins[at].min) return {0, 0, 0, 0};
+    return g_full && g_fullAt == at ? Rect{0, 0, W, H} : g_wins[at].r;
+}
+// change tells which window it was about, for a new one; at: that is known before.
+template <class Change> static void windowMoves(int at, Change change) {
+    moving([&] {
+        const Rect none = {0, 0, 0, 0}, from = placeNow(at);
+        const bool was = at >= 0 && g_wins[at].open;
+        const int icon = was ? dockOf(g_wins[at].kind) : 0;
+        int now = change();
+        if (now < 0) return;
+        const Rect to = placeNow(now);
+        if (from.w && to.w) { if (from.x != to.x || from.y != to.y || from.w != to.w || from.h != to.h) g_way = {from, to, from, to, 210, 256, 256, -1}; }
+        else if (to.w) {
+            Rect d = dockItem(dockOf(g_wins[now].kind));
+            if (was) g_way = {none, to, d, to, 230, 60, 420, 1};
+            else { g_way = {none, to, smaller(to, 92), to, 180, 0, 420, 0}; g_hopMs[dockOf(g_wins[now].kind)] = timerMillis() | 1; }
+        }
+        else if (from.w && g_wins[now].open) g_way = {from, none, from, dockItem(icon), 230, 300, 30, -1};
+        else if (from.w) g_way = {from, none, from, smaller(from, 93), 140, 256, -20, 0};
+    });
+}
+
 // Something lies above the text of the terminal: then it is not drawn directly.
 static bool g_viewHidden = false;       // the same for the page of the browser
 static bool isHidden(int win) {
@@ -958,7 +1055,7 @@ static bool isHidden(int win) {
     if (tabSeen(win)) {
         Rect a = win == WEB ? viewRect() : g_full ? Rect{0, 0, W, H} : g_area;
         if ((g_menu.on && meet(g_menu.r, a)) || (panelOpen() && meet(panelPlace(), a))) hidden = true;
-        if (g_asking || g_drag == D_PULL || g_frame.w || g_snap.w || (g_noteMs && meet(g_noteBox, a))) hidden = true;
+        if (g_quiet || g_asking || g_drag == D_PULL || g_frame.w || g_snap.w || (g_noteMs && meet(noteArea(), a))) hidden = true;
         if (!g_full) {
             Rect d = dockRect();
             if (meet({d.x - F * 5, d.y - F * 3, d.w + F * 10, d.h + F * 3}, a)) hidden = true;
@@ -977,8 +1074,8 @@ static void watchText() { V->covered = isHidden(TERM) ? repaintText : nullptr; g
 
 static void noteEnds() {
     if (!g_noteMs) return;
-    g_noteMs = 0;
-    paint(g_noteBox);
+    g_noteMs = g_noteEndMs = 0;
+    paint(noteArea());
 }
 void deskSay(const char* text) {
     if (!g_active || g_locked) return;
@@ -987,7 +1084,8 @@ void deskSay(const char* text) {
     int w = width(g_note) + F * 7 / 2;
     g_noteBox = {W - F - w, g_full ? F : g_bar.h + F / 2, w, F * 5 / 2};
     g_noteMs = timerMillis() | 1;
-    paint(g_noteBox);
+    paint(noteArea());
+    cuePlay(CUE_NOTE);
 }
 
 // ---------------------------------------------------------------------------
@@ -1038,10 +1136,8 @@ static void focusNext() { // the one below the closed one
     focus(next);
 }
 static void raise(int at) {
-    if (g_wins[at].min) g_wins[at].min = false;
-    else if (g_front_ == at) return;
-    focus(at);
-    paintAll();
+    if (!g_wins[at].min) { if (g_front_ != at) { focus(at); paintAll(); } return; }
+    windowMoves(at, [&] { g_wins[at].min = false; focus(at); paintAll(); return at; });
 }
 static void place(Win& w, int wide, int high) { // each new one a little further
     static int turn = 0;
@@ -1065,12 +1161,16 @@ static int newWindow(Kind kind) {
     deskSay("Too many windows: close one first");
     return -1;
 }
+static void dropWindow(int at);
 static void closeWindow(int at) {
-    Win& w = g_wins[at];
     if (at < TABBED) { // all of its tabs; the window goes with the last one
         for (Console& c : g_consoles) if (tabIn(c, at)) { c.closing = true; if (c.foreground) c.foreground->state = TASK_READY; }
         return;
     }
+    windowMoves(at, [&] { dropWindow(at); return at; });
+}
+static void dropWindow(int at) {
+    Win& w = g_wins[at];
     if (isApp(w)) appClosed(appOf(w));
     if (g_path.win == at) g_path.win = -1;
     if (g_dragFrom && g_dragFrom == w.folder) { g_drag = D_NONE; g_dragFrom = nullptr; }
@@ -1091,23 +1191,29 @@ static void reshape(int at, const Rect& r) {
     w.r = r;
     if (at < TABBED) fitTerminal();
 }
-static void minimise(int at) { g_wins[at].min = true; g_spot = S_NONE; if (g_front_ == at) focusNext(); paintAll(); }
+static void minimise(int at) { windowMoves(at, [&] { g_wins[at].min = true; g_spot = S_NONE; if (g_front_ == at) focusNext(); paintAll(); return at; }); }
 static void maximise(int at) {
-    Win& w = g_wins[at];
-    if (w.max) { w.max = false; reshape(at, w.was); }
-    else { w.was = w.r; w.max = true; reshape(at, shape(w)); }
-    g_spot = S_NONE;
-    paintAll();
+    windowMoves(at, [&] {
+        Win& w = g_wins[at];
+        if (w.max) { w.max = false; reshape(at, w.was); }
+        else { w.was = w.r; w.max = true; reshape(at, shape(w)); }
+        g_spot = S_NONE;
+        paintAll();
+        return at;
+    });
 }
 static void toggleFull() {
     if (g_front_ >= TABBED) { maximise(g_front_); return; }
     if (g_front_ < 0 || !tabSeen(g_front_)) return;
     noteEnds();
-    g_spot = S_NONE;
-    g_fullAt = g_front_;
-    g_full = !g_full;
-    fitTerminal();
-    paintAll();
+    windowMoves(g_front_, [] {
+        g_spot = S_NONE;
+        g_fullAt = g_front_;
+        g_full = !g_full;
+        fitTerminal();
+        paintAll();
+        return g_front_;
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1135,10 +1241,13 @@ static bool newTab(int win = TERM) {
     for (Console& c : g_consoles) if (!c.open && !c.ended) {
         if (!consoleOpen(&c)) { deskSay("Not enough memory for another tab"); return false; }
         c.web = win == WEB;
-        openTabbed(win);
-        shellStart(&c);
-        show(&c);
-        paintAll();
+        windowMoves(win, [&] {
+            openTabbed(win);
+            shellStart(&c);
+            show(&c);
+            paintAll();
+            return win;
+        });
         return true;
     }
     deskSay("Close a tab first: all 8 are open");
@@ -1198,7 +1307,7 @@ void deskViewEnd() {
     kfree(v);
     if (c == g_page && tabSeen(WEB)) paint(viewRect());
 }
-static void goTo(Console* c) { int win = homeOf(c); bool other = c != g_shows[win]; if (other) show(c); if (g_wins[win].min || g_front_ != win) raise(win); else if (other) paint(g_full ? Rect{0, 0, W, H} : g_wins[win].r); }
+static void goTo(Console* c) { moving([&] { int win = homeOf(c); bool other = c != g_shows[win]; if (other) show(c); if (g_wins[win].min || g_front_ != win) raise(win); else if (other) paint(g_full ? Rect{0, 0, W, H} : g_wins[win].r); }, 90); }
 static int tabsNow() { return g_front_ == WEB ? WEB : TERM; } // where the keys for tabs work
 static void wantedTab() {
     static uint32_t since = 0;
@@ -1215,10 +1324,15 @@ static void openApp(Kind kind) { // there is one of each
     for (int i = TABBED; i < WINS; i++) if (g_wins[i].open && g_wins[i].kind == kind) { raise(i); return; }
     int at = newWindow(kind);
     if (at < 0) return;
-    copyText(g_wins[at].title, sizeof(g_wins[at].title), kind == W_TASKS ? "Task manager" : "Settings");
-    place(g_wins[at], F * 52, F * 36);
-    focus(at);
-    paintAll();
+    g_wins[at].open = false;
+    windowMoves(at, [&] {
+        g_wins[at].open = true;
+        copyText(g_wins[at].title, sizeof(g_wins[at].title), kind == W_TASKS ? "Task manager" : "Settings");
+        place(g_wins[at], F * 52, F * 36);
+        focus(at);
+        paintAll();
+        return at;
+    });
 }
 static void taskManager() { openApp(W_TASKS); }
 void ui::openSettings() { openApp(W_SETTINGS); }
@@ -1243,10 +1357,15 @@ void ui::openFolder(const char* path) {
     Win& w = g_wins[at];
     w.folder = folderOpen(path, false);
     if (!w.folder) { w.open = false; return; }
-    place(w, F * 46, F * 30);
-    w.folder->area = filesArea(w);
-    focus(at);
-    paintAll();
+    w.open = false;
+    windowMoves(at, [&] {
+        w.open = true;
+        place(w, F * 46, F * 30);
+        w.folder->area = filesArea(w);
+        focus(at);
+        paintAll();
+        return at;
+    });
 }
 static Picture32* readPicture(const char* path) {
     Buffer b;
@@ -1277,9 +1396,14 @@ void ui::openPicture(const char* path) {
     int wide = p->w + 2 * F + 2 * U, high = p->h + 2 * F + g_titleH + U;
     if (wide < F * 20) wide = F * 20;
     if (high < F * 12) high = F * 12;
-    place(w, wide, high);
-    focus(at);
-    paintAll();
+    w.open = false;
+    windowMoves(at, [&] {
+        w.open = true;
+        place(w, wide, high);
+        focus(at);
+        paintAll();
+        return at;
+    });
 }
 int ui::themeCount() { return THEME_COUNT; }
 int ui::themeNow() { return g_ownWall ? -1 : g_theme; }
@@ -1347,12 +1471,15 @@ void ui::aboutThis() {
     row("Files", "in memory only, gone after switching off");
     openDialog(d);
 }
-void ui::openDialog(const Dialog& d) { g_ask = d; g_asking = true; g_spot = S_NONE; keysNow(); paintAll(); }
+void ui::openDialog(const Dialog& d) {
+    moving([&] {
+        g_ask = d; g_asking = true; g_spot = S_NONE; keysNow(); paintAll();
+        Rect r = askRect();
+        g_way = {{0, 0, 0, 0}, r, smaller(r, 94), r, 170, 0, 420, 0};
+    });
+}
 static void closeDialog(bool yes) {
-    g_asking = false;
-    g_spot = S_NONE;
-    keysNow();
-    paintAll();
+    moving([] { g_asking = false; g_spot = S_NONE; keysNow(); paintAll(); }, 120);
     if (yes && g_ask.yes) { if (g_ask.act == ACT_END) endChosen(); else fileAct(g_ask.act); }
 }
 
@@ -1367,10 +1494,12 @@ static void closeMenu() {
     closeAir();
     closeSlide();
     if (!g_menu.on) return;
-    g_menu.on = false;
-    keysNow();
-    paint(withShadow(g_menu.r));
-    if (g_menu.main) paint(g_bar);
+    moving([] {
+        g_menu.on = false;
+        keysNow();
+        paint(withShadow(g_menu.r));
+        if (g_menu.main) paint(g_bar);
+    }, 70);
 }
 // ---------------------------------------------------------------------------
 // Wi-Fi: a panel under the network name in the bar. The card is driven by a
@@ -1483,11 +1612,7 @@ static void airDone() { // from the main loop
 }
 static void closeAir() {
     if (!g_air.on) return;
-    g_air.on = false;
-    airForget();
-    keysNow();
-    paint(withShadow(g_air.r));
-    paint(g_bar);
+    moving([] { g_air.on = false; airForget(); keysNow(); paint(withShadow(g_air.r)); paint(g_bar); }, 80);
 }
 static void openAir() {
     g_air.on = true;
@@ -1504,9 +1629,8 @@ static void openAir() {
     }
     g_spot = S_NONE;
     keysNow();
-    g_air.r = airRect();
-    paint(withShadow(g_air.r));
-    paint(g_bar);
+    g_air.on = false;
+    moving([] { g_air.on = true; keysNow(); g_air.r = airRect(); paint(withShadow(g_air.r)); paint(g_bar); dropsDown(g_air.r); });
 }
 void ui::showAir() { openAir(); }
 static void airPick(int i) {
@@ -1670,24 +1794,24 @@ static int slideAt(int x, int y) {
 }
 static void closeSlide() {
     if (!g_slide.on) return;
-    g_slide.on = false;
-    keysNow();
-    paint(withShadow(g_slide.r));
-    paint(g_bar);
+    moving([] { g_slide.on = false; keysNow(); paint(withShadow(g_slide.r)); paint(g_bar); }, 80);
 }
 static void openSlide() {
-    g_slide.on = true;
-    g_slide.hot = 0;
-    g_slide.r = slideRect();
-    g_spot = S_NONE;
-    keysNow();
-    paint(withShadow(g_slide.r));
-    paint(g_bar);
+    moving([] {
+        g_slide.on = true;
+        g_slide.hot = 0;
+        g_slide.r = slideRect();
+        g_spot = S_NONE;
+        keysNow();
+        paint(withShadow(g_slide.r));
+        paint(g_bar);
+        dropsDown(g_slide.r);
+    });
 }
 static void slideKey(char k) {
     if (k == 27 || k == '\n') closeSlide();
-    else if (k == KEY_UP || k == KEY_RIGHT || k == '+') loudness(g_volume + 5, false);
-    else if (k == KEY_DOWN || k == KEY_LEFT || k == '-') loudness(g_volume - 5, g_mute);
+    else if (k == KEY_UP || k == KEY_RIGHT || k == '+') { loudness(g_volume + 5, false); cuePlay(CUE_STEP); }
+    else if (k == KEY_DOWN || k == KEY_LEFT || k == '-') { loudness(g_volume - 5, g_mute); cuePlay(CUE_STEP); }
     else if (k == ' ' || k == 'm') loudness(g_volume, !g_mute);
 }
 static void drawSlide() {
@@ -1728,21 +1852,26 @@ void ui::popup(const MenuItem* items, int n, int x, int y) {
     g_menu.r = {x, y, w, h};
     g_menu.pick = -1;
     g_menu.main = false;
-    g_menu.on = true;
-    int lit = g_spot;
-    g_spot = S_NONE;
-    keysNow();
-    paint(spotRect(lit));
-    paint(withShadow(g_menu.r));
+    moving([] {
+        g_menu.on = true;
+        int lit = g_spot;
+        g_spot = S_NONE;
+        keysNow();
+        paint(spotRect(lit));
+        paint(withShadow(g_menu.r));
+        dropsDown(g_menu.r);
+    });
 }
 static void mainMenu() {
     static const MenuItem M[] = {{"Files", "", A_FILES, 0}, {"Terminal", "Ctrl+T", A_TERM, 0}, {"Browser", "", A_WEB, 0}, {"Task manager", "Ctrl+Shift+Esc", A_TASKS, 0}, {"Settings", "", A_SETTINGS, 0},
         {"Full screen", "F11", A_FULL, M_LINE}, {"Change background", "", A_WALL, 0}, {"About MrHakOS", "", A_ABOUT, 0}, {"Lock", "Ctrl+Alt+L", A_LOCK, M_LINE}, {"Restart", "", A_RESTART, 0}, {"Switch off", "", A_OFF, M_RED}};
-    popup(M, 11, F / 3, g_full ? F / 3 : g_bar.h + F / 4);
-    g_menu.main = true;
-    g_menu.pick = 0;
-    paint(g_menu.r);
-    paint(g_bar);
+    closeMenu();
+    moving([] {
+        popup(M, 11, F / 3, g_full ? F / 3 : g_bar.h + F / 4);
+        g_menu.main = true;
+        g_menu.pick = 0;
+        paint(g_bar);
+    });
 }
 static void powerMenu() {
     static const MenuItem M[] = {{"Lock", "Ctrl+Alt+L", A_LOCK, 0}, {"Restart", "", A_RESTART, M_LINE}, {"Switch off", "", A_OFF, M_RED}};
@@ -1762,6 +1891,7 @@ static void lock() {
     g_drag = D_NONE;
     g_frame = g_snap = g_band = {0, 0, 0, 0};
     noteEnds();
+    cuePlay(CUE_LOCK);
     crossfade([] {
         g_spot = S_NONE;
         g_locked = true;
@@ -1773,6 +1903,7 @@ static void lock() {
     });
 }
 static void enter() {
+    cuePlay(CUE_UNLOCK);
     crossfade([] {
         g_locked = g_setup = false;
         memset(g_name, 0, sizeof(g_name));
@@ -1798,6 +1929,7 @@ static void tryPassword() {
     g_wordLen = 0;
     if (ok) { enter(); return; }
     copyText(g_message, sizeof(g_message), "Wrong password, try again");
+    cuePlay(CUE_WRONG);
     g_shakeMs = timerMillis() | 1;
 }
 static void setupDone() {
@@ -2098,7 +2230,12 @@ static void pressWindow(int at, int button, int x, int y, bool again) {
     if (y < w.r.y + g_titleH) { if (!button) { if (again) maximise(at); else hold(D_MOVE, x, y, at); } return; }
     if (at == WEB) { viewEvent(0, button, x, y); return; }
     if (at == TERM) { pressText(button, x, y, again); return; }
-    if (isApp(w)) { if (!button) { appPress(appOf(w), within(w), x, y); if (w.open) { hold(D_APP, x, y, at); paint(w.r); } } return; }
+    if (isApp(w)) { 
+        if (button) return;
+        auto go = [&] { appPress(appOf(w), within(w), x, y); if (w.open) { hold(D_APP, x, y, at); paint(w.r); } };
+        if (w.kind == W_SETTINGS) moving(go, 120); else go();
+        return;
+    }
     if (w.kind != W_FILES) return;
     Folder& f = *w.folder;
     if (p == P_PATH) { if (g_path.win != at) pathStart(at); else { g_path.all = false; paint(pathBox(w)); } return; }
@@ -2109,15 +2246,17 @@ static void pressWindow(int at, int button, int x, int y, bool again) {
         if (i == n - 1) { pathStart(at); return; } // it is this very folder
         char to[1024];
         copyText(to, static_cast<uint32_t>(c[i].length) + 1, f.path);
-        folderGo(f, to);
-        paint(w.r);
+        moving([&] { folderGo(f, to); paint(w.r); });
         return;
     }
-    if (p == P_BACK || p == P_UP) { if (p == P_BACK) folderBack(f); else folderUp(f); paint(w.r); return; }
-    if (p >= P_PLACE && p < P_PLACE + PLACE_COUNT) { folderGo(f, placePath(p - P_PLACE)); paint(w.r); return; }
+    if (p == P_BACK || p == P_UP) { moving([&] { if (p == P_BACK) folderBack(f); else folderUp(f); paint(w.r); }); return; }
+    if (p >= P_PLACE && p < P_PLACE + PLACE_COUNT) { moving([&] { folderGo(f, placePath(p - P_PLACE)); paint(w.r); }); return; }
     Rect bar = folderBar(w);
     if (bar.w && inside({bar.x - 3 * U, bar.y, bar.w + 8 * U, bar.h}, x, y)) { hold(D_BARMOVE, x, y, at); g_dragRect.x = f.scroll; return; }
-    if (inside(f.area, x, y)) pressIcons(f, button, p >= P_ITEM ? p - P_ITEM : -1, x, y, again);
+    if (inside(f.area, x, y)) {
+        auto go = [&] { pressIcons(f, button, p >= P_ITEM ? p - P_ITEM : -1, x, y, again); };
+        if (again) moving(go); else go();
+    }
     else folderNamed(f, true);
 }
 static void press(int button, int x, int y) {
@@ -2289,15 +2428,18 @@ static void release(int button, int x, int y) {
     drag();
     int what = g_drag;
     g_drag = D_NONE;
-    if (what == D_LOUD) paint(g_slide.r);
+    if (what == D_LOUD) { paint(g_slide.r); cuePlay(CUE_STEP); }
     else if (what == D_WORDS) { if (g_shown && g_shown->grid.marked) copyMarked(); }
     else if (what == D_MOVE && g_snap.w) {
         Win& w = g_wins[g_dragWin];
         Rect to = g_snap;
         g_snap = {0, 0, 0, 0};
-        if (to.w == workRect().w) { w.was = g_dragRect; w.max = true; }
-        reshape(g_dragWin, to);
-        paintAll();
+        windowMoves(g_dragWin, [&] {
+            if (to.w == workRect().w) { w.was = g_dragRect; w.max = true; }
+            reshape(g_dragWin, to);
+            paintAll();
+            return g_dragWin;
+        });
     } else if (what == D_SIZE) { Rect r = g_frame; g_frame = {0, 0, 0, 0}; reshape(g_dragWin, r); paintAll(); }
     else if (what == D_BAND) { Rect r = g_band; g_band = {0, 0, 0, 0}; paint({r.x - F, r.y - F, r.w + 2 * F, r.h + 2 * F}); if (g_front_ >= TABBED) paint(g_wins[g_front_].r); }
     else if (what == D_ICONS) { if (g_dragOnly) { int i = folderAt(*g_dragFrom, x, y); if (i >= 0) { folderPick(*g_dragFrom, -1, false); folderPick(*g_dragFrom, i, false); } } }
@@ -2305,7 +2447,7 @@ static void release(int button, int x, int y) {
 }
 static void wheel(int by, int x, int y) {
     if (g_air.on) { if (inside(g_air.r, x, y)) airWheel(by); return; }
-    if ((g_slide.on && inside(g_slide.r, x, y)) || (!g_menu.on && !g_asking && !g_full && g_loud.w && inside(g_loud, x, y))) { loudness(g_volume + (by > 0 ? 5 : -5), by > 0 ? false : g_mute); return; }
+    if ((g_slide.on && inside(g_slide.r, x, y)) || (!g_menu.on && !g_asking && !g_full && g_loud.w && inside(g_loud, x, y))) { loudness(g_volume + (by > 0 ? 5 : -5), by > 0 ? false : g_mute); cuePlay(CUE_STEP); return; }
     if (g_menu.on || g_asking || g_slide.on) return;
     int at = g_full ? g_fullAt : windowAt(x, y);
     if (at == WEB) viewEvent(2, by + 128, x, y);
@@ -2317,9 +2459,29 @@ static void wheel(int by, int x, int y) {
 // ---------------------------------------------------------------------------
 // What changes by itself
 // ---------------------------------------------------------------------------
+static void motions() { // what moves without stopping anything: the dock and the message
+    static uint32_t last = 0;
+    uint32_t now = timerMillis(), gone = now - last;
+    if (gone < 15) return;
+    last = now;
+    if (gone > 60) gone = 60;
+    bool dock = false;
+    for (int i = 0; i < APPS; i++) {
+        int to = g_spot == S_DOCK + i ? 256 : 0, by = g_animate ? static_cast<int>(gone) * 256 / 120 : 256, is = g_lift[i];
+        int next = is < to ? (is + by > to ? to : is + by) : is - by < to ? to : is - by;
+        if (next != is) { g_lift[i] = next; dock = true; }
+        if (g_hopMs[i]) { dock = true; if (!g_animate || now - g_hopMs[i] >= HOP) g_hopMs[i] = 0; }
+    }
+    if (dock && !g_locked && !g_full) paint(spotRect(S_DOCK));
+    if (!g_noteMs) return;
+    if (g_noteEndMs) { if (!g_animate || now - g_noteEndMs >= static_cast<uint32_t>(NOTE_OUT)) noteEnds(); }
+    else if (now - g_noteMs > 3500) { if (g_animate) g_noteEndMs = now | 1; else noteEnds(); }
+    if (noteMoves()) paint(noteArea());
+}
 void deskTick() {
     static uint32_t lastMs = 0, titles = 0;
-    if (!g_active) return;
+    if (!g_active || g_quiet) return;
+    cueTidy();
     if (g_moved) { g_moved = false; V->pointerOn = true; }
     if (V->pointerOn) V->movePointer(g_mouseX, g_mouseY);
     if (g_locked) {
@@ -2344,7 +2506,7 @@ void deskTick() {
     sampleSystem();
     static uint32_t sample = 0;
     if (sample != g_load.number) { sample = g_load.number; if (!g_locked && !g_full) { paint(g_meters); for (Win& w : g_wins) if (w.open && !w.min && isApp(w) && !g_asking) paint(within(w)); } }
-    if (g_noteMs && timerMillis() - g_noteMs > 3500) noteEnds();
+    motions();
     if (timerMillis() - lastMs < 250) return;
     lastMs = timerMillis();
     lookAgain();
@@ -2373,22 +2535,25 @@ static void clearUp() {
         if (c.view) { kfree(c.view->px); kfree(c.view); c.view = nullptr; }
         c.paste = nullptr;
         c.ended = c.closing = false;
-        if (!front) { if (tabSeen(win)) paint(g_wins[win].r); continue; }
-        Console* next = nullptr;
-        for (Console& o : g_consoles) if (tabIn(o, win) && (!next || &o < &c)) next = &o;
-        g_shows[win] = next;
-        if (!next) { // the window goes with its last tab
-            if (g_drag == D_WORDS || (g_drag && g_dragWin == win)) g_drag = D_NONE;
-            g_wins[win].open = false;
-            if (g_full && g_fullAt == win) { g_full = false; fitTerminal(); }
-            int n = 0;
-            for (int i = 0; i < g_orders; i++) if (g_order[i] != win) g_order[n++] = g_order[i];
-            g_orders = n;
-            if (g_front_ == win) focusNext();
-        }
-        showText();
-        keysNow();
-        paintAll();
+        if (!front) { if (tabSeen(win)) moving([&] { paint(g_wins[win].r); }); continue; }
+        windowMoves(win, [&] {
+            Console* next = nullptr;
+            for (Console& o : g_consoles) if (tabIn(o, win) && (!next || &o < &c)) next = &o;
+            g_shows[win] = next;
+            if (!next) { // the window goes with its last tab
+                if (g_drag == D_WORDS || (g_drag && g_dragWin == win)) g_drag = D_NONE;
+                g_wins[win].open = false;
+                if (g_full && g_fullAt == win) { g_full = false; fitTerminal(); }
+                int n = 0;
+                for (int i = 0; i < g_orders; i++) if (g_order[i] != win) g_order[n++] = g_order[i];
+                g_orders = n;
+                if (g_front_ == win) focusNext();
+            }
+            showText();
+            keysNow();
+            paintAll();
+            return win;
+        });
     }
 }
 

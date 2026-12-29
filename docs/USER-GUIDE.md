@@ -33,6 +33,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - Boot animation that opens into the login screen; any key skips it
 - A welcome page: choose a name and, if you like, a password, or press Skip (Esc) and go straight in. Files live in memory, so it asks at every start
 - Click the speaker at the top right for a volume slider: pull it, use the mouse wheel or the arrow keys, and click the speaker in the panel to mute. A right click on the speaker in the bar mutes at once
+- Windows, menus and messages move softly; a click ends a movement at once, and **Settings → Appearance → Animations** turns all of it off
 - A sound at the start and a short one when switching off or restarting, worked out while they play (`play chime` and `play goodbye` play them again); no sound when muted
 - Task manager, as a window and as `top` in the terminal: processor, memory and network graphs, and the tasks, which you can end
 - Asks the processor for its highest speed (Intel Speed Shift and SpeedStep, AMD CPPC and P-states) and uses all memory; runs on one core
@@ -44,6 +45,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 ### Sound
 - Intel HD Audio driver, for the sound chips of most computers since 2005
 - `volume`, the volume keys and the loudspeaker in the bar; `play` for WAV and MP4 sound files
+- Short sounds for messages, a wrong password, locking and unlocking, the trash and the loudness. **Settings → Sound → System sounds** turns them off; `play message`, `wrong`, `unlock`, `lock`, `trash` and `step` play them
 
 ### Input & Interrupts
 - PS/2 keyboard driver via IRQ1 interrupt with scan-code circular buffer
@@ -185,8 +187,8 @@ Open **Settings** from the dock, the menu or a right click on the desktop.
 
 | Page | What you can change |
 |---|---|
-| Appearance | background, size of the letters in the terminal |
-| Sound | loudness, silence |
+| Appearance | background, animations, size of the letters in the terminal |
+| Sound | loudness, silence, system sounds |
 | Network | see the connection, open the Wi-Fi list, encrypted name lookups |
 | Privacy | Tor for everything, a new identity at every start or always the same |
 | Mouse | speed of the pointer, left and right swapped, press and hold for the menu |

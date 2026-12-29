@@ -1,3 +1,4 @@
+#include <chime.hpp>
 #include <ui.hpp>
 #include <clock.hpp>
 #include <desktop.hpp>
@@ -515,6 +516,7 @@ static const char* toTrash(const char* path) {
     appendFormat(b, "[Trash Info]\nPath=%s\nDeletionDate=%04d-%02d-%02dT%02d:%02d:%02d\n", path, t.year, t.month, t.day, t.hour, t.minute, t.second);
     g_fs.write(info, b.text(), b.len);
     b.release();
+    cuePlay(CUE_TRASH);
     return nullptr;
 }
 static const char* moveInto(const char* path, const char* dir, bool copy) {

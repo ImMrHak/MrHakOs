@@ -1,3 +1,4 @@
+#include <chime.hpp>
 #include <clock.hpp>
 #include <console.hpp>
 #include <cpu.hpp>
@@ -168,6 +169,8 @@ static void look() {
     }
     q.y += h + F * 5 / 2;
     remark("Any picture can be the background as well: right-click it in a folder and choose \"Use as background\".");
+    heading("Movement");
+    if (toggle("Animations", "Windows and menus grow, slide and fade", g_animate)) g_animate = !g_animate;
     heading("Terminal");
     static const char* const STEP[] = {"Smaller", "Usual", "Larger"};
     int k = choice("Size of the letters", STEP, 3, -1);
@@ -181,6 +184,7 @@ static void sounds() {
     int v = slider("Loudness", g_volume, t);
     if (v >= 0) soundVolume(v, false);
     if (toggle("Silence everything", nullptr, g_mute)) soundVolume(g_volume, !g_mute);
+    if (toggle("System sounds", "For messages, locking, the trash and the loudness", g_cues)) { g_cues = !g_cues; cuePlay(CUE_NOTE); }
     fact("Sound chip", soundName());
 }
 static void network() {
