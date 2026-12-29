@@ -44,7 +44,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 
 ### Sound
 - Intel HD Audio driver, for the sound chips of most computers since 2005
-- `volume`, the volume keys and the loudspeaker in the bar; `play` for WAV and MP4 sound files
+- `volume`, the volume keys and the loudspeaker in the bar; `play` for sound files (MP3, FLAC, WAV, AAC, M4A)
 - Short sounds for messages, a wrong password, locking and unlocking, the trash and the loudness. **Settings → Sound → System sounds** turns them off; `play message`, `wrong`, `unlock`, `lock`, `trash` and `step` play them
 
 ### Input & Interrupts
@@ -660,6 +660,7 @@ Double-click a song or a film. The player shows the other songs of the folder at
 | F or F11, Esc | full screen, and back; a double-click on a film does the same |
 | R, L | this one again and again; show or hide the list |
 
+- The keys for play, next, before and stop of a keyboard work too, whatever window is in front. So do its keys for loudness and brightness, on USB keyboards as well.
 - Music: MP3, FLAC, M4A, AAC and WAV. Films: MP4, M4V and MOV with H.264 pictures and AAC sound.
 - Not yet: Ogg, Opus, WMA, MKV, WebM, AVI, H.265 and AV1.
 - A file is held in memory while it plays, so it must fit there.

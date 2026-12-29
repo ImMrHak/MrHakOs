@@ -358,6 +358,12 @@ static bool processKeyboardScancode(uint8_t scancode) {
             case 0x30: soundVolume(g_volume + 5, false); return false; // the keys for loudness
             case 0x2E: soundVolume(g_volume - 5, g_mute); return false;
             case 0x20: soundVolume(g_volume, !g_mute); return false;
+            case 0x22: deskKey(DESK_PLAY); return false; // the keys for music
+            case 0x19: deskKey(DESK_SONG_NEXT); return false;
+            case 0x10: deskKey(DESK_SONG_BEFORE); return false;
+            case 0x24: deskKey(DESK_SONG_STOP); return false;
+            case 0x54: powerLight(g_power.light + 5); return false; // brightness of USB keyboards: see hid.hpp
+            case 0x55: powerLight(g_power.light - 5); return false;
             default:   return false;
         }
         enqueueKey(special);

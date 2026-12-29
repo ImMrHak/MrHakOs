@@ -351,4 +351,5 @@ void jukeKey(char k) {
     else if (l == 'l') { g_list = !g_list; g_fresh = true; }
     else if (l == 'f' || (k == 27 && deskFull())) wholeScreen();
 }
+void jukeMedia(int what) { if (!g_showing) return; if (!what) playOrPause(); else if (what == 2) { if (g_p) { playerPause(*g_p); playerSeek(*g_p, 0); wake(); } } else step(what); g_changed = true; }
 }

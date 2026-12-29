@@ -3138,6 +3138,7 @@ static void keys() {
     }
 }
 static void deskKeyPressed(int value) {
+    if (value >= DESK_PLAY && value <= DESK_SONG_STOP) { jukeMedia(value == DESK_PLAY ? 0 : value == DESK_SONG_NEXT ? 1 : value == DESK_SONG_BEFORE ? -1 : 2); return; }
     if (value == DESK_SWITCHED) { listEnd(g_list.pick); return; }
     if (value == DESK_UNSWITCH) { listEnd(-1); return; }
     if (g_asking && value != DESK_LOCK) { if (value != DESK_MENU && value != DESK_CONTEXT) return; }

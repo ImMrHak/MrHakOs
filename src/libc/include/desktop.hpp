@@ -8,7 +8,7 @@
 enum DeskKey { DESK_MENU, DESK_FULL, DESK_NEW, DESK_NEXT, DESK_BEFORE, DESK_LOCK, DESK_TASKS, DESK_BACK, DESK_FORWARD, DESK_SWITCH, DESK_CLOSE, DESK_CONTEXT,
     DESK_SWITCHBACK, DESK_SWITCHED, DESK_UNSWITCH, DESK_ALL, DESK_SHOW, // the list of windows: the other way, take this one, never mind, keep it open; the empty desktop
     DESK_LEFT, DESK_RIGHT, DESK_UP, DESK_DOWN, DESK_FILES, DESK_TERMINAL, DESK_WEB, DESK_SETTINGS,
-    DESK_SHOT, DESK_SHOTWIN, DESK_SHOTPART, DESK_CLIPS, DESK_NEWS, DESK_TAB }; // pictures of the screen, the window, a part of it; what was copied; the notices
+    DESK_SHOT, DESK_SHOTWIN, DESK_SHOTPART, DESK_CLIPS, DESK_NEWS, DESK_PLAY, DESK_SONG_NEXT, DESK_SONG_BEFORE, DESK_SONG_STOP, DESK_TAB }; // pictures of the screen, the window, a part of it; what was copied; the notices
 
 bool deskMeasure(uint32_t us[3]);         // how long showing a whole picture takes; false: no desktop
 bool deskFits(const Vga* screen);   // is there room for it?

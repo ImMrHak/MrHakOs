@@ -1,3 +1,4 @@
+#include <hid.hpp>
 #include <desktop.hpp>
 #include <drives.hpp>
 #include <usb.hpp>
@@ -65,11 +66,13 @@ struct Device {
     uint8_t last[8];
     uint8_t keyFace, lights;                // the interface of its keys; the lights that are on, 0xFF: not known
     uint8_t* page[2];
-    uint8_t mouseEp;
-    Ring control, keys, moves;
+    uint8_t mouseEp, extraEp, extraPacket;  // extra: loudness and other keys that the simple reports leave out
+    HidKeys extra;
+    Ring control, keys, moves, extras;
     uint8_t* buffer() { return page[1] + 2304; }     // 1024 bytes
     uint8_t* report() { return page[1] + 3584; }
     uint8_t* mouseReport() { return page[1] + 5120; }
+    uint8_t* extraReport() { return page[1] + 5632; } // 64 bytes; its ring is at 6144
 };
 static const int MAX_DEVICES = 32;
 
@@ -188,6 +191,19 @@ static void askMouse(Controller* c, Device* d) {
     d->moves.push(low(d->mouseReport()), 0, 8, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
     ring(c, d->slot, d->mouseEp);
 }
+static void askExtra(Controller* c, Device* d) {
+    d->extras.push(low(d->extraReport()), 0, d->extraPacket, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
+    ring(c, d->slot, d->extraEp);
+}
+static void extraKeys(Device* d, uint16_t down) {
+    for (int i = 0; i < HID_KEY_COUNT; i++) if ((down ^ d->extra.down) >> i & 1) {
+        const uint8_t code = static_cast<uint8_t>(HID_KEYS[i].scancode | 0x80); // the prefix E0
+        const bool on = down >> i & 1;
+        sendKey(code, on);
+        if (on && HID_KEYS[i].again) { g_repeatKey = code; g_repeatAt = timerMillis() + 400; } else if (g_repeatKey == code) g_repeatKey = 0;
+    }
+    d->extra.down = down;
+}
 static Device* bySlot(Controller* c, uint32_t slot) {
     for (Device* d : c->devices) if (d && d->slot && d->slot == slot) return d;
     return nullptr;
@@ -218,6 +234,10 @@ static void takeEvents(Controller* c) {
                     deskMouse(static_cast<int8_t>(r[1]), static_cast<int8_t>(r[2]), r[0] & 7, 8 - (e.status & 0xFFFFFF) >= 4 ? static_cast<int8_t>(r[3]) : 0);
                     askMouse(c, d);
                 } else d->mouseEp = 0;
+            } else if (d && target == d->extraEp && d->extraEp) {
+                const uint32_t left = e.status & 0xFFFFFF;
+                if (code == CC_SUCCESS || code == CC_SHORT) { extraKeys(d, hidDown(d->extra, d->extraReport(), left < d->extraPacket ? d->extraPacket - left : 0)); askExtra(c, d); }
+                else d->extraEp = 0;
             } else if (at == c->waitFor || (type == EV_TRANSFER && code != CC_SUCCESS && code != CC_SHORT)) {
                 c->resultCode = code;
                 c->resultSlot = slot;
@@ -313,26 +333,29 @@ static void forget(Controller* c, Device* d) {
         keyReport(d, none); // let go of everything that was held
         Serial::writeString("[usb] keyboard removed\n");
     }
+    if (d->extraEp) extraKeys(d, 0);
     command(c, CMD_DISABLE_SLOT, d->slot);
     c->contexts[2 * d->slot] = 0;
     d->slot = 0;
-    d->keyEp = d->mouseEp = 0;
+    d->keyEp = d->mouseEp = d->extraEp = 0;
 }
 
 // Keyboard and mouse; the receiver of a wireless set is both.
 static void startInput(Controller* c, Device* d, const uint8_t* conf, uint32_t len) {
-    uint32_t ids[2] = {}, packet[2] = {}, interval[2] = {}, most = 0;
-    uint16_t number[2] = {};
+    uint32_t ids[5] = {}, packet[5] = {}, interval[5] = {}, most = 0; // from 2 on: other input, that may have the keys for loudness
+    uint16_t number[5] = {}, about[5] = {}, words = 0;
+    int others = 2;
     const uint8_t* face = nullptr;
     for (uint32_t i = 0; i + 2 <= len && conf[i] >= 2 && i + conf[i] <= len; i += conf[i]) {
         const uint8_t* p = conf + i;
         // Interfaces that offer the simple reports of the boot protocol: 1 keyboard, 2 mouse.
-        if (p[1] == 4 && p[0] >= 9) face = p[5] == 3 && p[6] == 1 && (p[7] == 1 || p[7] == 2) && p[3] == 0 ? p : nullptr;
+        if (p[1] == 4 && p[0] >= 9) { face = p[5] == 3 && p[3] == 0 ? p : nullptr; words = 0; }
+        if (p[1] == 0x21 && p[0] >= 9 && p[6] == 0x22) words = usb16(p + 7);
         if (p[1] != 5 || p[0] < 7 || !face || !(p[2] & 0x80) || (p[3] & 3) != 3 || !(p[2] & 15)) continue;
-        int k = face[7] - 1;
+        int k = face[6] == 1 && (face[7] == 1 || face[7] == 2) ? face[7] - 1 : others < 5 ? others++ : 4;
         uint32_t every = p[6] ? p[6] : 1;
         if (!ids[k]) {
-            number[k] = face[2];
+            number[k] = face[2]; about[k] = words;
             ids[k] = (p[2] & 15u) * 2 + 1;
             packet[k] = (p[4] | p[5] << 8) & 0x7FF;
             if (d->speed >= SPEED_HIGH) interval[k] = every > 16 ? 15 : every - 1;
@@ -345,13 +368,33 @@ static void startInput(Controller* c, Device* d, const uint8_t* conf, uint32_t l
         if (!k) request(c, d, 0x21, 0x0A, 0, number[k], 0);     // report only changes; optional
         if (ids[k] > most) most = ids[k];
     }
+    int extra = 0;
+    for (int k = 2; k < 5 && !extra; k++) if (ids[k] && about[k] && about[k] <= 1024 && packet[k]) {
+        const int got = request(c, d, 0x81, 6, 0x2200, number[k], about[k]); // what its reports mean
+        if (got <= 0 || !hidRead(d->extra, d->buffer(), static_cast<size_t>(got))) continue;
+        request(c, d, 0x21, 0x0A, 0, number[k], 0);
+        extra = k;
+        if (ids[k] > most) most = ids[k];
+    }
     if (!most) return;
-    clearInput(c, d, 1u | (ids[0] ? 1u << ids[0] : 0) | (ids[1] ? 1u << ids[1] : 0));
-    slotContext(c, d, most);
-    if (ids[0]) { d->keys.init(reinterpret_cast<Trb*>(d->page[0] + 3072)); endpointContext(c, d, ids[0], 7, packet[0], interval[0], d->keys); }
-    if (ids[1]) { d->moves.init(reinterpret_cast<Trb*>(d->page[1] + 4096)); endpointContext(c, d, ids[1], 7, packet[1], interval[1], d->moves); }
-    if (command(c, CMD_CONFIGURE, d->slot, low(d->page[1])) != CC_SUCCESS) return;
+    for (;; extra = 0) { // without the extra keys if the controller does not want them
+        if (!extra) most = ids[0] > ids[1] ? ids[0] : ids[1];
+        if (!most) return;
+        clearInput(c, d, 1u | (ids[0] ? 1u << ids[0] : 0) | (ids[1] ? 1u << ids[1] : 0) | (extra ? 1u << ids[extra] : 0));
+        slotContext(c, d, most);
+        if (ids[0]) { d->keys.init(reinterpret_cast<Trb*>(d->page[0] + 3072)); endpointContext(c, d, ids[0], 7, packet[0], interval[0], d->keys); }
+        if (ids[1]) { d->moves.init(reinterpret_cast<Trb*>(d->page[1] + 4096)); endpointContext(c, d, ids[1], 7, packet[1], interval[1], d->moves); }
+        if (extra) { d->extras.init(reinterpret_cast<Trb*>(d->page[1] + 6144)); endpointContext(c, d, ids[extra], 7, packet[extra], interval[extra], d->extras); }
+        if (command(c, CMD_CONFIGURE, d->slot, low(d->page[1])) == CC_SUCCESS) break;
+        if (!extra) return;
+    }
     memset(d->last, 0, 8);
+    if (extra) {
+        d->extraEp = static_cast<uint8_t>(ids[extra]);
+        d->extraPacket = static_cast<uint8_t>(packet[extra] > 64 ? 64 : packet[extra]);
+        askExtra(c, d);
+        Serial::writeString("[usb] keys for loudness ready\n");
+    }
     if (ids[0]) {
         d->keyboard = true;
         d->keyEp = static_cast<uint8_t>(ids[0]);

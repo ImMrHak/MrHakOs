@@ -149,6 +149,7 @@ void jukeDrag(const Rect& c, int x);
 void jukeDrop();
 void jukeWheel(const Rect& c, int by, int x);
 void jukeKey(char k);
+void jukeMedia(int what);               // 0 play or pause, 1 next, -1 before, 2 stop
 
 bool codeFile(const char* name);        // a program or something like it, by its ending
 

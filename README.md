@@ -55,7 +55,7 @@ encrypted on the stick or disk you started from.
 | 📶 **Wi-Fi and cable** | Drivers for Intel and MediaTek Wi-Fi, Realtek and Intel network cards, and Android phones over USB. |
 | 🔐 **Checked connections** | TLS 1.3 and 1.2 with full certificate and revocation checks, and a clock set from servers that prove who they are. |
 | ⌨️ **A shell you already know** | Over 100 commands, pipes, scripts, variables, background jobs, users and `sudo`, with completion and colours while you type. |
-| 🔊 **Sound** | Intel HD Audio driver, volume keys, a player for WAV and MP4 sound, and soft system sounds that are worked out while they play. |
+| 🔊 **Sound** | Intel HD Audio driver, volume keys, and soft system sounds that are worked out while they play. |
 | 🔋 **Laptops** | Battery in the bar with a warning when it is low, brightness, and sleep when the lid is closed. The programs in the firmware run in an interpreter of our own. |
 | 🔎 **Search and screenshots** | Press the Windows key and type: programs, settings, files or the web. PrtSc takes a picture of the screen, Windows+V lists what you copied, and the clock opens a calendar with the notices. |
 | 🎵 **Music and films** | MP3, FLAC, M4A, AAC and WAV with cover and titles, and MP4 films in full screen. Goes on by itself through the folder. |
