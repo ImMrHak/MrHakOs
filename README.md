@@ -9,14 +9,14 @@
 
 Starts from a USB stick or a hard disk. Runs in memory and forgets everything when you switch it off.
 
-[![Version 14.0](https://img.shields.io/badge/version-14.0-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
+[![Version 14.0](https://img.shields.io/badge/version-14.0-2563eb)](https://github.com/ImMrHak/MrHakOs/releases/latest)
 [![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c)](LICENSE)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
 [![Boot: UEFI and BIOS](https://img.shields.io/badge/boot-UEFI%20%7C%20BIOS-0f766e)](#put-it-on-a-usb-stick)
 [![Tor built in](https://img.shields.io/badge/Tor-built%20in-7D4698?logo=torproject&logoColor=white)](docs/USER-GUIDE.md#native-tor)
 
-**[Quick start](#quick-start)** · **[User guide](docs/USER-GUIDE.md)** · **[Development guide](docs/DEVELOPMENT.md)** · **[Report a bug](https://github.com/ImMrHak/MrHakOs/issues/new)**
+**[Quick start](#quick-start)** · **[Releases](https://github.com/ImMrHak/MrHakOs/releases)** · **[User guide](docs/USER-GUIDE.md)** · **[Development guide](docs/DEVELOPMENT.md)** · **[Report a bug](https://github.com/ImMrHak/MrHakOs/issues/new)**
 
 <img src="docs/images/desktop.png" alt="The MrHakOS desktop with folders, a text file and the right-click menu" width="900">
 
@@ -150,10 +150,19 @@ Start from the stick and choose **Install on this computer** on the welcome page
 ```bash
 sudo mrhak disks                  # which disks there are
 sudo mrhak install                # asks which one, and asks again
-sudo mrhak update                 # later: get the newest version and save it there
 ```
 
 Only the system is written. It still runs in memory: names, passwords, files and history are gone after switching off.
+
+### Update an installed system
+
+```bash
+sudo mrhak update                 # gets the newest release and saves it on the disk
+```
+
+Then restart. MrHakOS checks the signature of the update, writes it beside the running version, reads it back, and only
+then switches over. The files come from the [releases](https://github.com/ImMrHak/MrHakOs/releases); there is no need to
+download them yourself. `sudo mrhak install` can get them too, when it can't read the stick.
 
 <details>
 <summary><b>Common problems</b></summary>

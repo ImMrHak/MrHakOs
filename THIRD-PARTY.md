@@ -6,10 +6,10 @@ The [LICENSE](LICENSE) of MrHakOS does not cover these. They belong to their own
 |---|---|---|
 | Intel Wi-Fi firmware | `firmware/iwlwifi-*`, and in the built images | [Intel](licenses/intel-wifi-firmware.txt) |
 | Broadcom Wi-Fi firmware | `firmware/brcmfmac*`, and in the built images | [Broadcom](licenses/broadcom-wifi-firmware.txt) |
-| MediaTek Wi-Fi firmware | only in built images, when `make wifi-firmware` added it | [MediaTek](licenses/mediatek-wifi-firmware.txt) |
+| MediaTek Wi-Fi firmware | only in built images and releases, when `make wifi-firmware` added it | [MediaTek](licenses/mediatek-wifi-firmware.txt) |
 | Adwaita Sans, as drawn letters | `src/libc/font_web.inc`, `font_more.inc` | [SIL Open Font License 1.1](licenses/adwaita-sans.txt) |
 | IBM Plex Sans, as drawn letters | `src/libc/font.inc`, `font_ui.inc` | [SIL Open Font License 1.1](licenses/ibm-plex-sans.txt) |
 | Noto Sans Arabic, Hebrew and Tifinagh, as drawn letters | `src/libc/font_more.inc` | [SIL Open Font License 1.1](licenses/noto-sans.txt) |
 | DejaVu Sans Mono, as drawn letters | `src/libc/font.inc`, `font_web.inc` | [Bitstream Vera and others](licenses/dejavu-sans-mono.txt) |
-| GRUB | in ISO images made with `make iso` or `make grubiso` | [GNU GPL 3 or later](https://www.gnu.org/software/grub/) |
+| GRUB | in the ISO and USB images you build, and in `mrhakos.sys` of the releases | [GNU GPL 3 or later](https://www.gnu.org/licenses/gpl-3.0.html). Not changed by us. The releases use GRUB 2.16 as packaged by Arch Linux; source: [GRUB 2.16](https://gitlab.freedesktop.org/gnu-grub/grub/-/tree/grub-2.16), [package 2:2.16-1](https://gitlab.archlinux.org/archlinux/packaging/packages/grub/-/tree/2-2.16-1) |
 | Programs installed with `pkg` | downloaded from Alpine Linux, not part of this repository | each its own |
