@@ -629,6 +629,20 @@ later. It needs a password of 8 letters or more, and MrHakOS on a stick or disk 
   you to type the password, or puts back an older copy of the storage. A forgotten password cannot be replaced.
 - `mrhakos.nokeep` on the `multiboot2` line, which the safe start has, does not look for a storage at all.
 
+### USB sticks
+
+Plug one in, before or after the start: it appears at the left in Files, and in the terminal below `/media`. FAT12, FAT16, FAT32
+and exFAT work, with or without partitions, up to four at once.
+
+- Dragging to or from a stick copies. Cut and paste moves.
+- The trash is in memory, so deleting on a stick asks first and is for good.
+- Changes are written within a few seconds. **Before you pull a stick out, click the arrow beside its name** or type `stick eject NAME`.
+  Switching off and going to sleep write what is left too.
+- `stick` shows the sticks and how much room they have.
+- A file is held in memory while it is copied or open, so it must fit there. On FAT, files end at 4 GB.
+- Links and rights cannot be kept on a stick, and names cannot have `: * ? " < > |` in them.
+- The stick the system started from is not shown.
+
 ### USB Keyboard on Real Hardware
 
 If the keyboard is unresponsive after GRUB boot, MrHakOS has a fallback polling path. `sys devices` counts the key events of both paths.

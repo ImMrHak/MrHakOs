@@ -1,5 +1,6 @@
 #include <filesystem.hpp>
 #include <clock.hpp>
+#include <stick.hpp>
 #include <string.hpp>
 #include <text.hpp>
 
@@ -83,7 +84,7 @@ const char* FileSystem::symlink(const char* target, const char* path) {
     char name[NAME_MAX_LEN + 1];
     Node* dir;
     if (const char* e = findParent(path, &dir, name)) return e;
-    if (dir->special) return E_PERM;
+    if (dir->special || stickOf(dir)) return E_PERM; // FAT knows no links
     if (!may(dir, W | X)) return E_ACCES;
     Node* n = addNode(dir, name, false);
     if (!n || !n->data.append(target)) return E_NOMEM;
@@ -91,10 +92,24 @@ const char* FileSystem::symlink(const char* target, const char* path) {
     n->mode = 0777;
     return nullptr;
 }
+static bool opened(const Node* n) { if (n->opens) return true; for (const Node* c = n->child; c; c = c->next) if (opened(c)) return true; return false; }
 void FileSystem::changed(Node* n) {
     g_fs.changes++;
     n->made = false;
     if (n->kept) { kfree(n->kept); n->kept = nullptr; }
+    stickChanged(n);
+}
+Node* FileSystem::plant(Node* dir, const char* name, bool isDir) {
+    const int64_t time = dir->mtime;
+    Node* n = addNode(dir, name, isDir);
+    dir->mtime = time;
+    return n;
+}
+bool FileSystem::uproot(Node* n) {
+    unlink(n);
+    if (walkers || inUse(n) || opened(n)) return false;
+    destroy(n);
+    return true;
 }
 static void markMade(Node* n) { n->made = true; for (Node* c = n->child; c; c = c->next) markMade(c); }
 void FileSystem::allMade() { markMade(rootNode); }
@@ -164,12 +179,13 @@ void FileSystem::unlink(Node* n) {
 
 void FileSystem::destroy(Node* n) {
     if (walkers) { n->next = graveyard; graveyard = n; return; }
-    if (n->opens) { n->gone = true; n->parent = rootNode; n->next = nullptr; if (!n->dir) return; }
+    if (n->opens) { n->gone = true; if (!n->dir) stickGone(n); n->parent = rootNode; n->next = nullptr; if (!n->dir) return; }
     while (n->child) {
         Node* c = n->child;
         n->child = c->next;
         destroy(c);
     }
+    stickGone(n);
     if (n->opens) return;
     n->data.release();
     kfree(n->kept);
@@ -271,6 +287,7 @@ const char* FileSystem::remove(const char* path, bool recursive) {
             if (const char* e = remove(below, true)) return e;
         }
     }
+    stickCut(n);
     unlink(n);
     destroy(n);
     return nullptr;
@@ -306,7 +323,15 @@ const char* FileSystem::write(const char* path, const void* data, size_t len, bo
         n = addNode(dir, name, false);
         if (!n) return E_NOMEM;
     }
+    if (append && stickOnly(n)) {
+        hold(n);
+        const char* e = stickLoad(n);
+        const bool gone = n->gone;
+        drop(n);
+        if (e || gone) return e ? e : E_NOENT;
+    }
     n->mtime = clockUnixTime();
+    stickFresh(n);
     changed(n);
     if (append) return !len || n->data.append(data, len) ? nullptr : E_NOSPC;
     // Build the new contents first: data may point into the old ones.
@@ -326,7 +351,7 @@ const char* FileSystem::read(const char* path, Buffer& out) const {
     if (n->dir) return E_ISDIR;
     if (!may(n, R)) return E_ACCES;
     if (n->special) { if (n->read) n->read(out); return nullptr; }
-    return !n->data.len || out.append(n->data.data, n->data.len) ? nullptr : E_NOMEM;
+    return stickRead(n, out);
 }
 
 const char* FileSystem::copyInto(Node* from, Node* dir, const char* name) {
@@ -338,14 +363,15 @@ const char* FileSystem::copyInto(Node* from, Node* dir, const char* name) {
     if (to && to->special && !to->dir) {
         if (!to->sink) return nullptr;
         Buffer b;
-        if (from->special && from->read) from->read(b);
-        const Buffer& src = from->special ? b : from->data;
-        if (src.len) to->sink(src.text(), src.len);
+        const char* e = nullptr;
+        if (!from->special) e = stickRead(from, b); else if (from->read) from->read(b);
+        if (!e && b.len) to->sink(b.text(), b.len);
         b.release();
-        return nullptr;
+        return e;
     }
     if (dir->special) return E_PERM;
     if (!to && !may(dir, W | X)) return E_ACCES;
+    if (from->link && stickOf(dir)) return "A stick cannot hold links";
     if (!to) to = addNode(dir, name, from->dir);
     if (!to) return E_NOMEM;
     to->link = from->link;
@@ -357,14 +383,21 @@ const char* FileSystem::copyInto(Node* from, Node* dir, const char* name) {
         }
         return nullptr;
     }
-    changed(to);
-    to->data.clear();
+    Buffer fresh;                       // reading from a stick takes a while: all of it, then the exchange
+    fresh.limit = to->data.limit;
+    const char* e = nullptr;
+    if (!from->special) e = stickRead(from, fresh); else if (from->read) from->read(fresh);
+    if (e) { fresh.release(); return e; }
+    to->data.release();
+    to->data = fresh;
     to->mtime = clockUnixTime();
-    if (from->special) { if (from->read) from->read(to->data); return nullptr; }
-    return !from->data.len || to->data.append(from->data.data, from->data.len) ? nullptr : E_NOSPC;
+    stickFresh(to);
+    changed(to);
+    return nullptr;
 }
 
 const char* FileSystem::copy(const char* from, const char* to, bool recursive) {
+    FsWalk walk;
     Node* src = find(from);
     if (!src) return missing();
     if (src->dir && !recursive) return "omitting directory (use -r)";
@@ -403,10 +436,20 @@ const char* FileSystem::move(const char* from, const char* to) {
         if (const char* e = mayRemove(old)) return e;
         if (inUse(old)) return E_BUSY;
     }
+    if (stickOf(src) != stickOf(dir)) { // to or from a stick: a copy, and then the old one goes
+        FsWalk walk;
+        if (const char* e = copyInto(src, dir, name)) {
+            Node* half = old ? nullptr : lookup(dir, name, static_cast<uint32_t>(strlen(name)));
+            if (half) { stickCut(half); unlink(half); destroy(half); }
+            return e;
+        }
+        return remove(from, true);
+    }
     char* copy = static_cast<char*>(kmalloc(strlen(name) + 1));
     if (!copy) return E_NOMEM;
     memcpy(copy, name, strlen(name) + 1);
-    if (old) { unlink(old); destroy(old); }
+    stickMoved(src);
+    if (old) { stickCut(old); unlink(old); destroy(old); }
     unlink(src);
     kfree(src->name);
     src->name = copy;
@@ -454,7 +497,7 @@ void FileSystem::pathOf(const Node* n, char* out) const {
 }
 
 uint64_t FileSystem::usage(const Node* n) {
-    uint64_t total = n->data.len;
+    uint64_t total = fileSize(n);
     for (const Node* c = n->child; c; c = c->next) total += usage(c);
     return total;
 }

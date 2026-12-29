@@ -33,6 +33,7 @@ struct Node {
     Node* child;            // first entry, sorted by name (directories)
     Node* next;             // next entry in the same directory
     Buffer data;            // contents (regular files)
+    struct Away* away;      // on a USB stick: where; its contents may not be in data yet (stick.hpp)
     struct Pieces* kept;    // where the storage has just these contents, or null (keep.cpp)
     bool made;              // the system makes it itself at every start, and nobody has changed it
     // Generated files (/proc, /dev): read fills a buffer, write consumes one.
@@ -87,6 +88,8 @@ public:
     static uint64_t usage(const Node* n); // bytes in n and below
     static void changed(Node* n);         // call it after every change to the contents or rights of n
     uint32_t changes;       // grows with every change to anything
+    Node* plant(Node* dir, const char* name, bool isDir); // for stick.cpp: no questions, and dir keeps its time
+    bool uproot(Node* n);   // takes n and all below away; false: out of sight, but still in use
     void allMade();         // what is there now comes from the system
 
 private:
@@ -116,6 +119,7 @@ extern FileSystem g_fs;
 // that other tasks delete stay readable until the walk is over.
 struct FsWalk {
     FsWalk() { g_fs.walkers++; }
+    FsWalk(const FsWalk&) = delete;
     ~FsWalk();
 };
 

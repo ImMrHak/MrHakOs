@@ -222,7 +222,7 @@ static bool readPiece(Drive& d, const Piece& p, uint64_t length, uint8_t* to, ui
 // ---------------------------------------------------------------------------
 enum : uint8_t { L_UP, L_DIR, L_FILE, L_LINK };
 static bool skipped(const Node* n) { // of the first level: made anew at every start, or not worth keeping
-    static const char* const NOT[] = {"proc", "dev", "tmp", "sys", "run"};
+    static const char* const NOT[] = {"proc", "dev", "tmp", "sys", "run", "media"};
     for (const char* s : NOT) if (!strcmp(n->name, s)) return true;
     return false;
 }

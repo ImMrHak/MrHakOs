@@ -7,6 +7,7 @@ static int cmdEdit(int argc, char** argv);
 #include <crypto.hpp>
 #include <editor.hpp>
 #include <filesystem.hpp>
+#include <stick.hpp>
 #include <interrupts.hpp>
 #include <kernel.hpp>
 #include <nettools.hpp>
@@ -97,7 +98,7 @@ static void modeText(const Node* n, char t[11]) {
     t[10] = '\0';
 }
 static const char* nodeColor(const Node* n) { return !outIsTerminal() ? "" : n->dir ? "\033[1;34m" : n->link ? "\033[1;36m" : n->mode & 0111 ? "\033[1;32m" : ""; }
-static uint64_t nodeSize(const Node* n) { return n->dir ? 4096 : n->data.len; }
+static uint64_t nodeSize(const Node* n) { return n->dir ? 4096 : fileSize(n); }
 
 static void lsLong(const Node* n, const char* name, bool human) {
     char mode[11], size[16];
@@ -305,7 +306,7 @@ static int cmdStat(int argc, char** argv) {
         modeText(n, mode);
         DateTime t = splitTime(n->mtime);
         out("  File: %s\n  Size: %-10u %s\nAccess: (%04u/%s)  Uid: (%u/%s)  Gid: (%u/%s)\nModify: %04d-%02d-%02d %02d:%02d:%02d +0000\n", argv[i], static_cast<uint32_t>(nodeSize(n)),
-            n->dir ? "directory" : n->special ? "special file" : n->data.len ? "regular file" : "regular empty file",
+            n->dir ? "directory" : n->special ? "special file" : fileSize(n) ? "regular file" : "regular empty file",
             (n->mode >> 9) * 1000 + ((n->mode >> 6) & 7) * 100 + ((n->mode >> 3) & 7) * 10 + (n->mode & 7), mode, n->uid, userName(n->uid), n->gid, groupName(n->gid), t.year, t.month, t.day, t.hour, t.minute, t.second);
     }
     return status;
@@ -601,7 +602,11 @@ static void grepTree(Node* n, const char* path, const char* pattern, const Optio
             formatText(sub, sizeof(sub), endsWith(path, "/") ? "%s%s" : "%s/%s", path, c->name);
             grepTree(c, sub, pattern, o);
         }
-    } else if (!n->special) grepText(n->data, path, pattern, o);
+    } else if (!n->special) {
+        FileSystem::hold(n);            // it may have to come from a stick first
+        if (const char* e = stickLoad(n)) complain("grep", path, e); else grepText(n->data, path, pattern, o);
+        g_fs.drop(n);
+    }
 }
 static int cmdGrep(int argc, char** argv) {
     Options o;

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // Hard disks and sticks: NVMe, SATA (AHCI) and USB. Only the installer and the
-// updater (install.cpp) and the encrypted storage (keep.cpp) use this. A disk is
+// updater (install.cpp), the encrypted storage (keep.cpp) and USB sticks (stick.cpp) use this. A disk is
 // started when they ask for it and put to rest when they are done: in between,
 // nothing reaches any disk.
 struct Drive {
@@ -32,5 +32,6 @@ extern struct Mutex g_drivesBusy;          // one of them at a time: held from d
 
 // USB sticks (usb.cpp). The task of the driver finds them by itself.
 int usbDisks(Drive* list, int most);
+uint32_t usbDiskNumber(int unit);           // another one every time a stick is plugged in; 0: none there
 
 #endif

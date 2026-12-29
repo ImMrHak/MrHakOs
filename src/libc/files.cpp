@@ -3,8 +3,10 @@
 #include <clock.hpp>
 #include <desktop.hpp>
 #include <filesystem.hpp>
+#include <stick.hpp>
 #include <interrupts.hpp>
 #include <string.hpp>
+#include <task.hpp>
 #include <text.hpp>
 #include <users.hpp>
 
@@ -33,6 +35,8 @@ struct AsUser {
     ~AsUser() { g_cred = saved; }
 };
 
+enum { FA_OPEN = FILE_ACTS, FA_TERMINAL, FA_FOLDER, FA_TEXT, FA_PASTE, FA_CUT, FA_COPY, FA_NAME, FA_TRASH, FA_ABOUT, FA_ARRANGE, FA_EMPTY, FA_EMPTYNOW, FA_RESTORE, FA_DESTROY, FA_DESTROYNOW, FA_ALL, FA_WALL, FA_PICTURE, FA_SETTINGS };
+void fileAct(int act);
 static Folder* g_on = nullptr;          // what the menu was opened for
 static int g_wantCol = -1, g_wantRow = -1; // where the next new icon goes
 static Buffer g_held;                   // copied or cut: paths, each with its zero
@@ -60,6 +64,7 @@ static void freeName(const char* dir, const char* name, char* out) {
 }
 static Icon iconOf(const Node* n, const char* path) {
     if (n->dir) {
+        if (stickRoot(n)) return I_DRIVE;
         static const struct { const char* path; Icon icon; } KNOWN[] = {{"", I_HOME}, {"/Desktop", I_DESK}, {"/Documents", I_DOCS}, {"/Downloads", I_DOWN}, {"/Pictures", I_PICS}, {"/Music", I_MUSIC}};
         if (startsWith(path, HOME_DIR)) for (auto& k : KNOWN) if (strcmp(path + strlen(HOME_DIR), k.path) == 0) return k.icon;
         return I_FOLDER;
@@ -162,7 +167,7 @@ bool folderLook(Folder& f) {
     if (!problem) for (const Node* c = n->child; c; c = c->next) {
         if (c->name[0] == '.') continue;
         for (const char* p = c->name; *p; p++) count(static_cast<uint8_t>(*p));
-        count(c->data.len); count(static_cast<uint64_t>(c->mtime)); count(c->dir + 2u);
+        count(fileSize(c)); count(static_cast<uint64_t>(c->mtime)); count(c->dir + 2u);
     }
     if (f.desk) count(trashFull() ? 7 : 5);
     count(problem ? 11 : 13);
@@ -185,7 +190,7 @@ bool folderLook(Folder& f) {
         join(p, f.path, c->name);
         i->icon = iconOf(c, p);
         i->dir = c->dir;
-        i->size = c->data.len;
+        i->size = fileSize(c);
         i->time = c->mtime;
     }
     for (int i = fixed + 1; i < all; i++) { // the list comes nearly sorted
@@ -490,7 +495,7 @@ void folderOpenItem(Folder& f, int i) {
     const Node* n = g_fs.find(p);
     if (!n || !FileSystem::may(n, FileSystem::R)) { deskSay("You may not read this file"); return; }
     if (n->special) { command("less", p, "; exit"); return; }
-    for (size_t k = 0; k < n->data.len && k < 512; k++) if (!n->data.data[k]) { deskSay("No program here opens this kind of file"); return; }
+    if (!stickOnly(n)) for (size_t k = 0; k < n->data.len && k < 512; k++) if (!n->data.data[k]) { deskSay("No program here opens this kind of file"); return; }
     openCode(p);
 }
 static void hold(Folder& f, bool cut) {
@@ -523,6 +528,7 @@ static const char* toTrash(const char* path) {
 }
 static const char* moveInto(const char* path, const char* dir, bool copy) {
     if (isTrash(dir) && !copy) return toTrash(path);
+    if (interruptRequested()) return "stopped";
     Path to;
     join(to, dir, FileSystem::baseName(path));
     if (!copy && strcmp(to, path) == 0) return nullptr;
@@ -537,9 +543,52 @@ static const char* moveInto(const char* path, const char* dir, bool copy) {
     if (!e && !copy && startsWith(parent, TRASH_DIR) && parent[l] == '/') { Path info; infoOf(FileSystem::baseName(path), info); g_fs.remove(info, false); }
     return e;
 }
+// With a stick it can take long: a task of its own does it, and the desktop goes on.
+struct Haul { Buffer paths; Path to; bool copy; };
+static Haul* g_haul = nullptr;
+static bool onStick(const char* path) { return stickOf(g_fs.find(path)) != nullptr; }
+static void haulTask(void*) {
+    AsUser me;
+    Haul& h = *g_haul;
+    const char* e = nullptr;
+    int n = 0;
+    for (size_t at = 0; at < h.paths.len; at += strlen(h.paths.data + at) + 1, n++)
+        if (const char* bad = there(h.paths.data + at) ? moveInto(h.paths.data + at, h.to, h.copy) : "it is no longer there") e = bad;
+    if (e) complain(h.copy ? "Not copied" : "Not moved", e);
+    else { char t[64]; formatText(t, sizeof(t), n == 1 ? "%d item %s" : "%d items %s", n, h.copy ? "copied" : "moved"); deskSay(t); }
+    h.paths.release();
+    g_haul = nullptr;
+    kfree(&h);
+}
+static bool haul(Buffer& paths, const char* to, bool copy) { // takes the paths; false: no stick has to do with it
+    bool stick = onStick(to);
+    for (size_t at = 0; at < paths.len && !stick; at += strlen(paths.data + at) + 1) stick = onStick(paths.data + at);
+    if (!stick) return false;
+    if (g_haul) { deskSay("Something is being copied: wait until that is done"); paths.release(); return true; }
+    Haul* h = static_cast<Haul*>(kmallocAny(sizeof(Haul)));
+    if (h) {
+        memset(static_cast<void*>(h), 0, sizeof(*h));
+        h->paths = paths; h->copy = copy;
+        paths = Buffer();
+        copyText(h->to, sizeof(h->to), to);
+        g_haul = h;
+        deskSay(copy ? "Copying..." : "Moving...");
+        if (taskStart(haulTask, nullptr, "copy", 256u << 10)) return true;
+        g_haul = nullptr;
+        h->paths.release();
+        kfree(h);
+    }
+    paths.release();
+    deskSay("Not enough memory");
+    return true;
+}
 static void paste(Folder& f) {
     if (!g_held.len || folderIsTrash(f)) return;
     AsUser me;
+    Buffer all;
+    if (g_held.len && !all.append(g_held.data, g_held.len)) return;
+    if (haul(all, f.path, !g_heldCut)) { if (g_heldCut) g_held.clear(); return; }
+    all.release();
     const char* e = nullptr;
     none(f);
     for (size_t at = 0; at < g_held.len; at += strlen(g_held.data + at) + 1) {
@@ -568,6 +617,7 @@ static void eachPicked(Folder& f, const char* (*what)(const char* path, const ch
 }
 void folderTrash(Folder& f) {
     folderNamed(f, true);
+    { AsUser me; if (onStick(f.path)) { g_on = &f; fileAct(FA_DESTROY); return; } } // the trash is in memory
     eachPicked(f, [](const char* p, const char*) { return toTrash(p); }, nullptr, "Not moved to the trash");
 }
 static const char* restore(const char* path, const char*) {
@@ -593,8 +643,9 @@ static const char* restore(const char* path, const char*) {
 static const char* destroy(const char* path, const char*) {
     Path info;
     infoOf(FileSystem::baseName(path), info);
+    const bool trash = startsWith(path, TRASH_DIR);
     const char* e = g_fs.remove(path, true);
-    if (!e) g_fs.remove(info, false);
+    if (!e && trash) g_fs.remove(info, false);
     return e;
 }
 static void emptyTrash() {
@@ -617,6 +668,15 @@ static void emptyTrash() {
 void folderDropAt(Folder& from, const char* path, bool copy) {
     if (folderIsTrash(from) && isTrash(path)) return;
     if (strcmp(from.path, path) == 0) return;
+    {
+        AsUser me;
+        if (isTrash(path) && onStick(from.path)) { folderTrash(from); return; }
+        if (stickOf(g_fs.find(from.path)) != stickOf(g_fs.find(path))) copy = true; // as everywhere: from one disk to another it stays there too
+        Buffer all;
+        for (int i = 0; i < from.count; i++) if (from.item[i].picked && !from.item[i].fixed) { Path p; join(p, from.path, from.item[i].name); if (!all.append(p, strlen(p) + 1)) break; }
+        if (all.len && haul(all, path, copy)) return;
+        all.release();
+    }
     if (copy) eachPicked(from, [](const char* p, const char* to) { return moveInto(p, to, true); }, path, "Not copied");
     else eachPicked(from, [](const char* p, const char* to) { return moveInto(p, to, false); }, path, "Not moved");
 }
@@ -668,7 +728,7 @@ static void about(Folder& f) {
     where[l] = '\0';
     row("In", where);
     humanSize(size, sizeof(size), FileSystem::usage(k));
-    if (k->dir) { int in = 0; for (const Node* c = k->child; c; c = c->next) in++; formatText(t, sizeof(t), "%s, %d inside", size, in); } else formatText(t, sizeof(t), "%s (%u bytes)", size, static_cast<uint32_t>(k->data.len));
+    if (k->dir) { int in = 0; for (const Node* c = k->child; c; c = c->next) in++; formatText(t, sizeof(t), "%s, %d inside", size, in); } else formatText(t, sizeof(t), "%s (%u bytes)", size, static_cast<uint32_t>(fileSize(k)));
     row("Size", t);
     DateTime w = splitTime(clockLocal(k->mtime));
     formatText(t, sizeof(t), "%d %s %d, %02d:%02d", w.day, MONTHS[w.month - 1], w.year, w.hour, w.minute);
@@ -682,7 +742,6 @@ static void about(Folder& f) {
 // ---------------------------------------------------------------------------
 // Menu and keys
 // ---------------------------------------------------------------------------
-enum { FA_OPEN = FILE_ACTS, FA_TERMINAL, FA_FOLDER, FA_TEXT, FA_PASTE, FA_CUT, FA_COPY, FA_NAME, FA_TRASH, FA_ABOUT, FA_ARRANGE, FA_EMPTY, FA_EMPTYNOW, FA_RESTORE, FA_DESTROY, FA_DESTROYNOW, FA_ALL, FA_WALL, FA_PICTURE, FA_SETTINGS };
 void folderMenu(Folder& f, int i, int x, int y) {
     folderNamed(f, true);
     g_on = &f;
@@ -712,7 +771,7 @@ void folderMenu(Folder& f, int i, int x, int y) {
         m[n++] = {"Cut", "Ctrl+X", FA_CUT, M_LINE};
         m[n++] = {"Copy", "Ctrl+C", FA_COPY, 0};
         m[n++] = {"Rename", "F2", FA_NAME, static_cast<uint8_t>(M_LINE | (many ? M_OFF : 0))};
-        m[n++] = {"Move to trash", "Del", FA_TRASH, M_RED};
+        { AsUser me; m[n++] = {onStick(f.path) ? "Delete forever" : "Move to trash", "Del", FA_TRASH, M_RED}; }
         m[n++] = {"Properties", "", FA_ABOUT, M_LINE};
         popup(m, n, x, y);
         return;

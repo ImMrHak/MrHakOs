@@ -1,4 +1,5 @@
 #include <ui.hpp>
+#include <stick.hpp>
 #include <desktop.hpp>
 #include <filesystem.hpp>
 #include <interrupts.hpp>
@@ -397,7 +398,7 @@ void codeOpen(const char* path) {
     g_fs.pathOf(n, full);
     for (int i = 0; i < g_docs; i++) if (!strcmp(g_doc[i]->path, full)) { g_now = i; g_wordCount = 0; return; }
     if (!FileSystem::may(n, FileSystem::R)) { deskSay("You may not read this file"); return; }
-    if (n->data.len > MOST) { deskSay("This file is too large for the editor"); return; }
+    if (fileSize(n) > MOST) { deskSay("This file is too large for the editor"); return; }
     Buffer b;
     b.limit = MOST + 4096;
     if (const char* e = g_fs.read(full, b)) { deskSay(e); b.release(); return; }

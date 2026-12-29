@@ -1,5 +1,6 @@
 #include <keep.hpp>
 #include <power.hpp>
+#include <stick.hpp>
 #include <touch.hpp>
 #include <gpu.hpp>
 #include <desktop.hpp>
@@ -327,10 +328,11 @@ static int cmdWifi(int argc, char** argv) {
 // ---------------------------------------------------------------------------
 static void showNow() { g_screen->flush(); }
 void systemOff() {
+    stickSaveAll();
     chimeBye("Switching off");
     eraseMemory(true);
 }
-void restartNow() { chimeBye("Restarting"); eraseMemory(false); }
+void restartNow() { stickSaveAll(); chimeBye("Restarting"); eraseMemory(false); }
 static bool leaving(const char* command, int argc, char** argv) { // saves what is to be kept
     if (argc == 2 && !strcmp(argv[1], "--anyway")) return true;
     if (argc > 1) { usageError(command); return false; }
@@ -345,6 +347,7 @@ static int cmdReboot(int argc, char** argv) { if (!leaving("reboot", argc, argv)
 
 const Command SYSTEM_COMMANDS[] = {
     {"sys", cmdSys, "sys [memory|processor|devices|graphics|identity [temp|perm|clear]|security|certificates [update]|log|name [NEW]]", "show or change facts about this system", G_SYSTEM},
+    {"stick", cmdStick, "stick [eject NAME]", "USB sticks with files, and making them safe to pull out", G_SYSTEM},
     {"power", cmdPower, "power [sleep|light PERCENT]", "battery, lid and brightness of a laptop, and sleeping", G_SYSTEM},
     {"tor", cmdTor, "tor [on|off|new|ip|status|rotate each|MINUTES|off]", "send everything through Tor (`tor help` lists more)", G_NET},
     {"wifi", cmdWifi, "wifi [scan|connect NAME [PASSPHRASE]|disconnect]", "show, find and join wireless networks", G_NET},

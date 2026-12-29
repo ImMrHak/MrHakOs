@@ -119,7 +119,7 @@ struct UsbDisk {
     uint8_t in, out;
     uint8_t* room;                          // 64 KiB for data, then command, answer and rings; kept for the next one
     Ring from, to;
-    uint32_t wait, code, tag, blocks, blockSize;
+    uint32_t wait, code, tag, blocks, blockSize, number;
     bool broken, asked;
     char model[42];
 };
@@ -577,6 +577,7 @@ int usbDisks(Drive* list, int most) {
     }
     return n;
 }
+uint32_t usbDiskNumber(int unit) { const UsbDisk& k = g_disks[unit]; return k.d && !k.broken ? k.number : 0; }
 static bool startDisk(Controller* c, Device* d, const uint8_t* conf, uint32_t len) {
     uint8_t in = 0, out = 0;
     uint32_t inPacket = 0, outPacket = 0;
@@ -600,6 +601,8 @@ static bool startDisk(Controller* c, Device* d, const uint8_t* conf, uint32_t le
         room = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(raw) + 65535) & ~static_cast<uintptr_t>(65535));
     }
     memset(k, 0, sizeof(*k));
+    static uint32_t count = 0;
+    k->number = ++count;
     k->room = room; k->c = c; k->in = in; k->out = out;
     k->from.init(reinterpret_cast<Trb*>(room + 65536 + 1024));
     k->to.init(k->from.trb + RING);

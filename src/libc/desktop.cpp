@@ -1,6 +1,7 @@
 #include <install.hpp>
 #include <keep.hpp>
 #include <power.hpp>
+#include <stick.hpp>
 #include <desktop.hpp>
 #include <clock.hpp>
 #include <console.hpp>
@@ -108,7 +109,7 @@ void deskMouse(int dx, int dy, int buttons, int wheel) {
 
 // What the pointer is over. Zero: nothing that lights up.
 enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_INSTALL, S_BACK, S_KEEP, S_CELL, S_NO = 20, S_YES, S_DISK = 22, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
-enum WinPart { P_MIN = 1, P_MAX, P_SHUT, P_PLUS, P_BACK, P_UP, P_PATH, P_TAB = 16, P_TABSHUT = 32, P_PLACE = 48, P_CRUMB = 64, P_ITEM = 256 }; // in S_WIN * (window + 1)
+enum WinPart { P_MIN = 1, P_MAX, P_SHUT, P_PLUS, P_BACK, P_UP, P_PATH, P_TAB = 16, P_TABSHUT = 32, P_PLACE = 48, P_EJECT = 60, P_CRUMB = 64, P_ITEM = 256 }; // in S_WIN * (window + 1)
 static int g_spot = S_NONE;
 static int partOf(int w) { return g_spot >= S_WIN && g_spot < S_ICON && g_spot / S_WIN == w + 1 ? g_spot % S_WIN : 0; }
 
@@ -378,9 +379,11 @@ static void drawView() {
 // Folder windows: places on the left, a line with buttons above, one about it below.
 static const struct { const char* name; const char* path; Icon icon; } PLACES[] = {{"Home", "", G_HOME}, {"Desktop", "/Desktop", G_DESK}, {"Documents", "/Documents", G_DOCS}, {"Downloads", "/Downloads", G_DOWN},
     {"Music", "/Music", G_MUSIC}, {"Pictures", "/Pictures", G_PICS}, {"Computer", nullptr, G_DRIVE}, {"Trash", nullptr, G_TRASH}}; // path: in the home folder
-static const int PLACE_COUNT = 8;
+static const int PLACE_COUNT = 8;      // and below them the sticks
+static int placeCount() { const int n = stickCount(); return PLACE_COUNT + (n > 4 ? 4 : n); }
 static const char* placePath(int i) {
     static char t[96];
+    if (i >= PLACE_COUNT) { const char* s = stickName(i - PLACE_COUNT); formatText(t, sizeof(t), "/media/%s", s ? s : ""); return t; }
     if (!PLACES[i].path) return PLACES[i].icon == G_TRASH ? TRASH_DIR : "/";
     formatText(t, sizeof(t), "%s%s", HOME_DIR, PLACES[i].path);
     return t;
@@ -389,7 +392,8 @@ static int toolH() { return F * 5 / 2; }
 static int footH() { return F * 9 / 5; }
 static int sideW(const Win& w) { return w.r.w >= F * 30 ? F * 9 : 0; }
 static Rect filesArea(const Win& w) { Rect c = within(w); int s = sideW(w); return {c.x + s + F / 2, c.y + toolH() + F / 2, c.w - s - F * 3 / 2, c.h - toolH() - footH() - F / 2}; }
-static Rect placeRect(const Win& w, int i) { Rect c = within(w); return {c.x + F / 3, c.y + toolH() + F / 2 + i * F * 2, sideW(w) - F * 2 / 3, F * 9 / 5}; }
+static Rect placeRect(const Win& w, int i) { Rect c = within(w); return {c.x + F / 3, c.y + toolH() + F / 2 + i * F * 2 + (i >= PLACE_COUNT ? F / 2 : 0), sideW(w) - F * 2 / 3, F * 9 / 5}; }
+static Rect ejectRect(const Win& w, int i) { const Rect p = placeRect(w, i); return {p.x + p.w - F * 9 / 5, p.y, F * 9 / 5, p.h}; }
 static Rect toolButton(const Win& w, int k) { Rect c = within(w); int s = F * 9 / 5; return {c.x + F / 2 + k * (s + F / 4), c.y + (toolH() - s) / 2, s, s}; }
 static Rect folderBar(const Win& w) { // the scroll bar; empty when all of it fits
     Rect a = filesArea(w);
@@ -563,13 +567,22 @@ static void drawFiles(int at) {
     drawPath(at);
     if (side) {
         V->fill(c.x, c.y + toolH() + U, side, c.h - toolH() - U, SIDE);
-        for (int i = 0; i < PLACE_COUNT; i++) {
+        for (int i = 0; i < placeCount(); i++) {
             Rect p = placeRect(w, i);
             if (p.y + p.h > c.y + c.h - F / 2) break;
             bool here = strcmp(placePath(i), f.path) == 0;
             if (here) box(p, 4 * U, PICK); else if (part == P_PLACE + i) box(p, 4 * U, HOT);
-            glyph(PLACES[i].icon, p.x + F / 2, p.y + (p.h - F * 6 / 5) / 2, F * 6 / 5, here ? WHITE : SOFT);
-            say(p.x + F * 9 / 4, baseIn(p.y, p.h), PLACES[i].name, here ? WHITE : TEXT, p.x + p.w);
+            const char* name = i < PLACE_COUNT ? PLACES[i].name : stickName(i - PLACE_COUNT);
+            if (i == PLACE_COUNT) V->fill(p.x, p.y - F / 3, p.w, U, LINE);
+            glyph(i < PLACE_COUNT ? PLACES[i].icon : G_DRIVE, p.x + F / 2, p.y + (p.h - F * 6 / 5) / 2, F * 6 / 5, here ? WHITE : SOFT);
+            say(p.x + F * 9 / 4, baseIn(p.y, p.h), name ? name : "", here ? WHITE : TEXT, p.x + p.w - (i < PLACE_COUNT ? 0 : F * 2));
+            if (i >= PLACE_COUNT) { // to pull it out: an arrow up over a line
+                const Rect e = ejectRect(w, i);
+                if (part == P_EJECT + i - PLACE_COUNT) box(e, 4 * U, HOT);
+                const int s = F / 3, cx = e.x + e.w / 2, cy = e.y + e.h / 2;
+                for (int k = 0; k <= s; k++) V->fill(cx - k, cy - s + k, 2 * k + 1, 1, here ? WHITE : SOFT);
+                V->fill(cx - s, cy + s / 2 + U, 2 * s + 1, 2 * U, here ? WHITE : SOFT);
+            }
         }
         V->fill(c.x + side, c.y + toolH() + U, U, c.h - toolH() - U, LINE);
     }
@@ -1685,6 +1698,8 @@ bool ui::wallpaperFrom(const char* path) { // fills the screen; what is too much
     return true;
 }
 void ui::lookAgain() {
+    static uint32_t sticks = 0;
+    if (sticks != g_stickTurn) { sticks = g_stickTurn; for (Win& w : g_wins) if (w.open && w.kind == W_FILES) paint(w.r); }
     if (g_locked || !g_desk) return;
     if (folderLook(*g_desk)) paint(g_desk->area);
     for (int i = 1; i < WINS; i++) if (g_wins[i].open && g_wins[i].folder && folderLook(*g_wins[i].folder)) paint(g_wins[i].r);
@@ -2482,7 +2497,7 @@ static int partAt(int at, int x, int y) {
             for (int i = g_path.win == at ? 0 : crumbs(w, c); i-- > 0;) if (c[i].w && inside({c[i].x, pathBox(w).y, c[i].w, pathBox(w).h}, x, y)) return P_CRUMB + i;
             return P_PATH;
         }
-        if (sideW(w)) for (int i = 0; i < PLACE_COUNT; i++) if (inside(placeRect(w, i), x, y)) return P_PLACE + i;
+        if (sideW(w)) for (int i = 0; i < placeCount(); i++) if (inside(placeRect(w, i), x, y)) return i >= PLACE_COUNT && inside(ejectRect(w, i), x, y) ? P_EJECT + i - PLACE_COUNT : P_PLACE + i;
         int i = folderAt(*w.folder, x, y);
         if (i >= 0 && i < S_WIN - P_ITEM) return P_ITEM + i;
     } else if (isApp(w) && inside(within(w), x, y)) { int i = appAt(appOf(w), within(w), x, y); return i ? P_ITEM + i : 0; }
@@ -2527,6 +2542,7 @@ static Rect spotRect(int s) {
     if (p >= P_ITEM && isApp(w)) return within(w);
     if (p >= P_ITEM) return w.folder && p - P_ITEM < w.folder->count ? folderCell(*w.folder, p - P_ITEM) : Rect{0, 0, 0, 0};
     if (p == P_PATH || p >= P_CRUMB) return pathBox(w);
+    if (p >= P_EJECT) return placeRect(w, p - P_EJECT + PLACE_COUNT);
     if (p >= P_PLACE) return placeRect(w, p - P_PLACE);
     if (p == P_BACK || p == P_UP) return toolButton(w, p - P_BACK);
     return {w.r.x, w.r.y, w.r.w, g_titleH};
@@ -2630,7 +2646,21 @@ static void pressWindow(int at, int button, int x, int y, bool again) {
         return;
     }
     if (p == P_BACK || p == P_UP) { moving([&] { if (p == P_BACK) folderBack(f); else folderUp(f); paint(w.r); }); return; }
-    if (p >= P_PLACE && p < P_PLACE + PLACE_COUNT) { moving([&] { folderGo(f, placePath(p - P_PLACE)); paint(w.r); }); return; }
+    if (p >= P_EJECT && p < P_CRUMB) {
+        static char name[48];
+        const char* s = stickName(p - P_EJECT);
+        if (!s) return;
+        copyText(name, sizeof(name), s);
+        deskSay("Writing what is left...");
+        taskStart([](void*) {
+            char t[128];
+            const char* why = stickEject(name);
+            formatText(t, sizeof(t), why ? "%s: %s" : "%s can be pulled out now", name, why);
+            deskSay(t);
+        }, nullptr, "sticks", 256u << 10);
+        return;
+    }
+    if (p >= P_PLACE && p < P_PLACE + placeCount()) { moving([&] { folderGo(f, placePath(p - P_PLACE)); paint(w.r); }); return; }
     Rect bar = folderBar(w);
     if (bar.w && inside({bar.x - 3 * U, bar.y, bar.w + 8 * U, bar.h}, x, y)) { hold(D_BARMOVE, x, y, at); g_dragRect.x = f.scroll; return; }
     if (inside(f.area, x, y)) {
@@ -2809,7 +2839,7 @@ static void dropIcons(int x, int y) {
     Win& w = g_wins[at];
     if (w.kind != W_FILES) { deskSay("Icons can be dropped on folders and the desktop"); return; }
     int p = partAt(at, x, y);
-    if (p >= P_PLACE && p < P_PLACE + PLACE_COUNT) {
+    if (p >= P_PLACE && p < P_PLACE + placeCount()) {
         if (strcmp(placePath(p - P_PLACE), TRASH_DIR) == 0) folderTrash(from); else folderDropAt(from, placePath(p - P_PLACE), copy);
         return;
     }

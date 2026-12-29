@@ -13,6 +13,7 @@
 #include <text.hpp>
 #include <users.hpp>
 #include <web.hpp>
+#include <stick.hpp>
 
 // How the system lies on a disk, the same on sticks and hard disks (scripts/make_usb.py):
 // boot sector, GRUB for old firmware, and one FAT partition with the kernels and the UEFI
@@ -404,6 +405,7 @@ static bool install(const char* target) {
             if (!ok && first[0]) copyText(why, sizeof(why), first);
             else if (!ok && !why[0]) copyText(why, sizeof(why), "The stick was not found, and there is no network to get the system from");
         }
+        if (ok && to->usb) stickRelease(to->unit); // its files are not in Files any more
         if (ok) { why[0] = '\0'; ok = writeSystem(*to, *s, {}, true, why, sizeof(why)); }
         drop(*s);
     }
@@ -537,7 +539,7 @@ int cmdMrhak(int argc, char** argv) {
     const char* what = argc > 1 ? argv[1] : "";
     if (argc == 1) {
         out("MrHakOS %s, started from %s with %s.\n", MRHAKOS_VERSION, g_bootedDisk ? "a hard disk" : "a stick or an image", g_bootedUefi ? "UEFI" : "a BIOS");
-        out("Everything runs in memory. The disks are only used by these commands:\n  mrhak install [DISK]  put the system on a hard disk (erases it)\n  mrhak update [DISK]   get the newest version and save it there\n  mrhak disks           show the disks\n");
+        out("Everything runs in memory. Your disks are only used by these commands:\n  mrhak install [DISK]  put the system on a hard disk (erases it)\n  mrhak update [DISK]   get the newest version and save it there\n  mrhak disks           show the disks\n");
         return 0;
     }
     if (needRoot("mrhak")) return 1;

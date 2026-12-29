@@ -1,5 +1,6 @@
 #include "linux_mem.hpp"
 #include <clock.hpp>
+#include <stick.hpp>
 #include <console.hpp>
 #include <crypto.hpp>
 #include <dns.hpp>
@@ -567,6 +568,10 @@ static int64_t openPath(Thread* t, const char* path, int flags, int mode, int de
         if (at->dir && (want & FileSystem::W || flags & 0100)) return -EISDIR;
         if (!at->dir && flags & 0x10000) return -ENOTDIR;
         if (!(flags & 0x200000) && !FileSystem::may(at, want)) return -EACCES;
+        if (stickOnly(at)) {            // it stays in memory while it is open
+            if (flags & 01000 && want & FileSystem::W) stickFresh(at);
+            else { FileSystem::hold(at); const char* e = stickLoad(at); const bool gone = at->gone; g_fs.drop(at); if (e || gone) return gone ? -ENOENT : -EIO; }
+        }
         if (flags & 01000 && !at->dir && !at->special && want & FileSystem::W) { FileSystem::changed(at); at->data.clear(); at->mtime = clockUnixTime(); }
     }
     File* f = newFile(at->dir ? K_DIR : at->special ? K_SNAP : K_NODE, flags);
@@ -711,7 +716,7 @@ static uint32_t readyFor(File* f, uint32_t want) { // POLLIN 1, POLLOUT 4, POLLE
 // ---- What is known about a file ----
 struct Info { uint64_t ino, size; uint32_t mode, uid, gid, links; int64_t mtime; uint64_t rdev; };
 static uint32_t typeOf(const Node* n) { return n->dir ? 0040000 : n->link ? 0120000 : 0100000; }
-static Info infoOf(const Node* n) { return {n->ino, n->data.len, typeOf(n) | n->mode, n->uid, n->gid, n->gone ? 0u : n->dir ? 2u : 1u, n->mtime, 0}; }
+static Info infoOf(const Node* n) { return {n->ino, fileSize(n), typeOf(n) | n->mode, n->uid, n->gid, n->gone ? 0u : n->dir ? 2u : 1u, n->mtime, 0}; }
 static Info infoOf(const File* f) {
     if (f->node) return infoOf(f->node);
     uint32_t type = f->kind == K_TTY || (f->kind >= K_NULL && f->kind <= K_RANDOM) ? 0020666 : f->kind == K_SNAP || f->kind == K_IN ? 0100444 : f->kind == K_PAIR || f->kind == K_SOCK ? 0140777 : 0010600;
@@ -1551,7 +1556,7 @@ static int64_t call(Thread* t, Regs* r) {
         case 73: case 74: case 75: case 162: case 306: case 187: case 221: return 0;
         case 285: { File* g = fileAt(t, a); if (!g || g->kind != K_NODE) return -EBADF; return b & 1 || c + d <= g->node->data.len || setSize(g->node, c + d) ? 0 : -ENOSPC; }
         case 77: { File* g = fileAt(t, a); if (!g || g->kind != K_NODE) return -EINVAL; return setSize(g->node, b) ? 0 : -ENOSPC; }
-        case 76: { Path q(t, a); if (q.error) return q.error; Node* n = g_fs.find(q.text); if (!n) return done(g_fs.missing()); if (n->dir) return -EISDIR; if (!FileSystem::may(n, FileSystem::W)) return -EACCES; return setSize(n, b) ? 0 : -ENOSPC; }
+        case 76: { Path q(t, a); if (q.error) return q.error; Node* n = g_fs.find(q.text); if (!n) return done(g_fs.missing()); if (n->dir) return -EISDIR; if (!FileSystem::may(n, FileSystem::W)) return -EACCES; if (stickOnly(n)) { if (b) { if (stickLoad(n)) return -EIO; n = g_fs.find(q.text); if (!n || stickOnly(n)) return -EIO; } else stickFresh(n); } return setSize(n, b) ? 0 : -ENOSPC; }
         case 217: return readDir(t, fileAt(t, a), b, c);
         case 79: { char q[FileSystem::PATH_MAX_LEN]; g_fs.pathOf(p->cwd, q); size_t n = strlen(q) + 1; return n > b ? -ERANGE : copyOut(s, a, q, n) ? static_cast<int64_t>(n) : -EFAULT; }
         case 80: case 81: {

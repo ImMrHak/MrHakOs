@@ -1,4 +1,5 @@
 #include <power.hpp>
+#include <stick.hpp>
 #include <acpi.hpp>
 #include <aml.hpp>
 #include <desktop.hpp>
@@ -314,6 +315,7 @@ static void buttonPressed() {
 }
 static void sleepNow() {
     logLine("sleeping");
+    stickSaveAll();                     // somebody may pull one out meanwhile
     if (g_keep == KEEP_OPEN) keepSave();
     g_wake = false;
     g_resting = true;                   // the desktop locks itself and goes black
