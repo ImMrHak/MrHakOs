@@ -81,7 +81,7 @@ make run32-net
 When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 13.1  64-bit, 128M memory
+MrHakOS 13.2  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
@@ -599,7 +599,7 @@ Physical Address         Contents
 0x000A0000 – 0x000AFFFF  VGA memory (general)
 0x000B8000 – 0x000B8F9F  VGA text buffer (80×25 = 4000 bytes)
 0x00100000 – 0x003FFFFF  Kernel: code, constants, data, .bss with the kernel stack
-0x00600000 – 0x006FFFFF  Packed kernel at the start (1 MiB at most)
+0x00600000 – 0x0073FFFF  Packed kernel at the start (1.25 MiB at most)
 0x01000000 – ...         Kernel heap (all memory; needs at least 24 MB of RAM)
 ```
 

@@ -477,16 +477,187 @@ function clicked(e, ev) { // checkboxes change before anybody hears of it, and c
     return ok;
 }
 
-// ---- Pictures drawn by scripts: nothing can be read back, so there is nothing to compare ----
-const pixels = font => Math.max(1, Math.round(parseFloat((/([\d.]+)px/.exec(font) || [0, 10])[1]) || 10));
-class CanvasRenderingContext2D {
-    constructor(c) { this.canvas = c; Object.assign(this, { fillStyle: '#000000', strokeStyle: '#000000', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter', miterLimit: 10, font: '10px sans-serif', textAlign: 'start', textBaseline: 'alphabetic', globalAlpha: 1, globalCompositeOperation: 'source-over', shadowBlur: 0, shadowColor: 'rgba(0, 0, 0, 0)', shadowOffsetX: 0, shadowOffsetY: 0, imageSmoothingEnabled: true, filter: 'none', direction: 'ltr' }); }
-    measureText(t) { const s = pixels(this.font), w = $.width(String(t), s, /bold|[6-9]00/.test(this.font) ? 1 : 0); return { width: w, actualBoundingBoxLeft: 0, actualBoundingBoxRight: w, actualBoundingBoxAscent: s * 0.75, actualBoundingBoxDescent: s * 0.25, fontBoundingBoxAscent: s * 0.9, fontBoundingBoxDescent: s * 0.25 }; }
-    getImageData(x, y, w, h) { return new ImageData(w, h); } createImageData(w, h) { return new ImageData(w.width || w, w.height || h); }
-    createLinearGradient() { return { addColorStop: nothing }; } createRadialGradient() { return { addColorStop: nothing }; } createConicGradient() { return { addColorStop: nothing }; } createPattern() { return { setTransform: nothing }; }
-    getLineDash() { return []; } isPointInPath() { return false; } isPointInStroke() { return false; } getContextAttributes() { return { alpha: true }; } getTransform() { return new DOMMatrix(); }
+// ---- Pictures drawn by scripts: made of shapes that svg.cpp fills. Nothing can be read back, so there is nothing to compare ----
+const INK = Symbol('ink'), holds = (o, value) => Object.defineProperty(o, INK, { value, configurable: true }), pixels = font => Math.max(1, Math.round(parseFloat((/([\d.]+)px/.exec(font) || [0, 10])[1]) || 10)), heavy = font => /bold|[6-9]00/.test(font);
+const safe = t => String(t).replace(/[&<"]/g, c => '&#' + c.charCodeAt() + ';'), through = (m, x, y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
+const spelled = (way, m) => { let t = ''; for (const s of way) { t += s[0]; for (let i = 1; i < s.length; i += 2) { const [x, y] = m ? through(m, s[i], s[i + 1]) : [s[i], s[i + 1]]; t += +x.toFixed(3) + ' ' + +y.toFixed(3) + ' '; } } return t; };
+const lay = (t, c, ...l) => { // one more step of a path
+    const k = t[INK];
+    l = l.map(Number);
+    if (!l.every(Number.isFinite) || (c === 'Z' && !k.way.length)) return;
+    const s = [c];
+    for (let i = 0; i < l.length; i += 2) s.push(...through(k.m, l[i], l[i + 1]));
+    if (c !== 'M' && !k.way.length) k.way.push(['M', s[1], s[2]]);
+    k.way.push(s);
+    if (c === 'M') k.from = l;
+    k.at = c === 'Z' ? k.from || k.at : l.slice(-2);
+};
+const PATHS = {
+    moveTo(x, y) { lay(this, 'M', x, y); }, lineTo(x, y) { lay(this, 'L', x, y); }, closePath() { lay(this, 'Z'); },
+    quadraticCurveTo(a, b, x, y) { lay(this, 'Q', a, b, x, y); }, bezierCurveTo(a, b, c, d, x, y) { lay(this, 'C', a, b, c, d, x, y); },
+    rect(x, y, w, h) { x = +x; y = +y; w = +w; h = +h; if (!Number.isFinite(x + y + w + h)) return; lay(this, 'M', x, y); lay(this, 'L', x + w, y); lay(this, 'L', x + w, y + h); lay(this, 'L', x, y + h); lay(this, 'Z'); lay(this, 'M', x, y); },
+    arc(x, y, r, from, to, back) { this.ellipse(x, y, r, r, 0, from, to, back); },
+    ellipse(x, y, rx, ry, turn, from, to, back = false) {
+        if (!Number.isFinite(x + y + rx + ry + turn + from + to)) return;
+        if (rx < 0 || ry < 0) throw oops('IndexSizeError', 'a circle of less than nothing');
+        const all = 2 * Math.PI, { cos, sin } = Math, C = cos(turn), S = sin(turn), p = (u, v) => [x + u * rx * C - v * ry * S, y + u * rx * S + v * ry * C];
+        let d = to - from;
+        if (back ? -d >= all : d >= all) d = back ? -all : all; else { d %= all; if (back && d > 0) d -= all; if (!back && d < 0) d += all; }
+        const n = Math.ceil(Math.abs(d) / all * 4 - 1e-9), s = d / (n || 1), k = 4 / 3 * Math.tan(s / 4);
+        lay(this, this[INK].way.length ? 'L' : 'M', ...p(cos(from), sin(from)));
+        for (let i = 0, a = from; i < n; i++, a += s) { const b = a + s; lay(this, 'C', ...p(cos(a) - k * sin(a), sin(a) + k * cos(a)), ...p(cos(b) + k * sin(b), sin(b) - k * cos(b)), ...p(cos(b), sin(b))); }
+    },
+    arcTo(x, y, x2, y2, r) {
+        const { way, at } = this[INK];
+        if (!way.length) { lay(this, 'M', x, y); return; }
+        const ax = at[0] - x, ay = at[1] - y, bx = x2 - x, by = y2 - y, la = Math.hypot(ax, ay), lb = Math.hypot(bx, by), side = ax * by - ay * bx;
+        if (!(r > 0 && Math.abs(side) > 1e-9)) { lay(this, 'L', x, y); return; }
+        const half = Math.acos((ax * bx + ay * by) / la / lb) / 2, t = r / Math.tan(half), h = r / Math.sin(half), mx = ax / la + bx / lb, my = ay / la + by / lb, ml = Math.hypot(mx, my), cx = x + mx / ml * h, cy = y + my / ml * h;
+        this.arc(cx, cy, r, Math.atan2(y + ay / la * t - cy, x + ax / la * t - cx), Math.atan2(y + by / lb * t - cy, x + bx / lb * t - cx), side > 0);
+    },
+    roundRect(x, y, w, h, r = 0) {
+        let [a, b = a, c = a, d = b] = (Array.isArray(r) ? r : [r]).map(v => typeof v === 'object' ? v.x : +v || 0);
+        const f = Math.min(1, Math.abs(w) / Math.max(a + b, c + d, 1e-6), Math.abs(h) / Math.max(b + c, d + a, 1e-6)), X = x + w, Y = y + h;
+        a *= f; b *= f; c *= f; d *= f;
+        lay(this, 'M', x + a, y); this.arcTo(X, y, X, Y, b); this.arcTo(X, Y, x, Y, c); this.arcTo(x, Y, x, y, d); this.arcTo(x, y, X, y, a); lay(this, 'Z'); lay(this, 'M', x, y);
+    }
+};
+class Path2D {
+    constructor(p) { const o = p instanceof Path2D && p[INK]; holds(this, { m: new DOMMatrix(), way: o ? [...o.way] : [], raw: o ? o.raw : p === undefined ? '' : String(p) }); }
+    addPath(p, m) { const k = this[INK], o = p[INK]; m = DOMMatrix.fromMatrix(m); for (const [c, ...l] of o.way) { const s = [c]; for (let i = 0; i < l.length; i += 2) s.push(...through(m, l[i], l[i + 1])); k.way.push(s); } k.raw += o.raw; }
 }
-for (const k of 'save restore scale rotate translate transform setTransform resetTransform clearRect fillRect strokeRect beginPath fill stroke clip fillText strokeText drawImage putImageData setLineDash closePath moveTo lineTo quadraticCurveTo bezierCurveTo arcTo rect roundRect arc ellipse drawFocusIfNeeded reset'.split(' ')) hide(CanvasRenderingContext2D.prototype, { [k]: { [k]() {} }[k] });
+class CanvasGradient {
+    constructor(t, l) { holds(this, { t, l: l.map(Number), stops: [] }); }
+    addColorStop(at, c) { if (!(at >= 0 && at <= 1)) throw oops('IndexSizeError', 'a place outside of the gradient'); this[INK].stops.push([+at, String(c)]); }
+}
+class CanvasPattern { setTransform() {} }
+const FRESH = { fillStyle: '#000000', strokeStyle: '#000000', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter', miterLimit: 10, lineDashOffset: 0, font: '10px sans-serif', textAlign: 'start', textBaseline: 'alphabetic', globalAlpha: 1, globalCompositeOperation: 'source-over', shadowBlur: 0, shadowColor: 'rgba(0, 0, 0, 0)', shadowOffsetX: 0, shadowOffsetY: 0, imageSmoothingEnabled: true, filter: 'none', direction: 'ltr' };
+const cleared = c => { Object.assign(c, FRESH); holds(c, { m: new DOMMatrix(), way: [], at: [0, 0], stack: [], clips: [], open: [], out: [], size: 0, dash: [], bytes: null, w: 0, h: 0, due: false }); };
+const board = c => { // the picture itself: colours times their alpha
+    const k = c[INK], w = c.canvas.width, h = c.canvas.height;
+    if (!k.bytes || k.w !== w || k.h !== h) { k.w = w; k.h = h; k.bytes = w > 0 && h > 0 && w * h <= 16e6 ? new Uint8ClampedArray(w * h * 4) : null; }
+    return k.bytes;
+};
+const inked = c => { // what was drawn since the last time
+    const k = c[INK], b = board(c);
+    if (b && k.out.length) $.ink(b, k.w, k.h, `<svg width="${k.w}" height="${k.h}" viewBox="0 0 ${k.w} ${k.h}">${k.out.join('')}${'</g>'.repeat(k.open.length)}</svg>`);
+    k.out = []; k.open = []; k.size = 0;
+};
+const soon = c => { const k = c[INK]; if (k.due) return; k.due = true; queueMicrotask(() => { k.due = false; if (c[INK] !== k) return; board(c); inked(c); if (c.canvas.nodeType && k.bytes) $.show(c.canvas, k.bytes, k.w, k.h); }); };
+const add = (c, t) => {
+    const k = c[INK];
+    if (k.open !== k.clips) { t = '</g>'.repeat(k.open.length) + k.clips.map(p => `<clipPath id="${p.id}"><path d="${p.d}"${p.odd}/></clipPath><g clip-path="url(#${p.id})">`).join('') + t; k.open = k.clips; }
+    k.out.push(t);
+    if ((k.size += t.length) > 300000) inked(c);
+    soon(c);
+};
+let inkId = 0;
+const colour = (c, s) => {
+    if (typeof s !== 'object') return safe(s);
+    if (!(s instanceof CanvasGradient)) return 'none';
+    const { t, l, stops } = s[INK], id = 'g' + ++inkId, u = ' gradientUnits="userSpaceOnUse"', [x0, y0, a, b, d, r] = l;
+    if (t === 'c' || !stops.length) return stops.length ? safe(stops[0][1]) : 'none';
+    const inner = t === 'r' && r > 0 ? a / r : 0, list = [...stops].sort((p, q) => p[0] - q[0]).map(([at, k]) => `<stop offset="${inner + at * (1 - inner)}" stop-color="${safe(k)}"/>`).join('');
+    add(c, t === 'l' ? `<linearGradient id="${id}"${u} x1="${x0}" y1="${y0}" x2="${a}" y2="${b}">${list}</linearGradient>` : `<radialGradient id="${id}"${u} cx="${b}" cy="${d}" r="${r}" fx="${x0}" fy="${y0}">${list}</radialGradient>`);
+    return `url(#${id})`;
+};
+const brush = (c, what, head, tail, user) => {
+    const k = c[INK], line = what === 'stroke', p = +c.globalAlpha;
+    if (!(p > 0) || Math.abs(k.m.a * k.m.d - k.m.b * k.m.c) < 1e-12) return;
+    const paint = colour(c, c[what + 'Style']);
+    add(c, `${head}${user ? ` transform="${k.m}"` : ''} ${line ? 'fill="none" ' : ''}${what}="${paint}"${p < 1 ? ` ${what}-opacity="${p}"` : ''}${line ? ` stroke-width="${+c.lineWidth || 1}" stroke-linecap="${safe(c.lineCap)}" stroke-linejoin="${safe(c.lineJoin)}" stroke-miterlimit="${+c.miterLimit || 10}"${k.dash.length ? ` stroke-dasharray="${k.dash}" stroke-dashoffset="${+c.lineDashOffset || 0}"` : ''}` : ''}${tail}`);
+};
+const drawPath = (c, what, p, rule) => {
+    if (!(p instanceof Path2D)) { rule = p; p = null; }
+    const k = c[INK], user = !!p || what === 'stroke' || typeof c.fillStyle === 'object', d = p ? spelled(p[INK].way) + safe(p[INK].raw) : spelled(k.way, user ? k.m.inverse() : null);
+    if (d) brush(c, what, `<path d="${d}"`, (rule === 'evenodd' ? ' fill-rule="evenodd"' : '') + '/>', user);
+};
+const boxed = (c, x, y, w, h, f) => { const k = c[INK], { way, at, from } = k; k.way = []; c.rect(x, y, w, h); const mine = k.way; if (mine.length) f(mine); k.way = way; k.at = at; k.from = from; };
+const around = (k, l) => { // the pixels that these points span, in what may be drawn on
+    const xs = l.map(p => p[1]), ys = l.map(p => p[2]), r = [Math.max(0, Math.round(Math.min(...xs))), Math.max(0, Math.round(Math.min(...ys))), Math.min(k.w, Math.round(Math.max(...xs))), Math.min(k.h, Math.round(Math.max(...ys)))];
+    for (const { box: b } of k.clips) { r[0] = Math.max(r[0], b[0]); r[1] = Math.max(r[1], b[1]); r[2] = Math.min(r[2], b[2]); r[3] = Math.min(r[3], b[3]); }
+    return r;
+};
+const letters = (c, what, t, x, y, most) => {
+    x = +x; y = +y;
+    if (!Number.isFinite(x + y)) return;
+    const s = pixels(c.font), a = c.textAlign, b = c.textBaseline, wide = c.measureText(t).width;
+    if (a === 'center') x -= wide / 2; else if (a === 'right' || a === 'end') x -= wide;
+    y += s * (b === 'top' || b === 'hanging' ? 0.8 : b === 'middle' ? 0.3 : b === 'bottom' || b === 'ideographic' ? -0.22 : 0);
+    const { m } = c[INK], thin = most > 0 && wide > most ? most / wide : 1;
+    if (thin < 1) { c[INK].m = m.multiply({ a: thin, e: x * (1 - thin) }); }
+    brush(c, what, `<text x="${x}" y="${y}" style="font-size:${s}px;font-weight:${heavy(c.font) ? 700 : 400};font-style:${/italic|oblique/.test(c.font) ? 'italic' : 'normal'};font-family:${/mono|courier|consol/i.test(c.font) ? 'monospace' : 'sans-serif'}"`, `>${safe(t)}</text>`, true);
+    c[INK].m = m;
+};
+const stamped = (c, src, m, sx, sy, w, h, ow, oh, sw, sh, raw) => { // m: from the part of the picture to the board
+    const k = c[INK], q = m.inverse();
+    if (!board(c) || !Number.isFinite(q.a + q.b + q.c + q.d + q.e + q.f)) return;
+    inked(c);
+    const at = around(k, [[0, 0], [w, 0], [0, h], [w, h]].map(p => [0, ...through(m, ...p)]));
+    $.stamp(k.bytes, k.w, k.h, src, new Float64Array([q.a, q.b, q.c, q.d, q.e, q.f, sx, sy, w, h, ow, oh, sw, sh, raw ? 1 : Math.min(1, Math.max(0, +c.globalAlpha || 0)), ...at, raw ? 1 : 0]));
+    soon(c);
+};
+class CanvasRenderingContext2D {
+    constructor(c) { this.canvas = c; cleared(this); }
+    measureText(t) { const s = pixels(this.font), w = $.width(String(t), s, heavy(this.font) ? 1 : 0); return { width: w, actualBoundingBoxLeft: 0, actualBoundingBoxRight: w, actualBoundingBoxAscent: s * 0.75, actualBoundingBoxDescent: s * 0.25, fontBoundingBoxAscent: s * 0.9, fontBoundingBoxDescent: s * 0.25 }; }
+    getImageData(x, y, w, h) { return new ImageData(w, h); } createImageData(w, h) { return new ImageData(w.width || w, w.height || h); }
+    createLinearGradient(...l) { return new CanvasGradient('l', l); } createRadialGradient(...l) { return new CanvasGradient('r', l); } createConicGradient(...l) { return new CanvasGradient('c', l); } createPattern() { return new CanvasPattern(); }
+    save() { const k = this[INK]; if (k.stack.length < 5000) k.stack.push([Object.fromEntries(Object.keys(FRESH).map(n => [n, this[n]])), k.m, k.clips, k.dash]); }
+    restore() { const k = this[INK], s = k.stack.pop(); if (s) { Object.assign(this, s[0]); [, k.m, k.clips, k.dash] = s; } }
+    reset() { const { bytes, w, h } = this[INK]; cleared(this); if (bytes) { bytes.fill(0); Object.assign(this[INK], { bytes, w, h }); soon(this); } }
+    transform(a, b, c, d, e, f) { if (Number.isFinite(a + b + c + d + e + f)) this[INK].m = this[INK].m.multiply({ a, b, c, d, e, f }); }
+    setTransform(a, b, c, d, e, f) { this[INK].m = new DOMMatrix(); if (typeof a === 'object') this[INK].m = DOMMatrix.fromMatrix(a); else if (a !== undefined) this.transform(a, b, c, d, e, f); }
+    resetTransform() { this.setTransform(); } getTransform() { return DOMMatrix.fromMatrix(this[INK].m); }
+    translate(x, y) { this.transform(1, 0, 0, 1, +x, +y); } scale(x, y) { this.transform(+x, 0, 0, +y, 0, 0); } rotate(r) { const c = Math.cos(r), s = Math.sin(r); this.transform(c, s, -s, c, 0, 0); }
+    beginPath() { this[INK].way = []; } fill(p, rule) { drawPath(this, 'fill', p, rule); } stroke(p) { drawPath(this, 'stroke', p); }
+    clip(p, rule) {
+        if (!(p instanceof Path2D)) { rule = p; p = null; }
+        const k = this[INK], way = p ? p[INK].way.map(([c, ...l]) => { const s = [c]; for (let i = 0; i < l.length; i += 2) s.push(...through(k.m, l[i], l[i + 1])); return s; }) : k.way, l = [];
+        board(this);
+        for (const s of way) for (let i = 1; i < s.length; i += 2) l.push([0, s[i], s[i + 1]]);
+        k.clips = [...k.clips, { id: 'c' + ++inkId, d: spelled(way) || 'M0 0', odd: rule === 'evenodd' ? ' clip-rule="evenodd"' : '', box: l.length ? around(k, l) : [0, 0, 0, 0] }];
+    }
+    fillRect(x, y, w, h) { boxed(this, x, y, w, h, () => this.fill()); } strokeRect(x, y, w, h) { boxed(this, x, y, w, h, () => this.stroke()); }
+    clearRect(x, y, w, h) {
+        boxed(this, x, y, w, h, way => {
+            const b = board(this), k = this[INK];
+            if (!b) return;
+            const [l, t, r, d] = around(k, way.slice(0, 4));
+            if (!l && !t && r === k.w && d === k.h) { k.out = []; k.open = []; k.size = 0; b.fill(0); }
+            else { inked(this); if (r > l) for (let i = t; i < d; i++) b.fill(0, (i * k.w + l) * 4, (i * k.w + r) * 4); }
+            soon(this);
+        });
+    }
+    fillText(t, x, y, most) { letters(this, 'fill', String(t), x, y, most); } strokeText(t, x, y, most) { letters(this, 'stroke', String(t), x, y, most); }
+    drawImage(i, ...l) {
+        const own = i instanceof HTMLCanvasElement || i instanceof OffscreenCanvas, c = own && bag(i).ctx, ow = i.naturalWidth || i.videoWidth || +i.width, oh = i.naturalHeight || i.videoHeight || +i.height;
+        if (own && !c) return;
+        l = l.map(Number);
+        if (l.length < 8) l = [0, 0, ow, oh, l[0], l[1], l[2] ?? ow, l[3] ?? oh];
+        const [sx, sy, sw, sh, x, y, w, h] = l;
+        if (!(ow > 0 && oh > 0 && sw && sh && Number.isFinite(x + y + w + h))) return;
+        let from = i, k;
+        if (c) { inked(c); from = board(c); k = c[INK]; if (!from) return; }
+        stamped(this, from, this[INK].m.multiply({ a: w / sw, d: h / sh, e: x, f: y }), sx, sy, sw, sh, ow, oh, k ? k.w : 0, k ? k.h : 0);
+    }
+    putImageData(d, x, y) { const k = this[INK], { clips } = k; k.clips = []; stamped(this, d.data, new DOMMatrix([1, 0, 0, 1, Math.trunc(x), Math.trunc(y)]), 0, 0, d.width, d.height, d.width, d.height, d.width, d.height, true); k.clips = clips; }
+    setLineDash(l) { l = [...l].map(Number); if (l.every(v => v >= 0 && Number.isFinite(v))) this[INK].dash = l.length & 1 ? [...l, ...l] : l; } getLineDash() { return [...this[INK].dash]; }
+    isPointInPath(p, x, y, rule) {
+        if (!(p instanceof Path2D)) { rule = y; y = x; x = p; p = null; }
+        const { m, way } = p ? p[INK] : this[INK];
+        if (p) [x, y] = through(this[INK].m.inverse(), x, y);
+        let wind = 0, a, b, u, v;
+        const side = (X, Y) => { if (b <= y !== Y <= y && (y - b) / (Y - b) * (X - a) + a > x) wind += Y > b ? 1 : -1; a = X; b = Y; };
+        for (const [c, ...l] of way) {
+            if (c === 'M') { if (u !== undefined) side(u, v); [a, b] = [u, v] = l; } else if (c === 'Z') side(u, v); else if (c === 'L') side(l[0], l[1]);
+            else { const q = [a, b, ...l]; for (let i = 1; i <= 12; i++) { const t = i / 12, s = 1 - t, f = n => c === 'Q' ? s * s * q[n] + 2 * s * t * q[n + 2] + t * t * q[n + 4] : s * s * s * q[n] + 3 * s * s * t * q[n + 2] + 3 * s * t * t * q[n + 4] + t * t * t * q[n + 6]; side(f(0), f(1)); } }
+        }
+        if (u !== undefined) side(u, v);
+        return rule === 'evenodd' ? wind % 2 !== 0 : wind !== 0;
+    }
+    isPointInStroke() { return false; } getContextAttributes() { return { alpha: true }; } drawFocusIfNeeded() {}
+}
+for (const c of [Path2D, CanvasRenderingContext2D]) hide(c.prototype, PATHS);
 class ImageData {
     constructor(a, b, c) {
         if (typeof a === 'object') { this.data = a; this.width = b; this.height = c || a.length / 4 / b; }
@@ -520,8 +691,9 @@ class DOMMatrix { // only what lies in a plane
 }
 for (const k of ['multiply', 'translate', 'scale', 'rotate', 'skewX', 'skewY']) hide(DOMMatrix.prototype, { [k](...l) { return DOMMatrix.fromMatrix(this)[k + 'Self'](...l); } });
 const BLANK = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', blank = () => new Blob([$.latin(atob(BLANK))], { type: 'image/png' });
-element('Canvas', 'canvas', '', { get width() { return parseInt(this.getAttribute('width') ?? 300); }, set width(v) { this.setAttribute('width', v); }, get height() { return parseInt(this.getAttribute('height') ?? 150); }, set height(v) { this.setAttribute('height', v); }, getContext(k) { return k === '2d' ? once(this, 'ctx', () => new CanvasRenderingContext2D(this)) : null; }, toDataURL() { return 'data:image/png;base64,' + BLANK; }, toBlob(f) { later(() => f(blank())); } });
-class OffscreenCanvas extends EventTarget { constructor(w, h) { super(); this.width = w; this.height = h; } getContext(k) { return k === '2d' ? new CanvasRenderingContext2D(this) : null; } convertToBlob() { return Promise.resolve(blank()); } }
+const emptied = e => { const { ctx } = bag(e); if (ctx) { cleared(ctx); soon(ctx); } };
+element('Canvas', 'canvas', '', { get width() { return parseInt(this.getAttribute('width') ?? 300); }, set width(v) { this.setAttribute('width', v); emptied(this); }, get height() { return parseInt(this.getAttribute('height') ?? 150); }, set height(v) { this.setAttribute('height', v); emptied(this); }, getContext(k) { return k === '2d' ? once(this, 'ctx', () => new CanvasRenderingContext2D(this)) : null; }, toDataURL() { return 'data:image/png;base64,' + BLANK; }, toBlob(f) { later(() => f(blank())); } });
+class OffscreenCanvas extends EventTarget { constructor(w, h) { super(); this.width = w; this.height = h; } getContext(k) { return k === '2d' ? once(this, 'ctx', () => new CanvasRenderingContext2D(this)) : null; } convertToBlob() { return Promise.resolve(blank()); } }
 
 // ---- Style sheets ----
 const ruleOf = (t, s) => { const i = t.indexOf('{'), style = Object.fromEntries([...t.slice(i + 1).matchAll(DECL)].map(m => [camel(m[1].trim()), m[2].trim()])); return Object.assign(Object.create(CSSRule.prototype), { cssText: t, parentStyleSheet: s, selectorText: t.slice(0, i).trim(), type: t[0] === '@' ? 4 : 1, style: hide(style, { setProperty: nothing, getPropertyValue: n => style[camel(n)] || '' }) || style }); };

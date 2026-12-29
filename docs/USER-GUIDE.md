@@ -322,7 +322,7 @@ Video is H.264 with AAC sound, in MP4, also when a page delivers it in pieces.
 What it cannot do:
 
 - YouTube finds and plays films, but stops them after about 40 seconds, because it wants proof of a browser it knows. Other sites with such checks may refuse as well
-- VP9, AV1, HEVC, Opus and copy-protected video; WebGL, WebAssembly (Discord needs it), drawings on a canvas, service workers. What pages keep in IndexedDB is gone when the page closes
+- VP9, AV1, HEVC, Opus and copy-protected video; WebGL, WebAssembly (Discord needs it), service workers; scripts cannot read back what they drew on a canvas, which keeps sites from recognizing the computer by it. What pages keep in IndexedDB is gone when the page closes
 - Chinese, Japanese and Korean letters, emoji, and fonts that pages bring with them
 - YouTube turns most Tor addresses away; the browser says so and offers a direct connection. Twitch shows channels but not its home page, and eBay and the New York Times turn the browser away
 - Onion sites that need a key

@@ -798,13 +798,12 @@ struct Drawing {
     }
 };
 
-static Picture32* drawn(Page& p, Elem* svg, int w, int h, uint32_t color, int fontSize, int face) {
+static Picture32* drawn(Page& p, Elem* svg, int w, int h, uint32_t color, int fontSize, int face, uint32_t* onto = nullptr) { // onto: a picture that is there already
     if (w <= 0 || h <= 0 || static_cast<int64_t>(w) * h > 16000000) return nullptr;
     size_t size = static_cast<size_t>(w) * static_cast<size_t>(h);
-    Picture32* out = static_cast<Picture32*>(kmallocAny(sizeof(Picture32)));
-    uint32_t* px = static_cast<uint32_t*>(kmallocAny(size * 4));
-    if (!out || !px) { kfree(out); kfree(px); return nullptr; }
-    memset(px, 0, size * 4);
+    Picture32* out = onto ? nullptr : static_cast<Picture32*>(kmallocAny(sizeof(Picture32)));
+    uint32_t* px = onto ? onto : static_cast<uint32_t*>(kmallocAny(size * 4));
+    if (!onto) { if (!out || !px) { kfree(out); kfree(px); return nullptr; } memset(px, 0, size * 4); }
     Drawing d = {p, svg, w, h, px};
     State s;
     memset(&s, 0, sizeof(s));
@@ -816,6 +815,7 @@ static Picture32* drawn(Page& p, Elem* svg, int w, int h, uint32_t color, int fo
     Drawing::merge(s, svg);
     s.color = color;
     d.inside(svg, s, static_cast<F>(w), static_cast<F>(h));
+    if (onto) return nullptr;
     bool clear = false;
     for (size_t i = 0; i < size; i++) { // back to plain colours
         uint32_t v = px[i], a = v >> 24;
@@ -868,7 +868,7 @@ bool isSvg(const uint8_t* d, size_t n) {
     for (size_t end = i + 4096 < n ? i + 4096 : n; i + 4 < end; i++) if (d[i] == '<' && lowerChar(static_cast<char>(d[i + 1])) == 's' && lowerChar(static_cast<char>(d[i + 2])) == 'v' && lowerChar(static_cast<char>(d[i + 3])) == 'g') return true;
     return false;
 }
-Picture32* svgFile(const uint8_t* d, size_t n, int w, int h) { // w, h 0: as large as it likes
+Picture32* svgFile(const uint8_t* d, size_t n, int w, int h, uint32_t* onto) { // w, h 0: as large as it likes
     Page* p = static_cast<Page*>(kmallocAny(sizeof(Page)));
     if (!p) return nullptr;
     Page fresh;
@@ -897,7 +897,7 @@ Picture32* svgFile(const uint8_t* d, size_t n, int w, int h) { // w, h 0: as lar
             putAttr(*p, svg, "viewBox", box);
         }
         if (!w || !h) { w = ownW; h = ownH; while (static_cast<int64_t>(w) * h > 4000000) { w /= 2; h /= 2; } }
-        out = drawn(*p, svg, w > 0 ? w : 1, h > 0 ? h : 1, svg->style ? svg->style->color : 0xFF000000, 16, 0);
+        out = drawn(*p, svg, w > 0 ? w : 1, h > 0 ? h : 1, svg->style ? svg->style->color : 0xFF000000, 16, 0, onto);
         if (out) { out->ownW = ownW; out->ownH = ownH; }
     }
     p->release();

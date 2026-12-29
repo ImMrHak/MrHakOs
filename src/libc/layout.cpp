@@ -43,7 +43,7 @@ static int lineOf(const Style& s) { return s.lineHeight < 0 ? s.fontSize * -s.li
 static bool isField(const Elem* n) { return n->tag == T_INPUT || n->tag == T_TEXTAREA || n->tag == T_SELECT; }
 static bool isDrawing(const Elem* n) { return n->tag == T_SVG && n->svg; }
 static bool isFilm(const Elem* n) { return n->tag == T_VIDEO || n->tag == T_AUDIO; }
-static bool isReplaced(const Elem* n) { return n->framed || isField(n) || isDrawing(n) || isFilm(n) || (n->tag == T_IMG && (n->image || n->style->width.set || n->style->height.set)); }
+static bool isReplaced(const Elem* n) { return n->framed || isField(n) || isDrawing(n) || isFilm(n) || n->tag == T_CANVAS || (n->tag == T_IMG && (n->image || n->style->width.set || n->style->height.set)); }
 static bool isType(const Elem* n, const char* type) { const char* t = attrOf(n, "type"); return t && sameNoCase(t, type); }
 static bool isButton(const Elem* n) { return n->tag == T_INPUT && (isType(n, "submit") || isType(n, "button") || isType(n, "reset") || isType(n, "image")); }
 static bool isTick(const Elem* n) { return n->tag == T_INPUT && (isType(n, "checkbox") || isType(n, "radio")); }
@@ -236,6 +236,12 @@ struct Layout {
                 if (y) parseNumber(y, &b, 10000);
                 ownW = zoomed(static_cast<int>(a)); ownH = zoomed(static_cast<int>(b));
             }
+        } else if (n->tag == T_CANVAS) {
+            uint32_t a = 300, b = 150;
+            const char *x = attrOf(n, "width"), *y = attrOf(n, "height");
+            if (x && !parseNumber(x, &a, 20000)) a = 300;
+            if (y && !parseNumber(y, &b, 20000)) b = 150;
+            ownW = zoomed(static_cast<int>(a)); ownH = zoomed(static_cast<int>(b));
         } else if (isFilm(n)) {
             const Player* f = n->player;
             if (n->tag == T_AUDIO) { ownW = 300; ownH = 48; }
@@ -683,7 +689,7 @@ struct Layout {
         Frame k = frame(n);
         setFrame(k, s, x, y, w, h);
         if (s.hidden) return; // but scripts ask where it is
-        Item* i = item(n->tag == T_IMG || n->framed || isDrawing(n) || isFilm(n) ? I_IMAGE : I_FIELD, n);
+        Item* i = item(n->tag == T_IMG || n->framed || n->tag == T_CANVAS || isDrawing(n) || isFilm(n) ? I_IMAGE : I_FIELD, n);
         if (!i) return;
         int l = s.padding[3].px + s.border[3], r = s.padding[1].px + s.border[1], t = s.padding[0].px + s.border[0], b = s.padding[2].px + s.border[2];
         if (isTick(n)) l = r = t = b = 0;

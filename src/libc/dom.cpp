@@ -1,4 +1,5 @@
 #include <dom.hpp>
+#include <interrupts.hpp>
 #include <js.hpp>
 #include <player.hpp>
 #include <string.hpp>
@@ -8,7 +9,7 @@
 // the page: scripts hang things on it. Nodes themselves are never freed before that
 // either, so no script can hold on to memory that is gone.
 
-asm(".section .rodata\n.globl g_domScript\ng_domScript:\n.incbin \"src/libc/dom/1_base.js\"\n.incbin \"src/libc/dom/2_nodes.js\"\n.incbin \"src/libc/dom/3_document.js\"\n.incbin \"src/libc/dom/4_window.js\"\n.byte 0\n.previous\n");
+asm(".section .rodata\n.globl g_domScript\ng_domScript:\n.incbin \"bin/dom/1_base.js\"\n.incbin \"bin/dom/2_nodes.js\"\n.incbin \"bin/dom/3_document.js\"\n.incbin \"bin/dom/4_window.js\"\n.byte 0\n.previous\n");
 extern "C" const char g_domScript[];
 uint8_t* jsBytes(JsV v, size_t* n);
 JsV jsUint8(Vm& vm, const void* data, size_t n);
@@ -976,6 +977,87 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
     {"media", FN { Dom& d = domOf(vm); Text t(vm, a[0]); return ofBool(t.ok && mediaMatches(*d.p, t.c(), t.b.len)); }, 1},
     {"color", FN { Text t(vm, a[0]); uint32_t c = 0; return t.ok && cssColor(t.c(), t.b.len, 0xFF000000, &c) ? ofDouble(c) : NUL; }, 1},
     {"width", FN { Text t(vm, a[0]); return t.ok ? ofInt(textWidth(t.c(), t.b.len, jsInt32(vm, a[1]), jsInt32(vm, a[2]))) : UNDEF; }, 3},
+    {"ink", FN { // the pixels of a board, width, height, what to draw there as SVG
+        size_t n = 0;
+        const int w = jsInt32(vm, a[1]), h = jsInt32(vm, a[2]);
+        uint8_t* px = jsBytes(a[0], &n);
+        Text t(vm, a[3]);
+        if (t.ok && px && w > 0 && h > 0 && static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 4 <= n) svgFile(reinterpret_cast<const uint8_t*>(t.c()), t.b.len, w, h, reinterpret_cast<uint32_t*>(px));
+        return UNDEF;
+    }, 4},
+    {"show", FN { // a <canvas>, its pixels, width, height
+        Dom& d = domOf(vm);
+        Elem* e = elemOf(a[0]);
+        size_t n = 0;
+        const int w = jsInt32(vm, a[2]), h = jsInt32(vm, a[3]);
+        const uint8_t* from = jsBytes(a[1], &n);
+        const size_t all = w > 0 && h > 0 ? static_cast<size_t>(w) * static_cast<size_t>(h) : 0;
+        if (!e || e->tag != T_CANVAS || !from || !all || w > 100000 || h > 100000 || all > n / 4) return UNDEF;
+        if (!e->image || e->image->w != w || e->image->h != h) {
+            Picture32* q = static_cast<Picture32*>(kmallocAny(sizeof(Picture32)));
+            uint32_t* px = static_cast<uint32_t*>(kmallocAny(all * 4));
+            Elem** slot = q && px && !e->image ? d.p->boards.add() : nullptr;
+            if (!q || !px || (!e->image && !slot)) { kfree(q); kfree(px); return UNDEF; }
+            if (slot) *slot = e;
+            freeImage(e->image);
+            *q = Picture32();
+            q->px = px; q->w = q->ownW = w; q->h = q->ownH = h; q->clear = true;
+            e->image = q;
+        }
+        const uint32_t* s = reinterpret_cast<const uint32_t*>(from);
+        for (size_t i = 0; i < all; i++) { // back to plain colours
+            uint32_t v = s[i], k = v >> 24, r = k << 24;
+            if (k && k != 255) { for (int c = 0; c < 24; c += 8) { uint32_t x = ((v >> c & 255) * 255 + k / 2) / k; r |= (x > 255 ? 255 : x) << c; } v = r; }
+            e->image->px[i] = v;
+        }
+        d.p->inked = true;
+        return UNDEF;
+    }, 4},
+    {"stamp", FN { // pixels, width, height, picture or bytes, numbers: see stamped()
+        size_t n = 0, m = 0, l = 0;
+        const int w = jsInt32(vm, a[1]), h = jsInt32(vm, a[2]);
+        uint32_t* to = reinterpret_cast<uint32_t*>(jsBytes(a[0], &n));
+        const double* q = reinterpret_cast<const double*>(jsBytes(a[4], &l));
+        if (!to || !q || l < 20 * sizeof(double) || w <= 0 || h <= 0 || static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 4 > n) return UNDEF;
+        const Elem* e = elemOf(a[3]);
+        const bool raw = q[19] != 0, plain = e != nullptr;
+        const uint32_t* from = e ? (e->image ? e->image->px : nullptr) : reinterpret_cast<const uint32_t*>(jsBytes(a[3], &m));
+        auto whole = [](double v) { return v >= 0 && v < 100000 ? static_cast<int>(v) : 0; };
+        const int fw = e && e->image ? e->image->w : whole(q[12]), fh = e && e->image ? e->image->h : whole(q[13]), y1 = whole(q[18]), x1 = whole(q[17]);
+        if (!from || fw < 1 || fh < 1 || (!e && static_cast<uint64_t>(fw) * static_cast<uint64_t>(fh) * 4 > m)) return UNDEF;
+        const double kx = fw / q[10], ky = fh / q[11];
+        auto size = [](double v) { return v < 0 ? -v : v; };
+        const double step = (size(q[0]) + size(q[2])) * size(kx);
+        const int part = raw || !(step > 1.5) ? 1 : step > 3 ? 4 : 2; // each way, so that small copies look right
+        const uint32_t alpha = static_cast<uint32_t>(q[14] >= 0 && q[14] <= 1 ? q[14] * 256 : 256);
+        for (int y = whole(q[16]); y < y1 && y < h; y++) {
+            if ((y & 31) == 0) interruptRequested();
+            for (int x = whole(q[15]); x < x1 && x < w; x++) {
+                uint32_t sum[4] = {};
+                for (int i = 0; i < part * part; i++) {
+                    const double px = x + (i % part + 0.5) / part, py = y + (i / part + 0.5) / part;
+                    const double u = q[0] * px + q[2] * py + q[4], v = q[1] * px + q[3] * py + q[5];
+                    if (!(u >= 0 && v >= 0 && u < q[8] && v < q[9])) continue;
+                    const double fx = (u + q[6]) * kx, fy = (v + q[7]) * ky;
+                    if (!(fx >= 0 && fy >= 0 && fx < fw && fy < fh)) continue;
+                    uint32_t c = from[static_cast<size_t>(fy) * static_cast<size_t>(fw) + static_cast<size_t>(fx)];
+                    if (raw) c = (c & 0xFF00FF00) | (c & 255) << 16 | (c >> 16 & 255);
+                    const uint32_t k = raw || plain ? c >> 24 : 255;
+                    for (int j = 0; j < 3; j++) sum[j] += (c >> j * 8 & 255) * k / 255;
+                    sum[3] += c >> 24;
+                }
+                uint32_t out = 0;
+                for (int j = 0; j < 4; j++) out |= (sum[j] / static_cast<uint32_t>(part * part) * alpha >> 8) << j * 8;
+                uint32_t& t = to[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                if (raw || out >> 24 == 255) { t = out; continue; }
+                const uint32_t rest = 255 - (out >> 24);
+                uint32_t r = 0;
+                for (int j = 0; j < 32; j += 8) { uint32_t c = (out >> j & 255) + (t >> j & 255) * rest / 255; r |= (c > 255 ? 255 : c) << j; }
+                t = r;
+            }
+        }
+        return UNDEF;
+    }, 5},
     {"picture", FN { Elem* n = elemOf(a[0]); if (!n) return UNDEF; Obj* r = jsArray(vm, 3); const int is[3] = {static_cast<int>(n->loads), n->image ? n->image->ownW : 0, n->image ? n->image->ownH : 0}; for (int v : is) jsPush(vm, r, ofInt(v)); return of(r); }, 1},
 };
 

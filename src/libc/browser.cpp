@@ -2108,6 +2108,7 @@ static void runScripts(Ui& u) { // once in every round of the window
     if (u.allIn) { if (!u.told3) { u.told3 = true; domPlaced(*u.dom, 3); } }
     for (int i = 0; i < 40 && domWait(*u.dom) == 0 && timerMillis() - began < 60; i++) domStep(*u.dom);
     for (Player* f = u.built->page.players; f; f = f->next) if (f->eventCount) domMedia(*u.dom, f->owner);
+    if (u.built->page.inked) { u.built->page.inked = false; u.dirty = true; }
     if (domChanged(*u.dom) && timerMillis() - u.laidMs > 30 + 3 * u.layMs) u.restyle = true;
 }
 static void followScripts(Ui& u) { // where they want to go

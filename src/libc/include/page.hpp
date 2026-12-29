@@ -241,6 +241,8 @@ struct Page {
     const char* sheetBase = nullptr; // where the sheet that is being added came from
     const char* ruleBase = nullptr;
     uint32_t background = 0xFFFFFFFF;
+    List<Elem*> boards;             // each <canvas> with a picture of its own
+    bool inked = false;             // one of them changed
     struct Player* players = nullptr; // all of them, and what frees them
     void (*playersGone)(Page&) = nullptr;
     bool acted = false;             // the user did something here: sound may start
@@ -327,6 +329,6 @@ Picture32* svgDraw(Page& p, Elem* svg, int w, int h);       // an <svg> of the p
 void svgSize(const Elem* svg, int* w, int* h);              // what it would like; 0: it does not say
 uint32_t svgStamp(const Elem* svg);                         // changes when the drawing does
 bool isSvg(const uint8_t* d, size_t n);
-Picture32* svgFile(const uint8_t* d, size_t n, int w, int h); // w, h 0: its own size
+Picture32* svgFile(const uint8_t* d, size_t n, int w, int h, uint32_t* onto = nullptr); // w, h 0: its own size; onto: draws on these w * h pixels (colours times alpha), returns null
 
 #endif

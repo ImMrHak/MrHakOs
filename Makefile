@@ -77,9 +77,9 @@ DISK_IMAGE_SIZE_BYTES := 33554432
 SECTOR_SIZE       := 512
 # The boot sector reads the packed kernel in pieces of 64 sectors and has the BIOS move
 # them to 6 MiB. On the disk it ends before the firmware directory (FIRMWARE_DIR_SECTOR =
-# 2064, see firmware.hpp / scripts/embed_firmware.py). It unpacks to 1 MiB.
-KERNEL_SECTORS_32 := 2048
-KERNEL_SECTORS_64 := 2048
+# 2576, see firmware.hpp / scripts/embed_firmware.py). It unpacks to 1 MiB.
+KERNEL_SECTORS_32 := 2560
+KERNEL_SECTORS_64 := 2560
 
 KERNEL_MAX_32     := $(shell expr $(KERNEL_SECTORS_32) \* $(SECTOR_SIZE))
 KERNEL_MAX_64     := $(shell expr $(KERNEL_SECTORS_64) \* $(SECTOR_SIZE))
@@ -311,7 +311,11 @@ SCRIPTS := dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async
 $(SCRIPTS:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS := $(filter-out -mgeneral-regs-only,$(X64_CXXFLAGS)) -Oz
 $(SCRIPTS:%=$(BUILD_DIR)/%.o): CXX := $(filter-out -mgeneral-regs-only,$(CXX)) -msse2
 $(SCRIPTS:%=$(BUILD_DIR)/%.o): CXXFLAGS += -Oz
-$(SCRIPTS:%=$(BUILD_DIR)/%.o) $(SCRIPTS:%=$(BUILD_DIR)/%64.o): $(wildcard $(SRC_DIR)/libc/dom/*.js) $(wildcard $(SRC_DIR)/libc/js_*.hpp)
+$(SCRIPTS:%=$(BUILD_DIR)/%.o) $(SCRIPTS:%=$(BUILD_DIR)/%64.o): $(wildcard $(SRC_DIR)/libc/js_*.hpp)
+$(BUILD_DIR)/dom.o $(BUILD_DIR)/dom64.o: $(BUILD_DIR)/dom/ready
+$(BUILD_DIR)/dom/ready: $(sort $(wildcard $(SRC_DIR)/libc/dom/*.js)) scripts/strip_scripts.py
+	@python3 scripts/strip_scripts.py $(BUILD_DIR)/dom $(filter %.js,$^)
+	@touch $@
 
 # What a page keeps busy, and what draws the desktop.
 QUICK := linux linux_mem css layout js_vm js_text js_regex ui vga desktop splash chime motion erase land

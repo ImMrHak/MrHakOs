@@ -35,6 +35,8 @@ void Arena::release() {
 }
 void Page::release() {
     if (playersGone) playersGone(*this);
+    for (int i = 0; i < boards.n; i++) freeImage(boards.at[i]->image);
+    boards.release();
     items.release();
     clips.release();
     wraps.release();

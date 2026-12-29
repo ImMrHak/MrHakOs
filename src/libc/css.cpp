@@ -1568,7 +1568,7 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
 // ---------------------------------------------------------------------------
 static const char OWN[] =
     "html,address,article,aside,blockquote,body,center,dd,details,dialog,dir,div,dl,dt,fieldset,figcaption,figure,footer,form,frameset,h1,h2,h3,h4,h5,h6,header,hr,legend,main,menu,nav,noframes,ol,optgroup,p,pre,section,summary,ul,xmp,search,hgroup{display:block}"
-    "slot{display:contents}head,script,style,template,link,meta,title,base,area,map,datalist,noembed,param,source,track,audio:not([controls]),canvas,object,embed,dialog:not([open]),[hidden],progress,meter,rp,input[type=hidden]{display:none}"
+    "slot{display:contents}head,script,style,template,link,meta,title,base,area,map,datalist,noembed,param,source,track,audio:not([controls]),object,embed,dialog:not([open]),[hidden],progress,meter,rp,input[type=hidden]{display:none}"
     "body{margin:8px}p,dl,blockquote,figure,ul,ol,menu,dir,pre,xmp{margin:1em 0}li{display:list-item}ul,ol,menu,dir{padding-inline-start:40px}ul,menu,dir{list-style:disc}ol{list-style:decimal}li>ul,li>ol{margin:0}ul ul{list-style:circle}ul ul ul{list-style:square}"
     "dd{margin-inline-start:40px}blockquote,figure{margin-left:40px;margin-right:40px}h1{font-size:2em;margin:.67em 0}h2{font-size:1.5em;margin:.83em 0}h3{font-size:1.17em;margin:1em 0}h4{margin:1.33em 0}h5{font-size:.83em;margin:1.67em 0}h6{font-size:.67em;margin:2.33em 0}"
     "h1,h2,h3,h4,h5,h6,b,strong,th,dt b{font-weight:bold}i,em,cite,dfn,var,address{font-style:italic}code,kbd,samp,tt,pre,xmp{font-family:monospace}pre,xmp{white-space:pre}u,ins{text-decoration:underline}s,strike,del{text-decoration:line-through}"
