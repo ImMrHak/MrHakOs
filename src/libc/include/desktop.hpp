@@ -7,6 +7,7 @@
 // The desktop: wallpaper, bar, dock, icons, windows, menus and the login screen. Only on graphical screens; a text screen has one terminal.
 enum DeskKey { DESK_MENU, DESK_FULL, DESK_NEW, DESK_NEXT, DESK_BEFORE, DESK_LOCK, DESK_TASKS, DESK_BACK, DESK_FORWARD, DESK_SWITCH, DESK_CLOSE, DESK_CONTEXT, DESK_TAB };
 
+bool deskMeasure(uint32_t us[3]);         // how long showing a whole picture takes; false: no desktop
 bool deskFits(const Vga* screen);   // is there room for it?
 void deskPrepare(Vga* screen);      // the wallpaper, while the boot animation still runs
 bool deskStart();                   // as a task; false: out of memory

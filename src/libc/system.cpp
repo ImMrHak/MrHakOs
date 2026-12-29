@@ -1,3 +1,5 @@
+#include <gpu.hpp>
+#include <desktop.hpp>
 #include <install.hpp>
 #include <erase.hpp>
 #include <io.hpp>
@@ -89,6 +91,19 @@ static int sysDevices(int, char**) {
     out("\033[1mKeyboard\033[0m\n  %u key events by interrupt, %u by polling or USB\n", keyboardIrqScancodes(), keyboardPolledScancodes());
     return status;
 }
+static int sysGraphics(int, char**) {
+    const GpuCard* c;
+    const int n = gpuCards(&c);
+    for (int i = 0; i < n; i++) out("  %02x:%02x.%u  %s %04x:%04x%s\n", c[i].bus, c[i].slot, c[i].function, gpuMaker(c[i].vendor), c[i].vendor, c[i].device, c[i].shows ? "  shows the screen" : "");
+    if (!n) out("  No graphics card found.\n");
+    out("  Drawing: %s\n", gpuState());
+    uint32_t us[3];
+    if (!deskMeasure(us)) return 0;
+    out("  A whole picture to the screen: processor %u.%u ms", us[0] / 1000, us[0] / 100 % 10);
+    if (gpuWorks()) out(", card %u.%u ms, of which the processor is busy %u.%u ms", us[1] / 1000, us[1] / 100 % 10, us[2] / 1000, us[2] / 100 % 10);
+    out("\n");
+    return 0;
+}
 static int sysIdentity(int argc, char** argv) {
     // sys identity [temp|perm|clear]
     if (argc > 1) {
@@ -162,7 +177,7 @@ static int sysName(int argc, char** argv) {
     return 0;
 }
 static int cmdSys(int argc, char** argv) {
-    static const SubCommand LIST[] = {{"memory", sysMemory, false}, {"processor", sysProcessor, false}, {"devices", sysDevices, false}, {"identity", sysIdentity, false}, {"security", sysSecurity, false},
+    static const SubCommand LIST[] = {{"memory", sysMemory, false}, {"processor", sysProcessor, false}, {"devices", sysDevices, false}, {"graphics", sysGraphics, false}, {"identity", sysIdentity, false}, {"security", sysSecurity, false},
         {"certificates", sysCertificates, false}, {"log", sysLog, false}, {"name", sysName, false}, {nullptr, nullptr, false}};
     if (argc > 1) return runSubCommand(LIST, argc, argv);
     uint32_t m = timerMillis() / 60000;
@@ -309,7 +324,7 @@ static int cmdShutdown(int, char**) { out("Switching off...\n"); showNow(); syst
 static int cmdReboot(int, char**) { out("Restarting...\n"); showNow(); restartNow(); }
 
 const Command SYSTEM_COMMANDS[] = {
-    {"sys", cmdSys, "sys [memory|processor|devices|identity [temp|perm|clear]|security|certificates [update]|log|name [NEW]]", "show or change facts about this system", G_SYSTEM},
+    {"sys", cmdSys, "sys [memory|processor|devices|graphics|identity [temp|perm|clear]|security|certificates [update]|log|name [NEW]]", "show or change facts about this system", G_SYSTEM},
     {"tor", cmdTor, "tor [on|off|new|ip|status|rotate each|MINUTES|off]", "send everything through Tor (`tor help` lists more)", G_NET},
     {"wifi", cmdWifi, "wifi [scan|connect NAME [PASSPHRASE]|disconnect]", "show, find and join wireless networks", G_NET},
     {"pkg", cmdPkg, "pkg install NAME... | remove NAME... | search WORD | list | update", "get programs made for Linux: gcc, python3, rust and thousands more", G_SYSTEM},

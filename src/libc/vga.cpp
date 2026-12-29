@@ -1,7 +1,9 @@
 #include <vga.hpp>
 #include <draw.hpp>
+#include <gpu.hpp>
 #include <heap.hpp>
 #include <io.hpp>
+#include <motion.hpp>
 #include <string.hpp>
 #include "font.inc"
 
@@ -301,6 +303,7 @@ void Vga::pixel(int px, int py, uint32_t rgb) {
     else { p[0] = static_cast<uint8_t>(v); p[1] = static_cast<uint8_t>(v >> 8); p[2] = static_cast<uint8_t>(v >> 16); }
 }
 void Vga::fill(int px, int py, int w, int h, uint32_t rgb) {
+    if (!canvas) gpuWait();
     int x1 = px + w < clip.x + clip.w ? px + w : clip.x + clip.w, y1 = py + h < clip.y + clip.h ? py + h : clip.y + clip.h;
     for (int j = py > clip.y ? py : clip.y; j < y1; j++) {
         int i = px > clip.x ? px : clip.x;
@@ -309,13 +312,13 @@ void Vga::fill(int px, int py, int w, int h, uint32_t rgb) {
     }
 }
 void Vga::blit(int px, int py, int w, int h, const uint32_t* from, int stride) {
+    if (!canvas) gpuWait();
     int x0 = px > clip.x ? px : clip.x, x1 = px + w < clip.x + clip.w ? px + w : clip.x + clip.w, y1 = py + h < clip.y + clip.h ? py + h : clip.y + clip.h;
     for (int y = py > clip.y ? py : clip.y; y < y1; y++) {
         const uint32_t* s = from + static_cast<size_t>(y - py) * static_cast<size_t>(stride) + (x0 - px);
         if (canvas) { if (x1 > x0) memcpy(canvas + static_cast<uint32_t>(y) * width + x0, s, static_cast<size_t>(x1 - x0) * 4); }
         else if (bytes == 4 && redShift == 16) {
-            volatile uint32_t* d = reinterpret_cast<volatile uint32_t*>(base + static_cast<uint32_t>(y) * pitch) + x0;
-            for (int x = x0; x < x1; x++) *d++ = *s++;
+            if (x1 > x0) pixelsOut(reinterpret_cast<volatile uint32_t*>(base + static_cast<uint32_t>(y) * pitch) + x0, s, static_cast<size_t>(x1 - x0));
         } else for (int x = x0; x < x1; x++) pixel(x, y, *s++);
     }
 }
@@ -343,6 +346,7 @@ static const char* const ARROW[19] = {
 static int pointerScale(uint32_t height) { return height >= 1500 ? 2 : 1; }
 void Vga::lift() {
     if (!pointerDrawn) return;
+    gpuWait();
     pointerDrawn = false;
     Rect was = clip;
     clip = {0, 0, static_cast<int>(width), static_cast<int>(height)};
@@ -352,6 +356,7 @@ void Vga::lift() {
 }
 void Vga::drop() {
     if (pointerDrawn || !pointerOn || !base) return;
+    gpuWait();
     pointerDrawn = true;
     Rect was = clip;
     clip = {0, 0, static_cast<int>(width), static_cast<int>(height)};
@@ -368,6 +373,25 @@ void Vga::movePointer(int px, int py) {
     lift();
     pointerX = px; pointerY = py;
     drop();
+}
+void Vga::send(const Rect& r, uint32_t* from, int stride, int px, int py) {
+    const int k = pointerScale(height), w = 12 * k, h = 19 * k;
+    auto inside = [&](int x, int y) { return x >= r.x && y >= r.y && x + w <= r.x + r.w && y + h <= r.y + r.h; };
+    const bool with = pointerOn && pointerDrawn && inside(pointerX, pointerY) && inside(px, py);
+    if (with) { // no reading from the glass, and it does not flicker
+        pointerX = px; pointerY = py;
+        uint32_t* at = from + static_cast<size_t>(py - r.y) * static_cast<size_t>(stride) + (px - r.x);
+        for (int j = 0, n = 0; j < h; j++, at += stride) {
+            const char* row = ARROW[j / k];
+            memcpy(under + n, at, static_cast<size_t>(w) * 4);
+            n += w;
+            for (int i = 0; row[i / k]; i++) if (row[i / k] != ' ') at[i] = row[i / k] == 'X' ? 0x10141B : 0xFFFFFF;
+        }
+    } else lift();
+    if (bytes != 4 || redShift != 16 || !gpuCopy(r, from, stride)) blit(r.x, r.y, r.w, r.h, from, stride);
+    if (with) return;
+    drop();
+    if (pointerOn) movePointer(px, py);
 }
 bool Vga::cellAt(int px, int py, int* col, int* row) const {
     int c = (px - originX) / cellW, r = (py - originY) / cellH;
@@ -479,6 +503,7 @@ uint32_t Vga::cellNow(const uint32_t* line, int r, int c) const {
 }
 void Vga::text(const Rect& r) {
     if (!front || !front->live) return;
+    if (!canvas) gpuWait();
     for (int j = 0; j < rows; j++) {
         int py = originY + j * cellH;
         if (py >= r.y + r.h || py + cellH <= r.y) continue;
@@ -496,6 +521,7 @@ void Vga::text(const Rect& r) {
 void Vga::flush() {
     if (!dirty) return;
     dirty = false;
+    gpuWait();
     const Grid* q = front;
     if (!q || !q->live) return;
     int cx = q->x < cols ? q->x : cols - 1, k = pointerScale(height);

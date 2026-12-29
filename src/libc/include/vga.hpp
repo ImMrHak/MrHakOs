@@ -84,6 +84,9 @@ public:
     void pixel(int px, int py, uint32_t rgb);
     void blend(int px, int py, uint32_t rgb, int alpha); // alpha 0-255
     void blit(int px, int py, int w, int h, const uint32_t* from, int stride);
+    // A finished picture onto the glass, with the pointer in it at that place. It is drawn
+    // into the picture, which must stay as it is until gpuWait(): the graphics card may copy it.
+    void send(const Rect& r, uint32_t* from, int stride, int px, int py);
     int letterWidth() const { return cellW; } // of the terminal
     int letterHeight() const { return cellH; }
     void letter(int px, int py, uint32_t c, uint32_t rgb); // one of those, anywhere, into memory

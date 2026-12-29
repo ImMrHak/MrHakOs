@@ -1,5 +1,6 @@
 // MrHakOS Kernel in C++
 #include <install.hpp>
+#include <gpu.hpp>
 #include <sound.hpp>
 #include <stddef.h>
 #include <stdint.h>
@@ -152,6 +153,10 @@ extern "C" void kernel_main(unsigned int mb_magic, unsigned int mb_info_addr) {
     splashStage("Painting the desktop");
     g_bootedDisk = have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.from=disk");
     g_bootedUefi = have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.uefi");
+    if (vga.graphical() && !(have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.nogpu"))) {
+        const Glass s = vga.glass(0);
+        gpuStart(s.base, s.pitch, vga.pixelWidth(), vga.pixelHeight());
+    }
     deskPrepare(&vga);
     splashStage("Ready");
     splashEnd(deskFits(&vga));

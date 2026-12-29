@@ -9,7 +9,7 @@
 
 Starts from a USB stick or a hard disk. Runs in memory and forgets everything when you switch it off.
 
-[![Version 14.0](https://img.shields.io/badge/version-14.0-2563eb)](https://github.com/ImMrHak/MrHakOs/releases/latest)
+[![Version 14.1](https://img.shields.io/badge/version-14.1-2563eb)](https://github.com/ImMrHak/MrHakOs/releases/latest)
 [![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c)](LICENSE)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)

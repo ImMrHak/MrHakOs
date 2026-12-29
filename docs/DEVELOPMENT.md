@@ -81,11 +81,11 @@ make run32-net
 When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 14.0  64-bit, 128M memory
+MrHakOS 14.1  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
-`make run32-net` and `make run64-net` include a network card. At boot the system only asks the local network for an address. To skip that too, add `mrhakos.nonet` to the GRUB `multiboot2` line. `mrhakos.nousb` leaves the USB controllers alone.
+`make run32-net` and `make run64-net` include a network card. At boot the system only asks the local network for an address. To skip that too, add `mrhakos.nonet` to the GRUB `multiboot2` line. `mrhakos.nousb` leaves the USB controllers alone, `mrhakos.nogpu` the graphics card.
 
 ## Build System
 
@@ -227,6 +227,7 @@ MrHakOS/
         ├── h264.cpp, aac.cpp, player.cpp  # Video, sound, and films as a whole
         ├── sound.cpp, play.cpp      # Intel HD Audio; the commands volume and play
         ├── chime.cpp, motion.cpp    # The system sounds; pictures on the move
+        ├── gpu.cpp                  # Graphics cards; the driver for Intel
         ├── fault.cpp                # Ends a command that made a mistake, instead of the system; stack checks
         ├── privacy.cpp              # Trackers, tracking marks, which site is which
         ├── onion.cpp                # .onion sites
@@ -343,6 +344,8 @@ Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` secti
 `erase.cpp` ends every session. It stops the devices that write into memory, moves to a stack and page tables of its own, overwrites all usable memory with random data and then switches off or restarts. Only that room and the kernel's code and constants stay. Nothing in `lastSteps()` may use another variable, call the heap or wait for an interrupt.
 
 `desktop.cpp` runs in its own task: welcome page, login screen, Wi-Fi panel (scanning and joining run in a task called `wifi`), wallpaper, bar, dock, windows, menus and dialogs. `files.cpp` holds the folders: icons, selection, renaming, copy and paste, drag and drop, and the trash (`~/.local/share/Trash`). `ui.cpp` draws the shapes, letters and icons that both use. The picture is put together in memory and only the changed part goes to the screen. File actions run as the normal user, never as root.
+
+Graphics cards: every card shows the framebuffer the firmware set up, and the processor mixes the pictures with SSE2 (`motion.cpp`, the only part of the desktop that may use those registers). `gpu.cpp` finds the cards and has a driver for the graphics built into Intel processors of generations 8 and 9 (about 2014 to 2020), written after Intel's public Programmer's Reference Manuals: the blitter copies finished pictures to the screen while the processor computes the next one (`Vga::send`). It is used only after it has copied test pictures in memory without a mistake; if it ever stops answering, the processor draws again. It has been tested against a software model of the engine, not yet on a real card. Cards of AMD and NVIDIA need signed programs of their makers and have no driver. `sys graphics` shows what is used and how long a picture takes.
 
 Movement: `moving(change)` in `desktop.cpp` runs a change while `ui::paint` only collects what it would draw, then turns the old picture into the new one (`motion.cpp`, only the part that changed, by the clock). `windowMoves` works out from the window before and after whether it opens, closes, goes to the dock or changes its size. Calls inside another one join it. It ends early when a button is pressed, and without memory or a clock interrupt the change is simply shown. The dock and the messages move in `motions()` and stop nobody. The short sounds are made at once by `cueMake` in `chime.cpp` and played by the mixer, so `cuePlay` never waits.
 
@@ -861,7 +864,7 @@ MrHakOS is intended to behave more like a real Linux/Windows-style operating sys
 A disk has two places of 96 MiB for the system, at sectors 2048 and 198656, and two for GRUB. An update goes to
 the place not in use, is read back and compared, and then one sector is written: the GPT header, or the boot
 sector on disks set up from a BIOS computer. Before that sector the old system counts, after it the new one.
-The version is in the serial number of the FAT partition (`4D48` and 1400 for 14.0).
+The version is in the serial number of the FAT partition (`4D48` and 1401 for 14.1).
 
 To publish an update, with the key that belongs to `UPDATE_KEY` in `install.cpp`:
 

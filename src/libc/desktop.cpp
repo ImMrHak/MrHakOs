@@ -9,6 +9,7 @@
 #include <interrupts.hpp>
 #include <kernel.hpp>
 #include <motion.hpp>
+#include <gpu.hpp>
 #include <nettools.hpp>
 #include <serial.hpp>
 #include <shell.hpp>
@@ -999,6 +1000,26 @@ void ui::paint(const Rect& where) {
 }
 static void paintAll() { paint({0, 0, W, H}); }
 static void repaintText(const Rect& r) { paint(r); }
+bool deskMeasure(uint32_t us[3]) { // the whole screen: by the processor; by the card; of that, what the processor is busy with
+    if (!g_active || !timerInterruptsLive()) return false;
+    const Rect all = {0, 0, W, H};
+    compose(all);
+    V->lift();
+    const uint32_t rounds = 60;
+    uint32_t start = timerMillis(), busy = 0;
+    for (uint32_t i = 0; i < rounds; i++) V->blit(0, 0, W, H, g_canvas, W);
+    us[0] = (timerMillis() - start) * 1000 / rounds;
+    us[1] = us[2] = 0;
+    if (gpuWorks()) {
+        start = timerMillis();
+        for (uint32_t i = 0; i < rounds; i++) { gpuCopy(all, g_canvas, W); gpuWait(); }
+        us[1] = (timerMillis() - start) * 1000 / rounds;
+        for (uint32_t i = 0; i < rounds; i++) { start = timerMillis(); gpuCopy(all, g_canvas, W); busy += timerMillis() - start; gpuWait(); }
+        us[2] = busy * 1000 / rounds;
+    }
+    toGlass(all, g_canvas);
+    return true;
+}
 
 // From one picture to the next, softly.
 static int g_softMs = 0;                 // how long the change may take that is being collected
@@ -1019,11 +1040,7 @@ template <class Change> static void crossfade(Change change, int span = 260) {
         // What is left of the old one: the part that was mixed in already counts.
         int step = (now - part) * 256 / (256 - part);
         part = now;
-        const uint32_t a = static_cast<uint32_t>(step), b = 256 - a;
-        for (size_t i = 0; i < n; i++) {
-            uint32_t x = old[i], y = g_canvas[i];
-            if (x != y) old[i] = ((((x & 0xFF00FF) * b + (y & 0xFF00FF) * a) >> 8) & 0xFF00FF) | ((((x & 0xFF00) * b + (y & 0xFF00) * a) >> 8) & 0xFF00);
-        }
+        pixelsMix(old, old, g_canvas, n, step);
         V->blit(0, 0, W, H, old, W);
     }
     kfree(old);
@@ -1053,7 +1070,7 @@ template <class Change> static void moving(Change change, int ms = 110) {
     Path2 w = g_way;
     if (!w.ms) w.ms = g_softMs;
     Motion m;
-    bool good = motionStart(m, all, g_canvas, W);
+    bool good = motionStart(m, all, g_canvas, W, gpuWorks());
     compose(all);
     const uint32_t start = timerMillis();
     for (uint32_t last = start - 100; good;) {
@@ -1064,11 +1081,9 @@ template <class Change> static void moving(Change change, int ms = 110) {
         last = now;
         int t = glide(age + 4, w.ms), solid = w.solid0 + (w.solid1 - w.solid0) * t / 1024, part = w.rest < 0 ? t * 256 / 400 : w.rest ? (t - 700) * 256 / 324 : t / 4;
         motionFrame(m, w.from, w.to, between(w.start, w.end, t), part > 256 ? 256 : part < 0 ? 0 : part, solid > 256 ? 256 : solid < 0 ? 0 : solid);
-        V->lift();
-        V->blit(all.x, all.y, all.w, all.h, m.out, all.w);
-        V->drop();
-        if (V->pointerOn) V->movePointer(g_mouseX, g_mouseY);
+        V->send(all, m.out, all.w, g_mouseX, g_mouseY);
     }
+    gpuWait();
     motionEnd(m);
     toGlass(all, g_canvas);
 }
