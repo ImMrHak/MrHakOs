@@ -318,6 +318,7 @@ static void drawArt(Art& a, Icon k) {
         case G_SHIELD: flatly(a, [](int u, int v) { auto in = [](int x, int y, int less) { int d = x < 128 ? 128 - x : x - 128, wide = y < 130 ? 82 - less : 82 - less - (y - 130) * (y - 130) / 105; return y > 36 + less && d < wide; }; return in(u, v, 0) && !in(u, v, 21); }, WHITE);
             flatly(a, Stick{96, 122, 120, 146, t}, WHITE); flatly(a, Stick{120, 146, 162, 98, t}, WHITE); break;
         case G_MOUSE: flatly(a, [](int u, int v) { return Round{66, 28, 124, 200, 62}(u, v) && !Round{86, 48, 84, 160, 42}(u, v); }, WHITE); flatly(a, Stick{128, 74, 128, 104, t}, WHITE); break;
+        case G_CELL: flatly(a, [](int u, int v) { return Round{24, 72, 190, 112, 12}(u, v) && !Round{44, 92, 150, 72, 2}(u, v); }, WHITE); flatly(a, Round{222, 106, 16, 44, 4}, WHITE); flatly(a, Round{58, 106, 70, 44, 2}, WHITE); break;
         case G_CLOCK: flatly(a, Hoop{128, 128, 92, t}, WHITE); flatly(a, Stick{128, 76, 128, 130, t}, WHITE); flatly(a, Stick{128, 130, 166, 152, t}, WHITE); break;
         case G_USER: flatly(a, Hoop{128, 88, 44, t}, WHITE); flatly(a, [](int u, int v) { return v < 218 && Oval{128, 218, 84, 66, t}(u, v); }, WHITE); flatly(a, Stick{44, 216, 212, 216, t}, WHITE); break;
         case G_BOX: flatly(a, [](int u, int v) { return Round{36, 36, 184, 184, 10}(u, v) && !Round{56, 56, 144, 144, 2}(u, v); }, WHITE); flatly(a, Stick{46, 100, 210, 100, t}, WHITE); flatly(a, Stick{112, 134, 144, 134, t}, WHITE); break;

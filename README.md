@@ -56,6 +56,7 @@ encrypted on the stick or disk you started from.
 | 🔐 **Checked connections** | TLS 1.3 and 1.2 with full certificate and revocation checks, and a clock set from servers that prove who they are. |
 | ⌨️ **A shell you already know** | Over 100 commands, pipes, scripts, variables, background jobs, users and `sudo`, with completion and colours while you type. |
 | 🔊 **Sound** | Intel HD Audio driver, volume keys, a player for WAV and MP4 sound, and soft system sounds that are worked out while they play. |
+| 🔋 **Laptops** | Battery in the bar with a warning when it is low, brightness, and sleep when the lid is closed. The programs in the firmware run in an interpreter of our own. |
 | 💽 **Install and update** | Puts itself on a hard disk, only the system and nothing of yours. `mrhak update` gets a signed new version; the old one stays whole until the new one is written and checked. |
 | ✨ **Movement** | Windows grow, fly to the dock and back, menus and messages slide, dock icons hop. One switch turns it off. |
 | 🔐 **Encrypted storage, if you want it** | Off until you ask for it. Keeps files, settings, Wi-Fi passwords and installed programs with ChaCha20-Poly1305 and a key made from your password by Argon2id. A power failure while saving loses nothing that was saved before. |
@@ -213,6 +214,7 @@ More in the [user guide](docs/USER-GUIDE.md).
 | Install on a disk | NVMe, SATA (AHCI) and USB disks, tested in virtual machines only. No eMMC, no old IDE, no disks with 4096-byte sectors, and not next to another system on the same disk |
 | Wi-Fi | Works on a real laptop with an Intel 9560. Other Intel cards and MediaTek MT7921/MT7922 are tested in simulation only |
 | Touchpad | PS/2 pads, with gestures on those from Synaptics and Elan. I2C precision touchpads with Intel chipsets. The gestures and the I2C driver are tested in simulation only. I2C pads in AMD laptops don't work yet |
+| Battery, lid, brightness | The interpreter for the firmware's programs gives the same answers as Intel's reference on the tables of 150 laptops. On a real laptop none of it has been tried yet. Sleep keeps memory and devices on; the deep sleep of other systems is missing |
 | Sound | Works in virtual machines, not yet confirmed on a real PC |
 | Video | H.264 with AAC. No VP9, AV1 or copy-protected video. YouTube stops after about 40 seconds |
 | Websites | Most sites we tried open: Wikipedia, Reddit, GitHub, Amazon, IMDb, Stack Overflow, Pinterest, TikTok, X, Instagram, Twitch, Kick, TradingView, CoinGecko, Steam, YouTube and others. Small flaws in the layout are common. WebAssembly programs run, charts and drawings on a canvas are shown. Some sites do not work: eBay and the New York Times turn the browser away, WhatsApp and Discord are tested up to their login pages. There is no WebGL. YouTube refuses most Tor addresses |

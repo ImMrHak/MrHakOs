@@ -3,6 +3,7 @@
 #include <heap.hpp>
 #include <interrupts.hpp>
 #include <linux.hpp>
+#include <power.hpp>
 #include <serial.hpp>
 #include <string.hpp>
 
@@ -25,7 +26,7 @@ static void account() { uint64_t now = cycles(); g_current->cycles += now - g_si
 // Sleep until the next interrupt.
 static void nap() {
     account();
-    asm volatile("sti; hlt");
+    if (!powerNap()) asm volatile("sti; hlt");
     uint64_t now = cycles();
     g_idleCycles += now - g_sinceCycles;
     g_sinceCycles = now;

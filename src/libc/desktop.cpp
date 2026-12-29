@@ -1,5 +1,6 @@
 #include <install.hpp>
 #include <keep.hpp>
+#include <power.hpp>
 #include <desktop.hpp>
 #include <clock.hpp>
 #include <console.hpp>
@@ -88,6 +89,7 @@ bool deskKey(int key) { if (g_active) event(E_KEY, key); return g_active; }
 void deskScroll(int by) { if (g_active && by) event(E_WHEEL, by + 128); }
 void deskMouse(int dx, int dy, int buttons, int wheel) {
     if (!g_active) return;
+    if (powerResting()) { if (dx || dy || buttons) powerWake(); return; }
     auto faster = [](int d) { int a = d < 0 ? -d : d; return a > 12 ? d * 2 : a > 5 ? d * 3 / 2 : d; };
     static const uint8_t SPEED[5] = {2, 3, 4, 6, 8}; // quarters
     static int restX = 0, restY = 0;
@@ -105,7 +107,7 @@ void deskMouse(int dx, int dy, int buttons, int wheel) {
 }
 
 // What the pointer is over. Zero: nothing that lights up.
-enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_INSTALL, S_BACK, S_KEEP, S_NO = 20, S_YES, S_DISK = 22, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
+enum Spot { S_NONE, S_MENU, S_POWER, S_METERS, S_VOLUME, S_NET, S_GO = 10, S_EYE, S_AGAIN, S_OFF, S_SKIP, S_NAME, S_WORD, S_INSTALL, S_BACK, S_KEEP, S_CELL, S_NO = 20, S_YES, S_DISK = 22, S_DOCK = 32, S_WIN = 1 << 12, S_ICON = 1 << 20 };
 enum WinPart { P_MIN = 1, P_MAX, P_SHUT, P_PLUS, P_BACK, P_UP, P_PATH, P_TAB = 16, P_TABSHUT = 32, P_PLACE = 48, P_CRUMB = 64, P_ITEM = 256 }; // in S_WIN * (window + 1)
 static int g_spot = S_NONE;
 static int partOf(int w) { return g_spot >= S_WIN && g_spot < S_ICON && g_spot / S_WIN == w + 1 ? g_spot % S_WIN : 0; }
@@ -133,8 +135,9 @@ bool deskFits(const Vga*) { return g_canvas && g_wall; }
 // The bar at the bottom: the menu, the programs, and what is going on
 // ---------------------------------------------------------------------------
 enum Link { L_NONE, L_CABLE, L_WIFI, L_PHONE };
-struct Status { char clock[40], net[40], tor[16]; Link link; int volume; }; // volume: -1 muted, -2 no sound at all
-static Rect g_meters, g_loud, g_netAt;
+struct Status { char clock[40], net[40], tor[16]; Link link; int volume, cell; bool plugged; }; // volume: -1 muted, -2 no sound at all; cell: percent, -1 unknown, -2 no battery
+static Rect g_meters, g_loud, g_netAt, g_cell;
+static bool g_slideCell = false;       // the panel under the bar shows the battery, not the sound
 static Status g_status;
 struct Menu { MenuItem item[12]; int count, pick; Rect r; bool on; bool main; };
 static Menu g_menu;
@@ -153,6 +156,17 @@ static void readStatus(Status& s) {
     copyText(s.net, sizeof(s.net), name);
     s.volume = !soundHere() ? -2 : g_mute ? -1 : g_volume;
     if (torModeOn()) copyText(s.tor, sizeof(s.tor), torModeReady() ? "Tor" : "Tor ...");
+    s.cell = g_power.battery ? g_power.percent : -2;
+    s.plugged = g_power.battery && g_power.plugged;
+}
+static void cellIcon(int cx, int cy, int percent, bool plugged, uint32_t rgb) { // a battery lying down
+    const int w = F * 6 / 5, h = F * 7 / 10, x = cx - w / 2, y = cy - h / 2, room = w - 6 * U;
+    box(x, y, w, h, 2 * U, rgb);
+    box(x + U * 3 / 2, y + U * 3 / 2, w - 3 * U, h - 3 * U, U, g_locked ? SIDE : BAR);
+    V->fill(x + w, cy - h / 5, 2 * U, h * 2 / 5, rgb);
+    const int full = percent < 0 ? 0 : room * percent / 100;
+    if (full > 0) V->fill(x + 3 * U, y + 3 * U, full, h - 6 * U, percent <= 15 && !plugged ? RED : plugged ? ACCENT : rgb);
+    if (percent < 0) V->fill(cx - 2 * U, cy - U / 2, 4 * U, U, rgb);
 }
 static void speakerIcon(int cx, int cy, int volume, uint32_t rgb) {
     int s = F / 3;
@@ -242,6 +256,17 @@ static void drawBar() {
     powerIcon(x, cy, F * 4 / 5, TEXT);
     x -= F * 7 / 4 + width(g_status.clock);
     say(x, base, g_status.clock, TEXT);
+    g_cell = {};
+    if (g_status.cell > -2) {
+        char t[8] = "";
+        if (g_status.cell >= 0) formatText(t, sizeof(t), "%d%%", g_status.cell);
+        const int w = F * 12 / 5 + (wide && t[0] ? width(t) + F / 2 : 0);
+        x -= F + w;
+        g_cell = {x, g_bar.y, w, g_bar.h};
+        if ((slideOpen() && g_slideCell) || g_spot == S_CELL) barHot(g_cell.x, g_cell.w);
+        cellIcon(x + F * 6 / 5, cy, g_status.cell, g_status.plugged, TEXT);
+        if (wide) say(x + F * 11 / 5, base, t, TEXT);
+    }
     const char* name = wide ? g_status.net : "";
     x -= F * 3 / 2 + width(name);
     g_netAt = {x - F * 9 / 5, g_bar.y, width(name) + F * 9 / 5 + (wide ? F / 2 : F * 3 / 4), g_bar.h};
@@ -254,7 +279,7 @@ static void drawBar() {
     if (g_status.volume > -2) {
         x -= F * 11 / 5;
         g_loud = {x, g_bar.y, F * 11 / 5, g_bar.h};
-        if (slideOpen() || g_spot == S_VOLUME) barHot(g_loud.x, g_loud.w);
+        if ((slideOpen() && !g_slideCell) || g_spot == S_VOLUME) barHot(g_loud.x, g_loud.w);
         speakerIcon(x + F, cy, g_status.volume, TEXT);
     }
     if (g_status.tor[0]) {
@@ -1699,7 +1724,7 @@ static void closeDialog(bool yes) {
 // ---------------------------------------------------------------------------
 // The menu
 // ---------------------------------------------------------------------------
-enum Action { A_FILES, A_TERM, A_WEB, A_CODE, A_TASKS, A_SETTINGS, A_COPY, A_PASTE, A_SMALL, A_LARGE, A_SHUT, A_FULL, A_WALL, A_ABOUT, A_LOCK, A_RESTART, A_OFF, A_RESTARTNOW, A_OFFNOW };
+enum Action { A_FILES, A_TERM, A_WEB, A_CODE, A_TASKS, A_SETTINGS, A_COPY, A_PASTE, A_SMALL, A_LARGE, A_SHUT, A_FULL, A_WALL, A_ABOUT, A_LOCK, A_RESTART, A_OFF, A_RESTARTNOW, A_OFFNOW, A_SLEEP };
 static Rect spotRect(int s);
 static void closeAir();
 static void closeSlide();
@@ -1985,13 +2010,14 @@ static void drawAir() {
 // ---------------------------------------------------------------------------
 // Loudness: a slider under the speaker in the bar
 // ---------------------------------------------------------------------------
-static struct { bool on; Rect r; int hot; } g_slide; // hot: 1 the speaker, 2 the slider
+static struct { bool on; Rect r; int hot; } g_slide; // hot: 1 the speaker, 2 the slider. The battery uses the same panel for the brightness: g_slideCell
 static Rect slideRect() {
-    int w = F * 18, h = F * 6, x = g_loud.x + g_loud.w - w;
+    const Rect& at = g_slideCell ? g_cell : g_loud;
+    int w = F * 18, h = g_slideCell ? (g_power.light < 0 ? F * 9 / 2 : F * 19 / 2) : F * 6, x = at.x + at.w - w;
     if (x < F / 3) x = F / 3;
     return {x, g_bar.y - h - F / 3, w, h};
 }
-static Rect slideMute() { return {g_slide.r.x + F / 2, g_slide.r.y + F * 14 / 5, F * 5 / 2, F * 5 / 2}; }
+static Rect slideMute() { return {g_slide.r.x + F / 2, g_slide.r.y + g_slide.r.h - F * 16 / 5, F * 5 / 2, F * 5 / 2}; }
 static Rect slideTrack() { Rect m = slideMute(); int x = m.x + m.w + F; return {x, m.y, g_slide.r.x + g_slide.r.w - F * 3 / 2 - x, m.h}; } // as high as the hand needs
 static void loudness(int percent, bool mute) { // now, and seen at once
     soundVolume(percent, mute);
@@ -1999,8 +2025,13 @@ static void loudness(int percent, bool mute) { // now, and seen at once
     if (!g_full) paint(g_bar);
     if (g_slide.on) paint(g_slide.r);
 }
-static void slideTo(int x) { Rect t = slideTrack(); loudness(((x - t.x) * 100 + t.w / 2) / t.w, false); }
+static void slideTo(int x) {
+    Rect t = slideTrack();
+    if (g_slideCell) { powerLight(((x - t.x) * 100 + t.w / 2) / t.w); paint(g_slide.r); return; }
+    loudness(((x - t.x) * 100 + t.w / 2) / t.w, false);
+}
 static int slideAt(int x, int y) {
+    if (g_slideCell && g_power.light < 0) return 0;
     Rect t = slideTrack();
     t.x -= F * 2 / 3; t.w += F * 4 / 3;
     return inside(slideMute(), x, y) ? 1 : inside(t, x, y) ? 2 : 0;
@@ -2009,7 +2040,8 @@ static void closeSlide() {
     if (!g_slide.on) return;
     moving([] { g_slide.on = false; keysNow(); paint(withShadow(g_slide.r)); paint(g_bar); }, 80);
 }
-static void openSlide() {
+static void openSlide(bool cell = false) {
+    g_slideCell = cell;
     moving([] {
         g_slide.on = true;
         g_slide.hot = 0;
@@ -2023,6 +2055,7 @@ static void openSlide() {
 }
 static void slideKey(char k) {
     if (k == 27 || k == '\n') closeSlide();
+    else if (g_slideCell) { if (k == KEY_UP || k == KEY_RIGHT || k == '+' || k == KEY_DOWN || k == KEY_LEFT || k == '-') { powerLight(g_power.light + (k == KEY_UP || k == KEY_RIGHT || k == '+' ? 5 : -5)); paint(g_slide.r); } }
     else if (k == KEY_UP || k == KEY_RIGHT || k == '+') { loudness(g_volume + 5, false); cuePlay(CUE_STEP); }
     else if (k == KEY_DOWN || k == KEY_LEFT || k == '-') { loudness(g_volume - 5, g_mute); cuePlay(CUE_STEP); }
     else if (k == ' ' || k == 'm') loudness(g_volume, !g_mute);
@@ -2033,6 +2066,26 @@ static void drawSlide() {
     shadow(p);
     panel(p, 5 * U, PANEL);
     int base = baseIn(p.y + F / 2, F * 2);
+    if (g_slideCell) {
+        const PowerState& s = g_power;
+        char t[48];
+        say(p.x + F, base, "Battery", STRONG, 1 << 20, BOLD);
+        if (s.percent >= 0) formatText(t, sizeof(t), "%d%%", s.percent); else copyText(t, sizeof(t), "Unknown");
+        say(p.x + p.w - F - width(t), base, t, s.percent >= 0 && s.percent <= 15 && !s.plugged ? RED : TEXT);
+        if (s.minutes >= 0) formatText(t, sizeof(t), "%d h %02d min until it is %s", s.minutes / 60, s.minutes % 60, s.charging ? "full" : "empty");
+        else copyText(t, sizeof(t), s.charging ? "Charging" : s.plugged ? "Plugged in" : "In use");
+        say(p.x + F, base + F * 7 / 4, t, SOFT);
+        if (s.light < 0) return;
+        const Rect m = slideMute(), k = slideTrack();
+        say(p.x + F, m.y - F * 2 / 5, "Brightness", STRONG, 1 << 20, BOLD);
+        const int cx = m.x + m.w / 2, cy = m.y + m.h / 2, at = k.w * s.light / 100, thick = F * 2 / 5, knob = g_slide.hot == 2 || g_drag == D_LOUD ? F * 13 / 10 : F * 11 / 10;
+        ring(cx, cy, F * 4 / 5, 2 * U, TEXT, TEXT); // a sun
+        for (int i = 0; i < 4; i++) { const int dx = i & 1 ? 0 : i ? -1 : 1, dy = i & 1 ? i - 2 : 0; V->fill(cx + dx * F * 3 / 4 - U, cy + dy * F * 3 / 4 - U, 2 * U, 2 * U, TEXT); }
+        box(k.x, cy - thick / 2, k.w, thick, thick / 2, KNOB);
+        if (at > thick) box(k.x, cy - thick / 2, at, thick, thick / 2, ACCENT);
+        box(k.x + at - knob / 2, cy - knob / 2, knob, knob, knob / 2, g_dark ? STRONG : ACCENT);
+        return;
+    }
     say(p.x + F, base, "Sound", STRONG, 1 << 20, BOLD);
     char t[8];
     if (g_mute) copyText(t, sizeof(t), "Off"); else formatText(t, sizeof(t), "%d%%", g_volume);
@@ -2088,8 +2141,8 @@ static void mainMenu() {
     });
 }
 static void powerMenu() {
-    static const MenuItem M[] = {{"Lock", "Ctrl+Alt+L", A_LOCK, 0}, {"Restart", "", A_RESTART, M_LINE}, {"Switch off", "", A_OFF, M_RED}};
-    popup(M, 3, W - F / 3, g_bar.y - F / 3 + 1);
+    static const MenuItem M[] = {{"Lock", "Ctrl+Alt+L", A_LOCK, 0}, {"Sleep", "", A_SLEEP, 0}, {"Restart", "", A_RESTART, M_LINE}, {"Switch off", "", A_OFF, M_RED}};
+    popup(M, 4, W - F / 3, g_bar.y - F / 3 + 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -2345,6 +2398,7 @@ static void act(int a) {
     else if (a == A_LOCK) lock();
     else if (a == A_RESTART || a == A_OFF) leave(a);
     else if (a == A_RESTARTNOW) restartNow();
+    else if (a == A_SLEEP) powerSleep();
     else if (a == A_OFFNOW) systemOff();
 }
 static void choose(int i) { if (i != g_menu.pick) { g_menu.pick = i; paint(g_menu.r); } }
@@ -2454,7 +2508,7 @@ static int spotAt(int x, int y) {
     if (g_menu.on || (g_air.on && inside(g_air.r, x, y)) || (g_slide.on && inside(g_slide.r, x, y))) return S_NONE;
     if (g_asking) return inside(askButton(0), x, y) ? S_NO : g_ask.yes && inside(askButton(1), x, y) ? S_YES : S_NONE;
     if (g_full) return S_NONE;
-    if (inside(g_bar, x, y)) return x < g_bar.h + 4 * U ? S_MENU : inside(dockRect(), x, y) ? S_DOCK + (x - dockRect().x) / dockItem(0).w : x > W - F * 5 / 2 ? S_POWER : g_meters.w && inside(g_meters, x, y) ? S_METERS : g_loud.w && inside(g_loud, x, y) ? S_VOLUME : inside(g_netAt, x, y) ? S_NET : S_NONE;
+    if (inside(g_bar, x, y)) return x < g_bar.h + 4 * U ? S_MENU : inside(dockRect(), x, y) ? S_DOCK + (x - dockRect().x) / dockItem(0).w : x > W - F * 5 / 2 ? S_POWER : g_meters.w && inside(g_meters, x, y) ? S_METERS : g_loud.w && inside(g_loud, x, y) ? S_VOLUME : g_cell.w && inside(g_cell, x, y) ? S_CELL : inside(g_netAt, x, y) ? S_NET : S_NONE;
     int at = windowAt(x, y);
     if (at >= 0) { int p = partAt(at, x, y); return p ? S_WIN * (at + 1) + p : S_NONE; }
     int i = g_desk ? folderAt(*g_desk, x, y) : -1;
@@ -2620,11 +2674,11 @@ static void press(int button, int x, int y) {
     if (g_slide.on) {
         if (inside(g_slide.r, x, y)) {
             int at = button ? 0 : slideAt(x, y);
-            if (at == 1) loudness(g_volume, !g_mute);
+            if (at == 1 && !g_slideCell) loudness(g_volume, !g_mute);
             else if (at == 2) { hold(D_LOUD, x, y); slideTo(x); }
             return;
         }
-        bool again = inside(g_loud, x, y);
+        bool again = inside(g_slideCell ? g_cell : g_loud, x, y);
         closeSlide();
         if (again) return;
         hover();
@@ -2640,7 +2694,7 @@ static void press(int button, int x, int y) {
     bool again = !button && twice(x, y);
     if (g_full) { if (g_fullAt == WEB) viewEvent(0, button, x, y); else pressText(button, x, y, again); return; }
     if (inside(dockRect(), x, y)) { if (g_spot >= S_DOCK && g_spot < S_DOCK + APPS) dockPress(g_spot - S_DOCK); return; }
-    if (inside(g_bar, x, y)) { if (g_spot == S_VOLUME) { if (button) loudness(g_volume, !g_mute); else openSlide(); } else if (g_spot == S_METERS) taskManager(); else if (g_spot == S_MENU) mainMenu(); else if (g_spot == S_POWER) powerMenu(); else if (g_spot == S_NET) openAir(); return; }
+    if (inside(g_bar, x, y)) { if (g_spot == S_VOLUME) { if (button) loudness(g_volume, !g_mute); else openSlide(); } else if (g_spot == S_CELL) openSlide(true); else if (g_spot == S_METERS) taskManager(); else if (g_spot == S_MENU) mainMenu(); else if (g_spot == S_POWER) powerMenu(); else if (g_spot == S_NET) openAir(); return; }
     int at = windowAt(x, y);
     if (at >= 0) { pressWindow(at, button, x, y, again); return; }
     if (g_front_ >= 0) { focus(-1); paintAll(); }
@@ -2786,6 +2840,7 @@ static void release(int button, int x, int y) {
 }
 static void wheel(int by, int x, int y) {
     if (g_air.on) { if (inside(g_air.r, x, y)) airWheel(by); return; }
+    if (g_slide.on && g_slideCell && inside(g_slide.r, x, y)) { powerLight(g_power.light + (by > 0 ? 5 : -5)); paint(g_slide.r); return; }
     if ((g_slide.on && inside(g_slide.r, x, y)) || (!g_menu.on && !g_asking && !g_full && g_loud.w && inside(g_loud, x, y))) { loudness(g_volume + (by > 0 ? 5 : -5), by > 0 ? false : g_mute); cuePlay(CUE_STEP); return; }
     if (g_menu.on || g_asking || g_slide.on) return;
     int at = g_full ? g_fullAt : windowAt(x, y);
@@ -2857,7 +2912,7 @@ void deskTick() {
         g_status = s;
         if (g_locked) paintAll(); else if (!g_full) paint(g_bar);
         if (g_air.on) paintAir();
-        if (g_slide.on) { if (!g_loud.w) closeSlide(); else paint(g_slide.r); }
+        if (g_slide.on) { if (!(g_slideCell ? g_cell : g_loud).w) closeSlide(); else paint(g_slide.r); }
         if (strcmp(old.tor, s.tor)) deskSay(!s.tor[0] ? "Tor is off" : strcmp(s.tor, "Tor") ? "Connecting to Tor" : "Tor protects everything you do now");
         else if (strcmp(old.net, s.net) && strcmp(s.net, "Connecting")) deskSay(s.link == L_NONE ? "The network connection is gone" : "Connected to the network");
     }
@@ -2977,6 +3032,21 @@ static void deskKeyPressed(int value) {
     else tabNumber(tabsNow(), value - DESK_TAB);
 }
 void termSplash(bool on);               // terminal.cpp
+static volatile bool g_offAsked = false;
+void deskOff() { g_offAsked = true; }
+static void asleep() { // the computer sleeps: locked and black until it wakes up
+    lock();
+    V->lift();                          // the pointer goes, too
+    const bool pointer = V->pointerOn;
+    V->pointerOn = false;
+    V->setClip({0, 0, W, H});
+    V->fill(0, 0, W, H, 0);
+    V->flush();
+    while (powerResting()) { pollKeyboard(); netTick(); cpuRelax(); }
+    V->pointerOn = pointer;
+    g_eventOut = g_eventIn;
+    paintAll();
+}
 static void deskTask(void*) {
     g_mouseX = W / 2; g_mouseY = H / 2;
     // The first terminal is made again when it is wanted, by a shell of its own.
@@ -3006,6 +3076,8 @@ static void deskTask(void*) {
         pollKeyboard();
         Serial::pollConsole();
         netTick();
+        if (powerResting()) asleep();
+        if (g_offAsked) { g_offAsked = false; act(A_OFF); }
         drag();
         holding();
         hover();

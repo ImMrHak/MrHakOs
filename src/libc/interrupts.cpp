@@ -5,6 +5,7 @@
 #include <task.hpp>
 #include <usb.hpp>
 #include <interrupts.hpp>
+#include <power.hpp>
 #include <acpi.hpp>
 #include <cpu.hpp>
 #include <shell.hpp>
@@ -103,7 +104,7 @@ extern "C" void isr_keyboard();
 typedef void (*handler_t)(void);
 // Padded to its own page so seal() can make it read-only with the IDT.
 handler_t irq_handlers[4096 / sizeof(handler_t)] __attribute__((aligned(4096))) = { 0 };
-static volatile uint32_t g_timer_ticks = 0;
+static volatile uint32_t g_timer_ticks = 0, g_tickMs = 1;
 // Set true once we have observed the PIT IRQ0 advance g_timer_ticks. Until then
 // idle paths must busy-wait instead of HLT, because a machine that never raises
 // IRQ0 would otherwise HLT forever and appear frozen.
@@ -199,8 +200,7 @@ bool Interrupts::seal() {
     return ok;
 }
 
-static void initPIT() {
-    uint32_t divisor = 1193182u / PIT_HZ;
+static void initPIT(uint32_t divisor = 1193182u / PIT_HZ) {
     outb(0x43, 0x36); // channel 0, low/high byte, mode 3 square wave
     outb(0x40, static_cast<uint8_t>(divisor & 0xFF));
     outb(0x40, static_cast<uint8_t>((divisor >> 8) & 0xFF));
@@ -316,11 +316,13 @@ static bool windowsKey(uint8_t scancode, bool arrow) {
         {0x4B, true, DESK_LEFT}, {0x4D, true, DESK_RIGHT}, {0x48, true, DESK_UP}, {0x50, true, DESK_DOWN}, {0x20, false, DESK_SHOW}, {0x0F, false, DESK_ALL},
         {0x12, false, DESK_FILES}, {0x26, false, DESK_LOCK}, {0x14, false, DESK_TERMINAL}, {0x13, false, DESK_TERMINAL}, {0x30, false, DESK_WEB}, {0x17, false, DESK_SETTINGS}};
     win_used = true;
+    if (scancode == 0x0D || scancode == 0x0C || scancode == 0x4E || scancode == 0x4A) { powerLight(g_power.light + (scancode == 0x0D || scancode == 0x4E ? 10 : -10)); return true; } // + and -: the screen brighter, darker
     for (auto& m : MAP) if (m.code == scancode && m.arrow == arrow) return deskKey(m.what);
     return false;
 }
 
 static bool processKeyboardScancode(uint8_t scancode) {
+    if (powerResting() && !(scancode & 0x80)) { powerWake(); return false; } // the key only wakes it up
     static uint8_t skip = 0, lock = 0;  // of the Pause key; the lock key that is held down
     if (scancode == 0xFA) { g_lightHeard = true; return false; } // no key has this number
     if (skip) { skip--; return false; }
@@ -439,10 +441,11 @@ void Interrupts::init() {
 
 // C++ handlers invoked by the ISR stubs
 extern "C" void isr_timer_handler() {
-    g_timer_ticks++;
+    const uint32_t before = g_timer_ticks;
+    g_timer_ticks = before + g_tickMs;
     // Re-arm kernel write-protection once per second (1000 Hz PIT) so a
     // transient ring-0 exploit that clears CR0.WP gets undone automatically.
-    if ((g_timer_ticks & 0x3FFu) == 0u) {
+    if ((g_timer_ticks ^ before) >> 10) {
         rearmKernelMemoryProtection();
     }
     if (irq_handlers[0]) irq_handlers[0]();
@@ -722,6 +725,13 @@ uint32_t keyboardPolledScancodes() { return g_keyboard_polled_scancodes; }
 uint32_t keyboardIrqScancodes() { return g_keyboard_irq_scancodes; }
 uint32_t timerTicks() { return g_timer_ticks; }
 uint32_t timerMillis() { return g_timer_ticks; }
+void timerSlow(bool on) {
+    const uint32_t ms = on ? 50 : 1;
+    asm volatile("cli");
+    if (!cpuTimerSlow(ms)) initPIT(1193182u * ms / 1000);
+    g_tickMs = ms;
+    asm volatile("sti");
+}
 
 bool timerInterruptsLive() { return g_timer_live; }
 

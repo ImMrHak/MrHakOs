@@ -1,4 +1,5 @@
 #include <keep.hpp>
+#include <power.hpp>
 #include <chime.hpp>
 #include <clock.hpp>
 #include <console.hpp>
@@ -156,8 +157,8 @@ static void field(const char* label, int i) {
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-enum Page { S_LOOK, S_SOUND, S_NETWORK, S_PRIVACY, S_MOUSE, S_TIME, S_USER, S_PROGRAMS, S_ABOUT, PAGES };
-static const struct { const char* name; Icon icon; } PAGE[PAGES] = {{"Appearance", G_LOOK}, {"Sound", G_SOUND}, {"Network", G_NET}, {"Privacy", G_SHIELD}, {"Mouse", G_MOUSE}, {"Date and time", G_CLOCK}, {"Your account", G_USER}, {"Programs", G_BOX}, {"About", G_INFO}};
+enum Page { S_LOOK, S_SOUND, S_NETWORK, S_PRIVACY, S_MOUSE, S_ENERGY, S_TIME, S_USER, S_PROGRAMS, S_ABOUT, PAGES };
+static const struct { const char* name; Icon icon; } PAGE[PAGES] = {{"Appearance", G_LOOK}, {"Sound", G_SOUND}, {"Network", G_NET}, {"Privacy", G_SHIELD}, {"Mouse", G_MOUSE}, {"Power", G_CELL}, {"Date and time", G_CLOCK}, {"Your account", G_USER}, {"Programs", G_BOX}, {"About", G_INFO}};
 static int g_pageAt = S_LOOK, g_setHeight = 0, g_dragging = 0;
 
 static void noText(const char*) {}
@@ -250,6 +251,28 @@ static void mouse() {
     q.y += F / 2;
     remark("Two fingers scroll, apart or together they zoom, sideways they go back and forward. Three fingers sideways or up show the windows, down the empty desktop.");
     remark("More ways to the right-click menu: Ctrl with a click on an empty place, the Menu key, or Shift with F10.");
+}
+static void energy() {
+    heading("Power");
+    const PowerState& p = g_power;
+    char t[64];
+    if (p.light >= 0) {
+        formatText(t, sizeof(t), "%d%%", p.light);
+        const int v = slider("Brightness", p.light, t);
+        if (v >= 0) powerLight(v);
+    }
+    if (p.battery) {
+        if (p.percent >= 0) formatText(t, sizeof(t), "%d%%%s", p.percent, p.charging ? ", charging" : p.plugged ? ", plugged in" : ""); else copyText(t, sizeof(t), "Unknown");
+        fact("Battery", t);
+        if (p.minutes >= 0) { formatText(t, sizeof(t), "%d h %02d min", p.minutes / 60, p.minutes % 60); fact(p.charging ? "Until it is full" : "Until it is empty", t); }
+    } else fact("Battery", p.ready ? "None" : "Still looking");
+    static const char* const DOES[] = {"Nothing", "Sleep", "Switch off"};
+    int k;
+    if (p.lid && (k = choice("Closing the lid", DOES, 3, g_lidDoes)) >= 0) g_lidDoes = k;
+    if ((k = choice("The power button", DOES, 3, g_buttonDoes)) >= 0) g_buttonDoes = k;
+    if (button("Sleep now", "A key, the mouse or opening the lid wakes it up", "Sleep")) powerSleep();
+    q.y += F / 2;
+    remark("Asleep, the screen is dark and locked and the processor rests, but memory and devices stay on. It uses more power than the deep sleep of other systems: for a long time, switch it off.");
 }
 static void timePage() {
     heading("Date and time");
@@ -353,7 +376,7 @@ static void settings(const Rect& c) {
         if (y1 <= y0) return;
         V->setClip({was.x, y0, was.w, y1 - y0});
     }
-    static void (*const SHOW[PAGES])() = {look, sounds, network, privacy, mouse, timePage, account, programs, aboutPage};
+    static void (*const SHOW[PAGES])() = {look, sounds, network, privacy, mouse, energy, timePage, account, programs, aboutPage};
     SHOW[g_pageAt]();
     g_setHeight = q.y - top + F;
     int most = g_setHeight - p.h;
@@ -524,7 +547,7 @@ void appPress(AppKind app, const Rect& c, int x, int y) {
     if (g_fieldOn >= 0 && app == APP_SETTINGS) g_fieldOn = -1;
     if (what) go(app, PRESS, c, x, y, what);
 }
-void appDrag(AppKind app, const Rect& c, int x, int y) { if (app == APP_CODE) codeDrag(c, x, y); else if (app == APP_SETTINGS && g_pageAt == S_SOUND && g_dragging == PAGES + 1) go(app, PRESS, c, x, y, g_dragging); }
+void appDrag(AppKind app, const Rect& c, int x, int y) { if (app == APP_CODE) codeDrag(c, x, y); else if (app == APP_SETTINGS && (g_pageAt == S_SOUND || g_pageAt == S_ENERGY) && g_dragging == PAGES + 1) go(app, PRESS, c, x, y, g_dragging); }
 void appWheel(AppKind app, int by) { if (app == APP_CODE) codeWheel(by); else if (app == APP_TASKS) { g_first -= by * 3; if (g_first < 0) g_first = 0; } else { g_setScroll -= by * F * 3; if (g_setScroll < 0) g_setScroll = 0; } }
 void appKey(AppKind app, char k) {
     if (app == APP_CODE) { codeKey(k); return; }

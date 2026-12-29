@@ -52,7 +52,7 @@ void center(const char* t, int cx, int base, uint32_t rgb, Size s = NORMAL, int 
 int baseIn(int y, int h);
 
 enum Icon : uint8_t { I_NONE, I_FOLDER, I_HOME, I_DOCS, I_DOWN, I_PICS, I_DESK, I_MUSIC, I_FILE, I_TEXT, I_IMAGE, I_SOUND, I_FILM, I_WEB, I_TERM, I_TASKS, I_TRASH, I_TRASHFULL, I_DRIVE, I_USER, I_TOOLS, I_CODE, I_EDIT,
-    G_LOGO, G_LOOK, G_SOUND, G_NET, G_SHIELD, G_MOUSE, G_CLOCK, G_USER, G_BOX, G_INFO, G_HOME, G_DESK, G_DOCS, G_DOWN, G_MUSIC, G_PICS, G_DRIVE, G_TRASH, G_FOLDER, G_PLAY, G_SAVE, G_FIND, G_PLUS, ICONS };
+    G_LOGO, G_LOOK, G_SOUND, G_NET, G_SHIELD, G_MOUSE, G_CELL, G_CLOCK, G_USER, G_BOX, G_INFO, G_HOME, G_DESK, G_DOCS, G_DOWN, G_MUSIC, G_PICS, G_DRIVE, G_TRASH, G_FOLDER, G_PLAY, G_SAVE, G_FIND, G_PLUS, ICONS };
 void glyph(Icon which, int x, int y, int size, uint32_t rgb, int alpha = 255); // the G_ ones: signs in one colour
 void icon(Icon which, int x, int y, int size, int alpha = 255);
 

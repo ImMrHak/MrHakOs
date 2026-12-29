@@ -1,4 +1,5 @@
 #include <keep.hpp>
+#include <power.hpp>
 #include <touch.hpp>
 #include <gpu.hpp>
 #include <desktop.hpp>
@@ -344,6 +345,7 @@ static int cmdReboot(int argc, char** argv) { if (!leaving("reboot", argc, argv)
 
 const Command SYSTEM_COMMANDS[] = {
     {"sys", cmdSys, "sys [memory|processor|devices|graphics|identity [temp|perm|clear]|security|certificates [update]|log|name [NEW]]", "show or change facts about this system", G_SYSTEM},
+    {"power", cmdPower, "power [sleep|light PERCENT]", "battery, lid and brightness of a laptop, and sleeping", G_SYSTEM},
     {"tor", cmdTor, "tor [on|off|new|ip|status|rotate each|MINUTES|off]", "send everything through Tor (`tor help` lists more)", G_NET},
     {"wifi", cmdWifi, "wifi [scan|connect NAME [PASSPHRASE]|disconnect]", "show, find and join wireless networks", G_NET},
     {"pkg", cmdPkg, "pkg install NAME... | remove NAME... | search WORD | list | update", "get programs made for Linux: gcc, python3, rust and thousands more", G_SYSTEM},

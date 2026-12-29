@@ -76,6 +76,7 @@ uint32_t keyboardPolledScancodes();
 uint32_t keyboardIrqScancodes();
 uint32_t timerTicks();
 uint32_t timerMillis();
+void timerSlow(bool on); // 20 interrupts a second instead of 1000, while the computer sleeps
 void pitSleepMs(uint32_t ms);
 
 // One-time probe (run after interrupts are enabled) that checks whether the PIT

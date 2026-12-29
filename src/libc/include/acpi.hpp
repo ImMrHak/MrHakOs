@@ -16,6 +16,9 @@ struct AcpiPlan {
 };
 // Shows the tables with the firmware's programs (DSDT and SSDTs).
 void acpiTables(void (*look)(const uint8_t* table, uint32_t size));
+struct AcpiPorts { bool wide; uint8_t eventSize, line; uint16_t eventA, eventB, controlA; uintptr_t lock; uint64_t pciSpace; }; // wide: numbers of 64 bits; pciSpace: 0 if unknown
+bool acpiPorts(AcpiPorts& ports);
+bool acpiTakeOver();                    // from now on we look after buttons, lid and battery; false: it stays with the firmware
 void acpiPlan(AcpiPlan& plan);
 void acpiPowerOff(const AcpiPlan& plan); // returns if the machine did not switch off
 void acpiReset(const AcpiPlan& plan);    // returns if there is no reset register
@@ -23,6 +26,7 @@ void acpiReset(const AcpiPlan& plan);    // returns if there is no reset registe
 // Newer machines may have no working PIT. Then the timer in the CPU delivers
 // the 1000 interrupts a second instead. False if that did not work either.
 bool cpuTimerStart();
+bool cpuTimerSlow(uint32_t ms);  // an interrupt every so many milliseconds; false: this timer is not in use
 void cpuTimerDone();            // end of its interrupt; does nothing if it is not in use
 
 #endif

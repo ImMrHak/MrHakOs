@@ -48,6 +48,40 @@ void acpiInit(uintptr_t mbi) {
     Serial::writeString(g_fadt ? "[acpi] tables found\n" : "[acpi] no fixed table\n");
 }
 
+static const uint8_t* programs();
+bool acpiPorts(AcpiPorts& p) {
+    p = {};
+    const uint8_t* dsdt = programs();
+    if (!g_fadt || !dsdt) return false;
+    const uint32_t len = get32(g_fadt + 4);
+    p.wide = dsdt[8] >= 2;
+    if (!(len >= 116 && get32(g_fadt + 112) & 1u << 20)) { // not the kind without these registers
+        p.eventA = static_cast<uint16_t>(get32(g_fadt + 56));
+        p.eventB = static_cast<uint16_t>(get32(g_fadt + 60));
+        p.eventSize = g_fadt[88];
+        p.line = g_fadt[46];
+        p.controlA = static_cast<uint16_t>(get32(g_fadt + 64));
+    }
+    const uint8_t* facs = at(get32(g_fadt + 36));
+    if (!facs && len >= 140) facs = at(get64(g_fadt + 132));
+    if (facs && !memcmp(facs, "FACS", 4)) p.lock = reinterpret_cast<uintptr_t>(facs + 16);
+    if (g_list) for (uint32_t i = 36, step = g_listWide ? 8 : 4; i + step <= get32(g_list + 4); i += step) {
+        const uint8_t* t = at(g_listWide ? get64(g_list + i) : get32(g_list + i));
+        if (t && !memcmp(t, "MCFG", 4) && get32(t + 4) >= 60 && !t[52] && !t[53] && !t[54]) p.pciSpace = get64(t + 44); // segment 0, from bus 0
+    }
+    return true;
+}
+bool acpiTakeOver() {
+    AcpiPorts p;
+    if (!acpiPorts(p) || !p.controlA || inw(p.controlA) & 1) return true; // nothing to take, or done already
+    const uint16_t smi = static_cast<uint16_t>(get32(g_fadt + 48));
+    if (!smi || !g_fadt[52]) return true;
+    outb(smi, g_fadt[52]);
+    for (uint32_t t = timerMillis(); !(inw(p.controlA) & 1);) { if (timerMillis() - t > 3000) return false; cpuRelax(); }
+    Serial::writeString("[acpi] taken over from the firmware\n");
+    return true;
+}
+
 static const uint8_t* programs() { // the DSDT
     if (!g_fadt) return nullptr;
     return get32(g_fadt + 4) >= 148 && get64(g_fadt + 140) ? at(get64(g_fadt + 140)) : at(get32(g_fadt + 40));
@@ -130,6 +164,7 @@ void acpiReset(const AcpiPlan& plan) {
 // The timer in the CPU (local APIC)
 // ---------------------------------------------------------------------------
 static bool g_apic = false, g_x2 = false;
+static uint32_t g_perMs = 0;
 static uintptr_t g_apicBase = 0;
 static uint32_t readApic(uint32_t reg) {
     if (!g_x2) return *reinterpret_cast<volatile uint32_t*>(g_apicBase + reg);
@@ -141,6 +176,7 @@ static void writeApic(uint32_t reg, uint32_t v) {
     if (g_x2) asm volatile("wrmsr" :: "c"(0x800 + reg / 16), "a"(v), "d"(0));
     else *reinterpret_cast<volatile uint32_t*>(g_apicBase + reg) = v;
 }
+bool cpuTimerSlow(uint32_t ms) { if (g_apic) writeApic(0x380, g_perMs * ms); return g_apic; }
 void cpuTimerDone() { if (g_apic) writeApic(0xB0, 0); }
 
 // Wait about 20 ms by a clock that needs no interrupts.
@@ -178,6 +214,7 @@ bool cpuTimerStart() {
     if (!wait20ms()) return false;
     uint32_t perMs = (0xFFFFFFFF - readApic(0x390)) / 20;
     if (perMs < 10) return false;
+    g_perMs = perMs;
     g_apic = true;
     writeApic(0x320, 1u << 17 | 0x20); // periodic, the PIT's interrupt number
     writeApic(0x380, perMs);

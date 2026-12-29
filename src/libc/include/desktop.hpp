@@ -26,6 +26,7 @@ void deskViewEnd();
 void deskBrowser(const char* url, bool direct = false); // a new tab in the browser window; direct: without Tor
 bool deskWebTab();                  // this program runs in such a tab
 extern char* g_browserStart;        // what a new browser opens first; it frees it
+void deskOff();                     // as if somebody chose "Switch off": saves first
 void deskGoodbye(const char* text); // the last screen
 void systemOff() __attribute__((noreturn)); // system.cpp: these two with their sound, and memory is erased
 void restartNow() __attribute__((noreturn));

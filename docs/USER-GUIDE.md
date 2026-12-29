@@ -216,12 +216,21 @@ Open **Settings** from the dock, the menu or a right click on the desktop.
 | Network | see the connection, open the Wi-Fi list, encrypted name lookups |
 | Privacy | Tor for everything, a new identity at every start or always the same |
 | Mouse | speed of the pointer, left and right swapped, press and hold for the menu |
+| Power | brightness, battery, what closing the lid and the power button do |
 | Date and time | time zone |
 | Your account | set or change the password, lock the screen |
 | Programs | install languages and tools |
 | About | version, processor, memory, screen |
 
-Settings last until you switch off, like everything else.
+Settings last until you switch off, like everything else, unless you [keep your files](#keep-your-files).
+
+### Battery, brightness and sleep
+
+- The bar shows the battery of a laptop. A click opens a panel with the time that is left and the brightness. Warnings come at 15, 7 and 3 percent.
+- **Brightness:** the panel, Settings, Power, `power light 60`, the Windows key with `+` or `-`, and on many laptops the keys made for it.
+- **Sleep:** close the lid, or choose it at the power sign or with `power sleep`. The screen goes dark and locks, the processor rests. Opening the lid, a key, the mouse or the power button wakes it. Memory and devices stay on, so it needs more power than the deep sleep of other systems. When the battery is nearly empty, it saves what you keep and switches off.
+- **The power button** saves, erases memory and switches off, like the menu. Settings, Power, can change that.
+- `power` tells what was found. If the computer misbehaves, `mrhakos.noacpi` on the `multiboot2` line (the safe start has it) leaves the firmware alone.
 
 The **Task manager** (dock, or Ctrl+Shift+Esc) shows processor, memory and network over time and lists what is running. Click a heading to sort, choose a task, and press **End task** or Del. Tasks of the system itself cannot be ended.
 

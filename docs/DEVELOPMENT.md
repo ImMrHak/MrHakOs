@@ -85,7 +85,7 @@ MrHakOS 14.1  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
-`make run32-net` and `make run64-net` include a network card. At boot the system only asks the local network for an address. To skip that too, add `mrhakos.nonet` to the GRUB `multiboot2` line. `mrhakos.nousb` leaves the USB controllers alone, `mrhakos.nogpu` the graphics card, `mrhakos.nopad` the touchpad's own language and the I2C buses, `mrhakos.nokeep` the encrypted storage.
+`make run32-net` and `make run64-net` include a network card. At boot the system only asks the local network for an address. To skip that too, add `mrhakos.nonet` to the GRUB `multiboot2` line. `mrhakos.nousb` leaves the USB controllers alone, `mrhakos.nogpu` the graphics card, `mrhakos.nopad` the touchpad's own language and the I2C buses, `mrhakos.nokeep` the encrypted storage, `mrhakos.noacpi` the firmware's programs (battery, lid, sleep).
 
 ## Build System
 
@@ -228,6 +228,7 @@ MrHakOS/
         ├── h264.cpp, aac.cpp, player.cpp  # Video, sound, and films as a whole
         ├── sound.cpp, play.cpp      # Intel HD Audio; the commands volume and play
         ├── chime.cpp, motion.cpp    # The system sounds; pictures on the move
+        ├── power.cpp, aml.cpp      # Battery, lid, brightness, sleep; interpreter for the firmware's programs
         ├── keep.cpp, argon2.cpp    # Encrypted storage, and the key from a password
         ├── settings.cpp            # The user's choices and known Wi-Fi networks, as files
         ├── gpu.cpp                  # Graphics cards; the driver for Intel
@@ -350,6 +351,8 @@ Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` secti
 `desktop.cpp` runs in its own task: welcome page, login screen, Wi-Fi panel (scanning and joining run in a task called `wifi`), wallpaper, bar, dock, windows, menus and dialogs. `files.cpp` holds the folders: icons, selection, renaming, copy and paste, drag and drop, and the trash (`~/.local/share/Trash`). `ui.cpp` draws the shapes, letters and icons that both use. The picture is put together in memory and only the changed part goes to the screen. File actions run as the normal user, never as root.
 
 Graphics cards: every card shows the framebuffer the firmware set up, and the processor mixes the pictures with SSE2 (`motion.cpp`, the only part of the desktop that may use those registers). `gpu.cpp` finds the cards and has a driver for the graphics built into Intel processors of generations 8 and 9 (about 2014 to 2020), written after Intel's public Programmer's Reference Manuals: the blitter copies finished pictures to the screen while the processor computes the next one (`Vga::send`). It is used only after it has copied test pictures in memory without a mistake; if it ever stops answering, the processor draws again. It has been tested against a software model of the engine, not yet on a real card. Cards of AMD and NVIDIA need signed programs of their makers and have no driver. `sys graphics` shows what is used and how long a picture takes.
+
+Laptops: `aml.cpp` runs the programs in the firmware's tables (ACPI Machine Language) and touches the machine only through an `AmlDoor`, so it can be built and tested as a normal program. It was compared with `acpiexec` on the public tables of 150 laptops: 98 of 100 answers are the same, and the others we looked at are repairs `acpiexec` makes to wrong tables, or memory that two regions share. `power.cpp` is a task that asks for battery, charger, lid and buttons by turns; no ACPI interrupt is used, and only this task may call the interpreter. Sleep (`sleepNow`) blackens the screen, slows the clock to 20 interrupts a second (`timerSlow`) and rests the processor with MWAIT. The sleep state S3 is not used: afterwards the graphics card would have to be started from nothing. The embedded controller and the brightness registers of Intel graphics have not been tried on real hardware.
 
 Touchpads: `touchMoved` in `touch.cpp` gets the places of all fingers in hundredths of a millimetre and makes movements, clicks and gestures of them; it does not know what kind of pad they come from. Pads at the PS/2 port are asked at the start whether they are from Synaptics or Elan (versions 3 and 4, after the description in the Linux documentation) and then send packets of six bytes. `touch_i2c.cpp` looks at the I2C controllers of Intel chipsets (slots 15, 16, 17 and 19 of bus 0), takes the address of the pad from the firmware's tables or tries the usual ones, reads its HID descriptor and switches it to finger mode. It asks for reports by itself, because the interrupt line differs from laptop to laptop. All of this was tested against models of the pads and of the controller, not yet on a real one.
 
