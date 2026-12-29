@@ -577,7 +577,7 @@ static void drawField(Surface& s, const Clip& outer, const Item& k, int x, int y
     if (is("checkbox") || is("radio")) {
         bool round = is("radio"), on = f && f->checked;
         int r = round ? k.w / 2 : 3;
-        drawBox(s, outer, x, y, k.w, k.h, r, on || focus ? FOCUS : 0xFF767F8C);
+        drawBox(s, outer, x, y, k.w, k.h, r, on || (focus && !n->style->noRing) ? FOCUS : 0xFF767F8C);
         if (on && !round) {
             for (int i = 0; i < k.w * 2; i++) { // a tick
                 int px = x + k.w / 4 + i / 4, py = y + k.h / 2 + (i < k.w / 2 ? i / 4 : k.w / 8 - (i - k.w / 2) / 4);
@@ -682,7 +682,7 @@ void paintPage(const Page& p, Surface& s, int left, int top, const Clip& view, c
             case I_BORDER: {
                 uint32_t color[4];
                 for (int q = 0; q < 4; q++) color[q] = faded(k.node->style ? k.node->style->borderColor[q] : GREYS[q], k.alpha);
-                drawBorder(s, c, x, y, k.w, k.h, k.radius, k.edge, color); if (k.node == focus && !k.node->framed) { const uint32_t f[4] = {FOCUS, FOCUS, FOCUS, FOCUS}; const uint8_t e[4] = {2, 2, 2, 2}; drawBorder(s, c, x, y, k.w, k.h, k.radius, e, f); } break; }
+                drawBorder(s, c, x, y, k.w, k.h, k.radius, k.edge, color); if (k.node == focus && !k.node->framed && !k.node->style->noRing) { const uint32_t f[4] = {FOCUS, FOCUS, FOCUS, FOCUS}; const uint8_t e[4] = {2, 2, 2, 2}; drawBorder(s, c, x, y, k.w, k.h, k.radius, e, f); } break; }
             case I_TEXT: {
                 if (p.find && *p.find) {
                     size_t n = strlen(p.find);
@@ -713,6 +713,6 @@ void paintPage(const Page& p, Surface& s, int left, int top, const Clip& view, c
                 break;
             default: break;
         }
-        if (k.node == focus && k.kind == I_TEXT && k.node) fillRect(s, c, x, y + k.h - 1, k.w, 2, FOCUS);
+        if (k.node == focus && k.kind == I_TEXT && k.node && !(k.node->style && k.node->style->noRing)) fillRect(s, c, x, y + k.h - 1, k.w, 2, FOCUS);
     }
 }

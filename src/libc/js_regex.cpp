@@ -143,6 +143,7 @@ struct Maker {
         if (is("Hex_Digit", "ASCII_Hex_Digit") || is("AHex", "Hex")) { static const Range C[] = {{'0', '9'}, {'A', 'F'}, {'a', 'f'}}; putAll(s, C, not_); return; }
         for (auto& q : SCRIPTS) if (strcmp(v, q.name) == 0) { putAll(s, q.r, not_); return; }
         // Not known in detail: matches nothing, which serves pages better than an error.
+        if (v != name) return;
         if (k > 1 && name[0] >= 'A' && name[0] <= 'Z' && (v != name || k == 2 || (name[0] == 'E' && name[1] == 'm') || name[0] == 'R' || is("Math", "Dash") || is("Diacritic", "Ideographic") || is("Pattern_Syntax", "Pattern_White_Space") || is("Case_Ignorable", "Grapheme_Extend") || is("Grapheme_Base", "Variation_Selector") || is("Quotation_Mark", "Sentence_Terminal") || is("Changes_When_Lowercased", "Changes_When_Uppercased") || is("Unified_Ideograph", "Join_Control") || is("Assigned", "Co"))) { if (not_) put(s, 0, 0x10FFFF); return; }
         bad("unknown property");
     }
@@ -380,7 +381,7 @@ struct Maker {
             re.steps[k++] = {static_cast<uint8_t>(greedy ? R_SPLIT : R_SPLITL), 0, 1, 0, end, 0, 0};
             re.steps[k++] = {R_MARK, 0, 1, 0, mark, 0, 0};
             re.steps[k++] = {R_CLEAR, 0, 1, 0, static_cast<uint32_t>(first), static_cast<uint32_t>(re.groups), 0};
-            re.steps[end - 1] = {R_MOVED, 0, 1, 0, mark, most == 1 ? end : from, 0};
+            re.steps[end - 1] = {R_MOVED, 0, 1, 0, mark, most == 1 ? end : from, most == 1};
         }
         re.stepN = end;
     }
@@ -401,7 +402,7 @@ static void settle(Regex& re) {
         Step& s = re.steps[i];
         if ((s.op == R_SPLIT || s.op == R_SPLITL || s.op == R_NEXT) && s.x > i && s.x <= re.stepN && re.steps[s.x - 1].op == R_MOVED && i + 1 < re.stepN && re.steps[i + 1].op == R_MARK && re.steps[i + 1].x == re.steps[s.x - 1].x) {
             Step& m = re.steps[s.x - 1];
-            if (m.y != 0xFFFFFFFF && !(s.op != R_NEXT && m.neg == 0 && m.z == 1)) m.y = i;
+            m.y = s.op != R_NEXT && m.z == 1 ? s.x : i; // z: at most once, so on it goes behind the loop
         }
     }
 }

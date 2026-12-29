@@ -39,6 +39,7 @@ void Page::release() {
     clips.release();
     wraps.release();
     hosts.release();
+    rooms.release();
     shadows.release();
     slotted.release();
     givers.release();

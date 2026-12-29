@@ -273,7 +273,7 @@ class SVGElement extends Element {}
 const dataName = k => 'data-' + String(k).replace(/[A-Z]/g, c => '-' + c.toLowerCase());
 const dataOf = e => new Proxy({}, {
     getPrototypeOf: () => G.DOMStringMap.prototype,
-    get: (_, k) => typeof k === 'string' ? e.getAttribute(dataName(k)) ?? undefined : undefined, set: (_, k, v) => { e.setAttribute(dataName(k), v); return true; }, has: (_, k) => typeof k === 'string' && e.hasAttribute(dataName(k)),
+    get: (_, k) => (typeof k === 'string' ? e.getAttribute(dataName(k)) : null) ?? Reflect.get(G.DOMStringMap.prototype, k), set: (_, k, v) => { e.setAttribute(dataName(k), v); return true; }, has: (_, k) => typeof k === 'string' && e.hasAttribute(dataName(k)),
     deleteProperty: (_, k) => { e.removeAttribute(dataName(k)); return true; }, ownKeys: () => e.getAttributeNames().filter(n => n.startsWith('data-')).map(n => camel(n.slice(5))),
     getOwnPropertyDescriptor: (_, k) => typeof k === 'string' && e.hasAttribute(dataName(k)) ? { value: e.getAttribute(dataName(k)), writable: true, enumerable: true, configurable: true } : undefined
 });
@@ -494,7 +494,31 @@ class ImageData {
         this.colorSpace = 'srgb';
     }
 }
-class DOMMatrix { constructor() { Object.assign(this, { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, m11: 1, m12: 0, m21: 0, m22: 1, m41: 0, m42: 0, is2D: true, isIdentity: true }); } translate() { return this; } scale() { return this; } multiply() { return this; } inverse() { return this; } rotate() { return this; } toString() { return 'matrix(1, 0, 0, 1, 0, 0)'; } }
+class DOMMatrix { // only what lies in a plane
+    constructor(v) {
+        let l = [1, 0, 0, 1, 0, 0];
+        if (typeof v === 'string') { const m = /^\s*matrix\(([^)]*)\)/.exec(v); if (m) l = m[1].split(',').map(Number); }
+        else if (v && v[Symbol.iterator]) { l = [...v].map(Number); if (l.length === 16) l = [l[0], l[1], l[4], l[5], l[12], l[13]]; }
+        [this.a, this.b, this.c, this.d, this.e, this.f] = l;
+    }
+    get m11() { return this.a; } get m12() { return this.b; } get m21() { return this.c; } get m22() { return this.d; } get m41() { return this.e; } get m42() { return this.f; } get m33() { return 1; } get m44() { return 1; }
+    get is2D() { return true; } get isIdentity() { return String(this) === 'matrix(1, 0, 0, 1, 0, 0)'; }
+    static fromMatrix(m = {}) { return new DOMMatrix([m.a ?? m.m11 ?? 1, m.b ?? m.m12 ?? 0, m.c ?? m.m21 ?? 0, m.d ?? m.m22 ?? 1, m.e ?? m.m41 ?? 0, m.f ?? m.m42 ?? 0]); }
+    static fromFloat32Array(l) { return new DOMMatrix(l); } static fromFloat64Array(l) { return new DOMMatrix(l); }
+    #set(l) { [this.a, this.b, this.c, this.d, this.e, this.f] = l; return this; }
+    multiplySelf(o = {}) { const { a, b, c, d, e, f } = this, m = DOMMatrix.fromMatrix(o); return this.#set([a * m.a + c * m.b, b * m.a + d * m.b, a * m.c + c * m.d, b * m.c + d * m.d, a * m.e + c * m.f + e, b * m.e + d * m.f + f]); }
+    preMultiplySelf(o) { return this.#set(Object.values(DOMMatrix.fromMatrix(o).multiplySelf(this))); }
+    translateSelf(x = 0, y = 0) { return this.multiplySelf({ e: x, f: y }); }
+    scaleSelf(x = 1, y = x, z = 1, ox = 0, oy = 0) { return this.translateSelf(ox, oy).multiplySelf({ a: x, d: y }).translateSelf(-ox, -oy); }
+    rotateSelf(x = 0, y, z = y === undefined ? x : 0) { const r = z * Math.PI / 180, c = Math.cos(r), s = Math.sin(r); return this.multiplySelf({ a: c, b: s, c: -s, d: c }); }
+    skewXSelf(x = 0) { return this.multiplySelf({ c: Math.tan(x * Math.PI / 180) }); } skewYSelf(y = 0) { return this.multiplySelf({ b: Math.tan(y * Math.PI / 180) }); }
+    invertSelf() { const { a, b, c, d, e, f } = this, k = a * d - b * c; return this.#set(k ? [d / k, -b / k, -c / k, a / k, (c * f - d * e) / k, (b * e - a * f) / k] : Array(6).fill(NaN)); }
+    inverse() { return DOMMatrix.fromMatrix(this).invertSelf(); } flipX() { return this.scale(-1, 1); } flipY() { return this.scale(1, -1); }
+    transformPoint(p = {}) { const { x = 0, y = 0, z = 0, w = 1 } = p; return new DOMPoint(this.a * x + this.c * y + this.e * w, this.b * x + this.d * y + this.f * w, z, w); }
+    toFloat64Array() { return new Float64Array([this.a, this.b, 0, 0, this.c, this.d, 0, 0, 0, 0, 1, 0, this.e, this.f, 0, 1]); } toFloat32Array() { return new Float32Array(this.toFloat64Array()); }
+    toString() { return `matrix(${this.a}, ${this.b}, ${this.c}, ${this.d}, ${this.e}, ${this.f})`; } toJSON() { const { a, b, c, d, e, f } = this; return { a, b, c, d, e, f }; }
+}
+for (const k of ['multiply', 'translate', 'scale', 'rotate', 'skewX', 'skewY']) hide(DOMMatrix.prototype, { [k](...l) { return DOMMatrix.fromMatrix(this)[k + 'Self'](...l); } });
 const BLANK = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', blank = () => new Blob([$.latin(atob(BLANK))], { type: 'image/png' });
 element('Canvas', 'canvas', '', { get width() { return parseInt(this.getAttribute('width') ?? 300); }, set width(v) { this.setAttribute('width', v); }, get height() { return parseInt(this.getAttribute('height') ?? 150); }, set height(v) { this.setAttribute('height', v); }, getContext(k) { return k === '2d' ? once(this, 'ctx', () => new CanvasRenderingContext2D(this)) : null; }, toDataURL() { return 'data:image/png;base64,' + BLANK; }, toBlob(f) { later(() => f(blank())); } });
 class OffscreenCanvas extends EventTarget { constructor(w, h) { super(); this.width = w; this.height = h; } getContext(k) { return k === '2d' ? new CanvasRenderingContext2D(this) : null; } convertToBlob() { return Promise.resolve(blank()); } }

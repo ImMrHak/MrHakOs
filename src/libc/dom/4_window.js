@@ -252,17 +252,125 @@ class XMLHttpRequest extends XMLHttpRequestEventTarget {
 }
 handlers(XMLHttpRequest.prototype, 'readystatechange');
 for (const o of [XMLHttpRequest, XMLHttpRequest.prototype]) hide(o, { UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 });
-// Lines that stay open are not supported; pages are told so at once and use something else.
+// Lines that stay open: the connection is held outside, `answer` brings what comes (dom.hpp, DomHost::line).
+const openLine = (what, url, text, code, f) => {
+    const id = ++requestId, end = c => { requests.delete(id); f(-4, c + ' '); };
+    requests.set(id, (kind, words, head, body) => { if (kind === -4) requests.delete(id); f(kind, words, body); });
+    if (!$.line(id, what, url, $.bytes(text), code)) later(() => end(what === 'w' ? 1006 : 0));
+    return id;
+};
 class WebSocket extends EventTarget {
-    readyState = 0; bufferedAmount = 0; extensions = ''; protocol = ''; binaryType = 'blob';
-    constructor(u) { super(); const x = split(u, baseOf()); if (!x) throw oops('SyntaxError', 'this address is malformed'); this.url = join(x); later(() => { if (this.readyState) return; this.readyState = 3; tell(this, 'error'); tell(this, 'close', { code: 1006 }, KINDS.CloseEvent); }, 50); }
-    send() { if (!this.readyState) throw oops('InvalidStateError', 'not connected yet'); } close() { this.readyState = 3; }
+    #id; #url; #state = 0; #protocol = ''; #type = 'blob';
+    constructor(u, p = []) {
+        super();
+        const x = split(u, baseOf()), list = typeof p === 'object' && p ? [...p].map(String) : [String(p)];
+        if (!x || !/^(wss?|https?):$/.test(x.protocol) || x.hash) throw oops('SyntaxError', 'this is no address of a web socket');
+        if (list.some((k, i) => !/^[!#$%&'*+.^_`|~\w-]+$/.test(k) || list.indexOf(k) !== i)) throw oops('SyntaxError', 'these protocols are not valid');
+        this.#url = join(x).replace(/^http/, 'ws');
+        this.#id = openLine('w', this.#url.replace(/^ws/, 'http'), list.join(', '), 0, (kind, words, body) => {
+            if (kind === -1) {
+                if (words && !list.includes(words)) { $.line(this.#id, 'g'); this.#end(1006, ''); return; }
+                if (this.#state) return;
+                this.#state = 1; this.#protocol = words; tell(this, 'open');
+            } else if (kind === -4) { const [, c, why] = /^(\d+) ([^]*)$/.exec(words); this.#end(+c, why); }
+            else if (this.#state === 1 || this.#state === 2) tell(this, 'message', { data: kind === -2 ? $.string(body) : this.#type === 'blob' ? new Blob([body]) : body.buffer, origin: originOf(split(this.#url)) }, MessageEvent);
+        });
+    }
+    #end(code, reason) { if (this.#state === 3) return; this.#state = 3; if (code === 1006) tell(this, 'error'); tell(this, 'close', { code, reason, wasClean: code !== 1006 }, KINDS.CloseEvent); }
+    get url() { return this.#url; } get readyState() { return this.#state; } get protocol() { return this.#protocol; } get extensions() { return ''; }
+    get bufferedAmount() { return $.line(this.#id, 'n'); } get binaryType() { return this.#type; } set binaryType(t) { if (t === 'blob' || t === 'arraybuffer') this.#type = t; }
+    send(v) {
+        if (!this.#state) throw oops('InvalidStateError', 'not connected yet');
+        if (this.#state > 1) return;
+        const b = v instanceof Blob ? blobBytes(v) : bytesOf(v);
+        $.line(this.#id, b ? 'b' : 't', '', b || $.bytes(String(v)));
+    }
+    close(code, reason = '') {
+        if (code !== undefined && (code = +code) !== 1000 && !(code >= 3000 && code < 5000)) throw oops('InvalidAccessError', 'this code is not for pages');
+        const why = $.bytes(String(reason));
+        if (why.length > 123) throw oops('SyntaxError', 'this reason is too long');
+        if (this.#state > 1) return;
+        if (!this.#state) { this.#state = 2; $.line(this.#id, 'g'); requests.delete(this.#id); later(() => this.#end(1006, '')); return; }
+        this.#state = 2; $.line(this.#id, 'c', '', why, code ?? (why.length ? 1000 : 0));
+    }
 }
 handlers(WebSocket.prototype, 'open message error close');
 for (const o of [WebSocket, WebSocket.prototype]) hide(o, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
-class EventSource extends EventTarget { readyState = 0; withCredentials = false; constructor(u) { super(); this.url = full(u); later(() => { this.readyState = 2; tell(this, 'error'); }, 50); } close() { this.readyState = 2; } }
+class EventSource extends EventTarget {
+    #id = 0; #url; #state = 0; #cookies; #last = ''; #wait = 3000;
+    constructor(u, o) { super(); const x = split(u, baseOf()); if (!x) throw oops('SyntaxError', 'this address is malformed'); this.#url = join(x); this.#cookies = !!(o && o.withCredentials); this.#go(); }
+    #go() {
+        const d = new TextDecoder();
+        let rest = '', data = [], type = '';
+        this.#id = openLine('e', this.#url, '', this.#cookies ? 1 : 0, (kind, words, body) => {
+            if (this.#state === 2) return;
+            if (kind === -1) { this.#state = 1; tell(this, 'open'); return; }
+            if (kind === -4) {
+                if (words[0] === '1') this.#state = 2; else { this.#state = 0; later(() => { if (this.#state !== 2) this.#go(); }, this.#wait); }
+                tell(this, 'error');
+                return;
+            }
+            const text = rest + d.decode(body, { stream: true }), whole = text.endsWith('\r') ? text.slice(0, -1) : text, lines = whole.split(/\r\n|\n|\r/);
+            rest = lines.pop() + text.slice(whole.length);
+            for (const l of lines) {
+                if (!l) {
+                    if (data.length) tell(this, type || 'message', { data: data.join('\n'), lastEventId: this.#last, origin: originOf(split(this.#url)) }, MessageEvent);
+                    data = []; type = '';
+                    if (this.#state === 2) return;
+                    continue;
+                }
+                const m = /^([^:]*)(?:: ?)?([^]*)$/.exec(l);
+                if (m[1] === 'data') data.push(m[2]); else if (m[1] === 'event') type = m[2]; else if (m[1] === 'id') this.#last = m[2]; else if (m[1] === 'retry' && /^\d+$/.test(m[2])) this.#wait = Math.min(+m[2], 6e5);
+            }
+        });
+    }
+    get url() { return this.#url; } get readyState() { return this.#state; } get withCredentials() { return this.#cookies; }
+    close() { this.#state = 2; $.line(this.#id, 'g'); requests.delete(this.#id); }
+}
+for (const o of [EventSource, EventSource.prototype]) hide(o, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
 handlers(EventSource.prototype, 'open message error');
-class Worker extends EventTarget { constructor() { super(); later(() => tell(this, 'error', { message: 'workers are not supported' }, ErrorEvent)); } postMessage() {} terminate() {} }
+// A worker is a page of its own that nobody sees (wantFrame), without a document. A script that wants
+// others at once (importScripts) is started anew when they are here, as long as nothing came from it.
+const WORKER = $.me[3][0] === '\x01', BEFORE = new Set(Reflect.ownKeys(G)), crew = new Map(); // by the number of its page
+let mailWorker;
+const WORKERS = Object.keys(KINDS).join(' ') + ' DOMException EventTarget URL URLSearchParams Blob File FileReader FileList FormData Headers Request Response fetch XMLHttpRequest XMLHttpRequestUpload XMLHttpRequestEventTarget AbortController AbortSignal ReadableStream WritableStream TransformStream TextDecoderStream TextEncoderStream TextEncoder TextDecoder atob btoa structuredClone WebSocket EventSource Worker MessageChannel MessagePort BroadcastChannel Crypto SubtleCrypto CryptoKey ImageData OffscreenCanvas Performance PerformanceObserver PerformanceEntry DOMRect DOMMatrix DOMPoint FontFace createImageBitmap CountQueuingStrategy ByteLengthQueuingStrategy webkitURL indexedDB IDBKeyRange IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBTransaction IDBCursor IDBCursorWithValue IDBIndex IDBObjectStore IDBDatabase IDBFactory scheduler TaskScheduler';
+class Worker extends EventTarget {
+    #e = null; #id = 0; #url; #type; #name; #books = {}; #sent = []; #up = false; #heard = false; #end = false;
+    static {
+        mailWorker = (w, kind, text) => {
+            if (kind === 'up') w.#up = true;
+            else if (kind === 'say') { w.#heard = true; w.#sent.length = 0; const [data, ports] = unpack(text, w.#id); tell(w, 'message', { data, ports }, MessageEvent); }
+            else if (kind === 'end') w.terminate();
+            else if (kind === 'need' && !w.#heard) { const u = text; w.#stop(); w.#fetch(u, () => w.#start()); }
+            else if (kind === 'err') { const [message, filename, lineno] = JSON.parse(text); tell(w, 'error', { message, filename, lineno, cancelable: true }, ErrorEvent); }
+        };
+    }
+    constructor(u, o) {
+        super();
+        const x = split(u, baseOf());
+        if (!x) throw oops('SyntaxError', 'this address is malformed');
+        this.#url = join(x); this.#type = o && o.type === 'module' ? 'module' : 'classic'; this.#name = String((o && o.name) || '');
+        if (!/^(blob|data):$/.test(x.protocol) && originOf(x) !== originOf(here)) throw oops('SecurityError', 'a worker has to come from the same site');
+        this.#fetch(this.#url, () => this.#start());
+    }
+    #fetch(u, then) {
+        const done = bytes => { if (this.#end) return; if (!bytes) { tell(this, 'error', { message: 'The script ' + u + ' did not load' }, ErrorEvent); return; } this.#books[u] = $.string(bytes); then(); };
+        if (/^(blob|data):/.test(u)) readLocal(u).then(r => done(r.bytes), () => done(null)); else send(true, u, 'GET', '', null, false, (status, last, head, body) => done(status > 199 && status < 300 ? body : null));
+    }
+    #start() {
+        const e = this.#e = $.element('iframe'), base = /^(blob|data):/.test(this.#url) ? join(baseOf()) : this.#url;
+        e.setAttribute('name', '\x01' + this.#name);
+        this.#id = -$.frame(e, '\x01<base href="' + base.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '">');
+        if (this.#id <= 0) { this.#e = null; tell(this, 'error', { message: 'too many workers' }, ErrorEvent); return; }
+        crew.set(this.#id, this);
+        $.post(this.#id, JSON.stringify([this.#url, this.#type, this.#books]), '*', 'W:code');
+        for (const t of this.#sent) $.post(this.#id, t, '*', 'W:say');
+        if (this.#heard) this.#sent.length = 0;
+    }
+    #stop() { if (this.#e) { crew.delete(this.#id); $.frame(this.#e, '\x02'); this.#e = null; } }
+    postMessage(v, o) { if (this.#end) return; const t = pack(v, [...listOf(o)], this.#id); if (this.#e) $.post(this.#id, t, '*', 'W:say'); if (!this.#heard) this.#sent.push(t); }
+    terminate() { this.#end = true; this.#stop(); }
+}
 handlers(Worker.prototype, 'message messageerror error');
 let tie, lend, borrow; // lend: this port lives on in another page, and here only passes things on; borrow: such a one from there
 const listOf = o => Array.isArray(o) ? o : (o && o.transfer) || [];
@@ -365,6 +473,7 @@ const windowOf = id => {
     return w;
 };
 const mailed = (from, origin, text, port) => {
+    if (port.startsWith('W:')) { if (WORKER && from === $.me[1]) workerMail(port.slice(2), text); else if (crew.has(from)) mailWorker(crew.get(from), port.slice(2), text); return; }
     if (port) { const f = lent.get(port); if (f) f(...unpack(text, from)); return; }
     const [data, ports] = unpack(text, from);
     tell(G, 'message', { data, origin, source: windowOf(from), ports }, MessageEvent);
@@ -610,8 +719,58 @@ hide(Performance.prototype, {
     getEntries() { return marks.slice(); }, getEntriesByName(n) { return marks.filter(m => m.name === n); }, getEntriesByType(t) { return t === 'navigation' ? [{ name: join(here), entryType: 'navigation', type: 'navigate', startTime: 0, duration: 0, responseStart: 0, domInteractive: 0, domContentLoadedEventEnd: 0, loadEventEnd: 0, activationStart: 0, redirectCount: 0, transferSize: 0, toJSON() { return {}; } }] : marks.filter(m => m.entryType === t); }
 });
 getters(Performance.prototype, { timeOrigin: () => begunAt, timing: () => TIMING, navigation: () => ({ type: 0, redirectCount: 0 }), eventCounts: () => new Map() });
-hide(SubtleCrypto.prototype, { async digest(a, b) { const n = String((a && a.name) || a).toUpperCase(), r = $.digest(n, bytesOf(b)); if (!r) throw oops('NotSupportedError', n + ' is not supported'); return r.buffer; } });
-for (const k of ['encrypt', 'decrypt', 'sign', 'verify', 'generateKey', 'importKey', 'exportKey', 'deriveBits', 'deriveKey', 'wrapKey', 'unwrapKey']) hide(SubtleCrypto.prototype, { [k]: () => refuse('NotSupportedError') });
+class CryptoKey { constructor() { illegal(); } }
+tag(CryptoKey, 'CryptoKey');
+const secrets = new WeakMap(), cannot = t => { throw oops('NotSupportedError', t + ' is not supported'); }, copyBytes = b => new Uint8Array(bytesOf(b)); // not the page's own piece of memory
+const algo = a => { const o = typeof a === 'string' ? { name: a } : { ...a }; o.name = String(o.name).toUpperCase(); if (o.hash) o.hash = { name: String(o.hash.name || o.hash).toUpperCase() }; return o; };
+const makeKey = (bytes, algorithm, extractable, usages) => { const k = Object.create(CryptoKey.prototype); getters(k, { type: () => 'secret', extractable: () => extractable, algorithm: () => algorithm, usages: () => usages }); secrets.set(k, bytes); return k; };
+const useKey = (k, name, use) => { const b = secrets.get(k); if (!b) throw new TypeError('a key was expected'); if ((name && k.algorithm.name !== name) || !k.usages.includes(use)) throw oops('InvalidAccessError', 'this key is not for that'); return b; };
+const mac = (hash, key, data) => $.secret('hmac', hash, false, key, null, data, null, 0, 0) || cannot(hash);
+const AES = { 'AES-GCM': 'gcm', 'AES-CBC': 'cbc', 'AES-CTR': 'ctr' }, aes = (a, key, data, undo) => {
+    const kind = AES[a.name] || cannot(a.name), bits = a.tagLength ?? 128;
+    return $.secret(kind, '', undo, key, bytesOf(kind === 'ctr' ? a.counter : a.iv), bytesOf(data), a.additionalData ? bytesOf(a.additionalData) : null, kind === 'ctr' ? a.length : bits / 8, 0) || (() => { throw oops('OperationError', 'this did not work'); })();
+};
+const lengthOf = a => a.name in AES || a.name === 'AES-KW' ? a.length : a.name === 'HMAC' ? a.length || (/384|512/.test(a.hash.name) ? 1024 : 512) : null;
+const url64 = b => btoa($.latin(b)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+const derive = (a, key, bits) => {
+    if (!bits && bits !== 0 || bits % 8) throw oops('OperationError', 'this length does not work');
+    const n = bits / 8, salt = copyBytes(a.salt || new Uint8Array(0));
+    if (a.name === 'PBKDF2') return $.secret('pbkdf2', a.hash.name, false, key, salt, null, null, a.iterations, n) || (() => { throw oops('OperationError', 'this did not work'); })();
+    if (a.name !== 'HKDF') cannot(a.name);
+    const info = bytesOf(a.info || new Uint8Array(0)), prk = mac(a.hash.name, salt, key), out = new Uint8Array(n);
+    let last = new Uint8Array(0);
+    for (let at = 0, i = 1; at < n; at += last.length, i++) { const t = new Uint8Array(last.length + info.length + 1); t.set(last); t.set(info, last.length); t[t.length - 1] = i; last = mac(a.hash.name, prk, t); out.set(last.subarray(0, n - at), at); }
+    return out;
+};
+hide(SubtleCrypto.prototype, {
+    async digest(a, b) { const n = String((a && a.name) || a).toUpperCase(), r = $.digest(n, bytesOf(b)); if (!r) cannot(n); return r.buffer; },
+    async importKey(form, data, a, extractable, uses) {
+        a = algo(a);
+        if (!(a.name in AES) && !['HMAC', 'PBKDF2', 'HKDF'].includes(a.name)) cannot(a.name);
+        if (form !== 'raw' && form !== 'jwk') cannot(form);
+        const b = form === 'raw' ? copyBytes(data) : $.latin(atob(String(data.k).replace(/-/g, '+').replace(/_/g, '/')));
+        if (a.name in AES && ![16, 24, 32].includes(b.length)) throw oops('DataError', 'this key has a wrong length');
+        const kind = a.name === 'HMAC' ? { name: a.name, hash: a.hash, length: b.length * 8 } : a.name in AES ? { name: a.name, length: b.length * 8 } : { name: a.name };
+        return makeKey(b, kind, !!extractable, [...uses]);
+    },
+    async exportKey(form, k) {
+        const b = secrets.get(k);
+        if (!b) throw new TypeError('a key was expected');
+        if (!k.extractable) throw oops('InvalidAccessError', 'this key may not be taken out');
+        if (form === 'raw') return new Uint8Array(b).buffer;
+        if (form !== 'jwk') cannot(form);
+        const n = k.algorithm.name;
+        return { kty: 'oct', k: url64(b), alg: n === 'HMAC' ? 'HS' + k.algorithm.hash.name.slice(4) : 'A' + b.length * 8 + n.slice(4), key_ops: [...k.usages], ext: true };
+    },
+    async generateKey(a, extractable, uses) { a = algo(a); const bits = lengthOf(a); if (!bits) cannot(a.name); return this.importKey('raw', $.random(new Uint8Array(bits / 8)), a, extractable, uses); },
+    async encrypt(a, k, data) { a = algo(a); return aes(a, useKey(k, a.name, 'encrypt'), data, false).buffer; }, async decrypt(a, k, data) { a = algo(a); return aes(a, useKey(k, a.name, 'decrypt'), data, true).buffer; },
+    async sign(a, k, data) { a = algo(a); if (a.name !== 'HMAC') cannot(a.name); const b = useKey(k, 'HMAC', 'sign'); return mac(k.algorithm.hash.name, b, bytesOf(data)).buffer; },
+    async verify(a, k, sum, data) { a = algo(a); if (a.name !== 'HMAC') cannot(a.name); const b = useKey(k, 'HMAC', 'verify'), r = mac(k.algorithm.hash.name, b, bytesOf(data)), s = bytesOf(sum); let d = r.length ^ s.length; for (let i = 0; i < r.length; i++) d |= r[i] ^ s[i]; return !d; },
+    async deriveBits(a, k, bits) { a = algo(a); return derive(a, useKey(k, a.name, 'deriveBits'), bits).buffer; },
+    async deriveKey(a, k, to, extractable, uses) { a = algo(a); to = algo(to); return this.importKey('raw', derive(a, useKey(k, a.name, 'deriveKey'), lengthOf(to) || 256), to, extractable, uses); },
+    async wrapKey(form, k, by, a) { const v = await this.exportKey(form, k); a = algo(a); return aes(a, useKey(by, a.name, 'wrapKey'), form === 'jwk' ? new TextEncoder().encode(JSON.stringify(v)) : v, false).buffer; },
+    async unwrapKey(form, data, by, a, to, extractable, uses) { a = algo(a); const v = aes(a, useKey(by, a.name, 'unwrapKey'), data, true); return this.importKey(form, form === 'jwk' ? JSON.parse(new TextDecoder().decode(v)) : v, to, extractable, uses); }
+});
 const subtle = new SubtleCrypto(HOLDS);
 getters(Crypto.prototype, { subtle: () => subtle });
 hide(Crypto.prototype, {
@@ -637,6 +796,244 @@ const CSS = {
     supports: (p, v) => v !== undefined ? known(String(p)) : !/selector\(/.test(p) && [...String(p).matchAll(/\(\s*([a-z-]+)\s*:/g)].every(m => known(m[1])), px: v => ({ value: v, unit: 'px' }), registerProperty: nothing
 };
 
+// ---- IndexedDB: only in memory, and gone with the page ----
+const rankOf = k => typeof k === 'number' ? 1 : k instanceof Date ? 2 : typeof k === 'string' ? 3 : k instanceof ArrayBuffer ? 4 : 5;
+const cmpKeys = (a, b) => {
+    const r = rankOf(a), q = rankOf(b);
+    if (r !== q) return r < q ? -1 : 1;
+    if (r < 4) return a < b ? -1 : a > b ? 1 : 0;
+    const x = r === 4 ? new Uint8Array(a) : a, y = r === 4 ? new Uint8Array(b) : b;
+    for (let i = 0; i < x.length && i < y.length; i++) { const c = r === 4 ? x[i] - y[i] : cmpKeys(x[i], y[i]); if (c) return c < 0 ? -1 : 1; }
+    return Math.sign(x.length - y.length);
+};
+const keyOr = (k, deep = 0) => { // a copy of a valid key; undefined: it is none
+    if (typeof k === 'string' || (typeof k === 'number' && k === k)) return k;
+    if (k instanceof Date) return isNaN(k) ? undefined : new Date(+k);
+    if (k instanceof ArrayBuffer || ArrayBuffer.isView(k)) return copyBytes(k).buffer;
+    if (!Array.isArray(k) || deep > 50) return undefined;
+    const a = k.map(x => keyOr(x, deep + 1));
+    return a.includes(undefined) ? undefined : a;
+};
+const goodKey = k => { const v = keyOr(k); if (v === undefined) throw oops('DataError', 'this is no valid key'); return v; };
+const along = (v, path) => { if (Array.isArray(path)) { const a = path.map(p => along(v, p)); return a.includes(undefined) ? undefined : a; } if (path === '') return v; for (const p of path.split('.')) { if (v == null) return undefined; v = v[p]; } return v; };
+class IDBKeyRange {
+    constructor(k, a, b, c, d) { if (k !== HOLDS) illegal(); getters(this, { lower: () => a, upper: () => b, lowerOpen: () => c, upperOpen: () => d }); }
+    includes(k) { k = goodKey(k); const { lower: a, upper: b } = this; if (a !== undefined) { const c = cmpKeys(k, a); if (c < 0 || (!c && this.lowerOpen)) return false; } if (b !== undefined) { const c = cmpKeys(k, b); if (c > 0 || (!c && this.upperOpen)) return false; } return true; }
+    static only(k) { k = goodKey(k); return new IDBKeyRange(HOLDS, k, k, false, false); }
+    static lowerBound(k, open) { return new IDBKeyRange(HOLDS, goodKey(k), undefined, !!open, true); } static upperBound(k, open) { return new IDBKeyRange(HOLDS, undefined, goodKey(k), true, !!open); }
+    static bound(a, b, c, d) { a = goodKey(a); b = goodKey(b); const o = cmpKeys(a, b); if (o > 0 || (!o && (c || d))) throw oops('DataError', 'this range holds nothing'); return new IDBKeyRange(HOLDS, a, b, !!c, !!d); }
+}
+const rangeOf = q => q == null ? null : q instanceof IDBKeyRange ? q : IDBKeyRange.only(q), mustRange = q => { if (q == null) throw oops('DataError', 'a key was expected'); return rangeOf(q); };
+// Lists are sorted by key k, then by the key p of the record.
+const placeIn = (l, k, p) => { let a = 0, b = l.length; while (a < b) { const m = (a + b) >> 1, c = cmpKeys(l[m].k, k) || (p === undefined ? 0 : cmpKeys(l[m].p, p)); if (c < 0) a = m + 1; else b = m; } return a; };
+const inRange = (l, r) => { const out = []; for (let i = r && r.lower !== undefined ? placeIn(l, r.lower) : 0; i < l.length; i++) { const e = l[i]; if (r && !r.includes(e.k)) { if (r.upper !== undefined && cmpKeys(e.k, r.upper) >= 0) break; continue; } out.push(e); } return out; };
+const nameList = o => { const a = Object.keys(o).sort(); a.contains = n => a.includes(String(n)); a.item = i => a[i] ?? null; return a; };
+const DBS = new Map(), hidden_ = new WeakMap(), of_ = o => hidden_.get(o);
+class IDBRequest extends EventTarget { constructor(k) { super(); if (k !== HOLDS) illegal(); hidden_.set(this, { state: 'pending', error: null, source: null, tx: null }); } }
+getters(IDBRequest.prototype, { readyState() { return of_(this).state; }, error() { return of_(this).error; }, source() { return of_(this).source; }, transaction() { return of_(this).tx; }, result() { const r = of_(this); if (r.state === 'pending') throw oops('InvalidStateError', 'this is not done yet'); return r.result; } });
+class IDBOpenDBRequest extends IDBRequest {} handlers(IDBRequest.prototype, 'success error'); handlers(IDBOpenDBRequest.prototype, 'blocked upgradeneeded');
+const settleAsk = (q, result, error) => { const r = of_(q); r.state = 'done'; r.result = error ? undefined : result; r.error = error || null; };
+class IDBVersionChangeEvent extends Event { #o; constructor(t, i) { super(t, i); this.#o = i || {}; } get oldVersion() { return this.#o.oldVersion || 0; } get newVersion() { return this.#o.newVersion ?? null; } }
+class IDBTransaction extends EventTarget {
+    constructor(k, db, scope, mode) { super(); if (k !== HOLDS) illegal(); hidden_.set(this, { db, scope, mode, todo: [], undo: [], done: false, error: null, stores: {}, live: false }); }
+    objectStore(n) { const t = of_(this); n = String(n); if (t.done) throw oops('InvalidStateError', 'this is over'); if (!t.scope.includes(n) || !of_(t.db).base.stores[n]) throw oops('NotFoundError', 'there is no store ' + n); return t.stores[n] ||= new IDBObjectStore(HOLDS, this, of_(t.db).base.stores[n]); }
+    abort() { const t = of_(this); if (t.done) throw oops('InvalidStateError', 'this is over'); abortTx(this, null); }
+    commit() {}
+}
+getters(IDBTransaction.prototype, { db() { return of_(this).db; }, mode() { return of_(this).mode; }, error() { return of_(this).error; }, durability: () => 'relaxed', objectStoreNames() { const o = {}; for (const n of of_(this).scope) o[n] = 1; return nameList(o); } });
+handlers(IDBTransaction.prototype, 'complete error abort');
+const finishTx = (tx, type) => { const t = of_(tx), base = of_(t.db).base; t.done = true; later(() => { tell(tx, type); if (t.after) t.after(type); base.queue.splice(base.queue.indexOf(tx), 1); runTx(base); }); };
+const abortTx = (tx, error) => {
+    const t = of_(tx);
+    if (t.done) return;
+    t.error = error;
+    while (t.undo.length) t.undo.pop()();
+    for (const { q } of t.todo.splice(0)) { settleAsk(q, undefined, oops('AbortError', 'the transaction was given up')); later(() => tell(q, 'error', { bubbles: true, cancelable: true })); }
+    finishTx(tx, 'abort');
+};
+const runTx = base => {
+    const tx = base.queue[0], t = tx && of_(tx);
+    if (!t || t.live || t.done) return;
+    t.live = true;
+    const step = () => {
+        t.live = false;
+        if (t.done) return;
+        const one = t.todo.shift();
+        if (!one) return finishTx(tx, 'complete');
+        t.live = true;
+        let bad = null;
+        try { settleAsk(one.q, one.f()); } catch (e) { bad = e; settleAsk(one.q, undefined, e); }
+        if (!bad) tell(one.q, 'success');
+        else { t.error = bad; const calm = !tell(one.q, 'error', { bubbles: true, cancelable: true }), calm2 = !tell(tx, 'error', { cancelable: true }); tell(t.db, 'error'); if (!calm && !calm2) return abortTx(tx, bad); t.error = null; }
+        let hops = 0; // what the page waits for with promises may ask for more: give it some turns before this counts as over
+        const next = () => { if (t.todo.length) step(); else if (hops++ < 4) Promise.resolve().then(next); else later(step); };
+        Promise.resolve().then(next);
+    };
+    later(step);
+};
+const ask = (tx, source, f, q = new IDBRequest(HOLDS)) => { const t = of_(tx); if (t.done) throw oops('TransactionInactiveError', 'this transaction is over'); Object.assign(of_(q), { state: 'pending', source, tx }); t.todo.push({ q, f }); runTx(of_(t.db).base); return q; };
+const writes = o => { const t = of_(of_(o).tx); if (t.mode === 'readonly') throw oops('ReadOnlyError', 'this transaction only reads'); if (t.done) throw oops('TransactionInactiveError', 'this transaction is over'); };
+const indexKeys = (ix, v) => { const k = along(v, ix.path); if (ix.multi && Array.isArray(k)) { const l = []; for (const x of k) { const y = keyOr(x); if (y !== undefined && !l.some(z => !cmpKeys(z, y))) l.push(y); } return l; } const y = keyOr(k); return y === undefined ? [] : [y]; };
+const takeOut = (s, e, undo) => { s.list.splice(placeIn(s.list, e.k), 1); for (const ix of Object.values(s.indexes)) for (const k of indexKeys(ix, e.v)) { const i = placeIn(ix.list, k, e.p); if (ix.list[i] && !cmpKeys(ix.list[i].p, e.p)) ix.list.splice(i, 1); } if (undo) undo.push(() => insert(s, e)); };
+const insert = (s, e, undo) => {
+    for (const ix of Object.values(s.indexes)) if (ix.unique) for (const k of indexKeys(ix, e.v)) { const o = ix.list[placeIn(ix.list, k)]; if (o && !cmpKeys(o.k, k)) throw oops('ConstraintError', 'the index ' + ix.name + ' has this already'); }
+    s.list.splice(placeIn(s.list, e.k), 0, e);
+    for (const ix of Object.values(s.indexes)) for (const k of indexKeys(ix, e.v)) ix.list.splice(placeIn(ix.list, k, e.p), 0, { k, p: e.p, r: e });
+    if (undo) undo.push(() => takeOut(s, e));
+};
+const valueIn = e => structuredClone((e.r || e).v);
+const store = (o, v, k, fresh) => {
+    const { s, tx } = of_(o);
+    writes(o);
+    v = structuredClone(v);
+    if (s.path !== null) { if (k !== undefined) throw oops('DataError', 'the key is in the value'); k = along(v, s.path); }
+    if (k !== undefined) k = goodKey(k); else if (!s.auto) throw oops('DataError', 'a key is missing');
+    return ask(tx, o, () => {
+        const undo = of_(tx).undo;
+        if (k === undefined) { k = s.next++; if (s.path !== null) { const l = s.path.split('.'), end = l.pop(); let at = v; for (const p of l) at = at[p] ??= {}; at[end] = k; } } else if (s.auto && typeof k === 'number' && k >= s.next) s.next = Math.floor(k) + 1;
+        const old = s.list[placeIn(s.list, k)], same = old && !cmpKeys(old.k, k);
+        if (same && fresh) throw oops('ConstraintError', 'this key is taken');
+        if (same) takeOut(s, old, undo);
+        insert(s, { k, p: k, v }, undo);
+        return k;
+    });
+};
+const readers = {
+    get(q) { const o = of_(this), r = mustRange(q); return ask(o.tx, this, () => { const e = inRange(o.l.list, r)[0]; return e && valueIn(e); }); },
+    getKey(q) { const o = of_(this), r = mustRange(q); return ask(o.tx, this, () => { const e = inRange(o.l.list, r)[0]; return e && e.p; }); },
+    getAll(q, n) { const o = of_(this), r = rangeOf(q); return ask(o.tx, this, () => inRange(o.l.list, r).slice(0, n || undefined).map(valueIn)); },
+    getAllKeys(q, n) { const o = of_(this), r = rangeOf(q); return ask(o.tx, this, () => inRange(o.l.list, r).slice(0, n || undefined).map(e => e.p)); },
+    count(q) { const o = of_(this), r = rangeOf(q); return ask(o.tx, this, () => r ? inRange(o.l.list, r).length : o.l.list.length); },
+    openCursor(q, way) { return openCursor(this, q, way, true); }, openKeyCursor(q, way) { return openCursor(this, q, way, false); }
+};
+class IDBCursor { constructor(k) { if (k !== HOLDS) illegal(); }
+    #go(n, k, p) { const c = of_(this); if (!c.at || c.busy) throw oops('InvalidStateError', 'there is nothing to go on from'); c.busy = true; ask(of_(c.source).tx, c.source, () => c.step(n, k, p), c.q); }
+    continue(k) { this.#go(1, k === undefined ? k : goodKey(k)); } continuePrimaryKey(k, p) { this.#go(1, goodKey(k), goodKey(p)); } advance(n) { if (!(n > 0)) throw new TypeError('a number above 0 was expected'); this.#go(n); }
+    #store() { const c = of_(this), o = of_(c.source); return o.s ? c.source : o.of; }
+    update(v) { const c = of_(this), o = this.#store(); return store(o, v, of_(o).s.path === null ? c.at.p : undefined); } delete() { return this.#store().delete(of_(this).at.p); }
+}
+class IDBCursorWithValue extends IDBCursor { get value() { const c = of_(this); return c.v; } }
+getters(IDBCursor.prototype, { source() { return of_(this).source; }, direction() { return of_(this).way; }, key() { return of_(this).at?.k; }, primaryKey() { return of_(this).at?.p; }, request() { return of_(this).q; } });
+const openCursor = (source, q, way = 'next', values) => {
+    const o = of_(source), r = rangeOf(q), back = way.startsWith('prev'), once = way.endsWith('unique'), cur = new (values ? IDBCursorWithValue : IDBCursor)(HOLDS), c = { source, way, at: null };
+    hidden_.set(cur, c);
+    c.step = (n, k, p) => {
+        c.busy = false;
+        const l = o.l.list, d = back ? -1 : 1;
+        for (; n > 0; n--) {
+            let i = c.at ? placeIn(l, c.at.k, c.at.p) : back ? l.length - 1 : r && r.lower !== undefined ? placeIn(l, r.lower) : 0;
+            const was = c.at;
+            if (was && back) i--; else if (was && l[i] && !cmpKeys(l[i].k, was.k) && !cmpKeys(l[i].p, was.p)) i++;
+            for (; l[i]; i += d) { const e = l[i]; if (r && !r.includes(e.k)) continue; if (was && once && !cmpKeys(e.k, was.k)) continue; if (k !== undefined) { const x = cmpKeys(e.k, k) * d; if (x < 0 || (!x && p !== undefined && cmpKeys(e.p, p) * d < 0)) continue; } break; }
+            if (back && once && l[i]) while (l[i - 1] && !cmpKeys(l[i - 1].k, l[i].k)) i--;
+            c.at = l[i] || null;
+            if (!c.at) return null;
+        }
+        if (values) c.v = valueIn(c.at);
+        return cur;
+    };
+    return c.q = ask(o.tx, source, () => c.step(1));
+};
+class IDBIndex { constructor(k, of, l) { if (k !== HOLDS) illegal(); hidden_.set(this, { of, l, tx: of_(of).tx }); } get objectStore() { return of_(this).of; } get multiEntry() { return of_(this).l.multi; } get unique() { return of_(this).l.unique; } }
+class IDBObjectStore {
+    constructor(k, tx, s) { if (k !== HOLDS) illegal(); hidden_.set(this, { tx, s, l: s, indexes: {} }); }
+    put(v, k) { return store(this, v, k, false); } add(v, k) { return store(this, v, k, true); }
+    delete(q) { writes(this); const { s, tx } = of_(this), r = mustRange(q); return ask(tx, this, () => { for (const e of inRange(s.list, r)) takeOut(s, e, of_(tx).undo); }); }
+    clear() { writes(this); const { s, tx } = of_(this); return ask(tx, this, () => { const was = s.list, l = Object.values(s.indexes).map(ix => [ix, ix.list]); s.list = []; for (const [ix] of l) ix.list = []; of_(tx).undo.push(() => { s.list = was; for (const [ix, x] of l) ix.list = x; }); }); }
+    index(n) { const o = of_(this), ix = o.s.indexes[n]; if (!ix) throw oops('NotFoundError', 'there is no index ' + n); return o.indexes[n] ||= new IDBIndex(HOLDS, this, ix); }
+    createIndex(n, path, o) {
+        const { s, tx } = of_(this);
+        n = String(n);
+        if (of_(tx).mode !== 'versionchange') throw oops('InvalidStateError', 'only while the version changes');
+        if (s.indexes[n]) throw oops('ConstraintError', 'this index exists');
+        const ix = { name: n, path: Array.isArray(path) ? path.map(String) : String(path), unique: !!(o && o.unique), multi: !!(o && o.multiEntry), list: [] };
+        for (const e of s.list) for (const k of indexKeys(ix, e.v)) ix.list.splice(placeIn(ix.list, k, e.p), 0, { k, p: e.p, r: e });
+        s.indexes[n] = ix;
+        of_(tx).undo.push(() => delete s.indexes[n]);
+        return this.index(n);
+    }
+    deleteIndex(n) { const { s, tx } = of_(this), was = s.indexes[n]; if (!was) throw oops('NotFoundError', 'there is no index ' + n); delete s.indexes[n]; of_(tx).undo.push(() => { s.indexes[n] = was; }); }
+}
+getters(IDBIndex.prototype, { name() { return of_(this).l.name; }, keyPath() { return of_(this).l.path; } });
+getters(IDBObjectStore.prototype, { name() { return of_(this).s.name; }, keyPath() { return of_(this).s.path; }, autoIncrement() { return of_(this).s.auto; }, transaction() { return of_(this).tx; }, indexNames() { return nameList(of_(this).s.indexes); } });
+hide(IDBIndex.prototype, readers); hide(IDBObjectStore.prototype, readers);
+const startTx = (db, scope, mode) => { const tx = new IDBTransaction(HOLDS, db, scope, mode), base = of_(db).base; base.queue.push(tx); if (mode !== 'versionchange') later(() => runTx(base)); return tx; };
+class IDBDatabase extends EventTarget {
+    constructor(k, base) { super(); if (k !== HOLDS) illegal(); hidden_.set(this, { base, closed: false, change: null }); }
+    close() { const d = of_(this); d.closed = true; d.base.open.delete(this); }
+    transaction(scope, mode = 'readonly') {
+        const d = of_(this), l = [...new Set(typeof scope === 'string' ? [scope] : [...scope].map(String))];
+        if (d.closed || d.change) throw oops('InvalidStateError', 'this is closed, or its version changes');
+        if (!l.length) throw oops('InvalidAccessError', 'a store was expected');
+        for (const n of l) if (!d.base.stores[n]) throw oops('NotFoundError', 'there is no store ' + n);
+        if (mode !== 'readonly' && mode !== 'readwrite') throw new TypeError('there is no mode ' + mode);
+        return startTx(this, l, mode);
+    }
+    createObjectStore(n, o) {
+        const d = of_(this), stores = d.base.stores, path = o && o.keyPath != null ? (Array.isArray(o.keyPath) ? o.keyPath.map(String) : String(o.keyPath)) : null;
+        n = String(n);
+        if (!d.change) throw oops('InvalidStateError', 'only while the version changes');
+        if (stores[n]) throw oops('ConstraintError', 'this store exists');
+        stores[n] = { name: n, path, auto: !!(o && o.autoIncrement), next: 1, list: [], indexes: {} };
+        const t = of_(d.change); t.scope.push(n); t.undo.push(() => delete stores[n]);
+        return d.change.objectStore(n);
+    }
+    deleteObjectStore(n) { const d = of_(this), was = d.base.stores[n]; if (!d.change) throw oops('InvalidStateError', 'only while the version changes'); if (!was) throw oops('NotFoundError', 'there is no store ' + n); delete d.base.stores[n]; const t = of_(d.change); delete t.stores[n]; t.undo.push(() => { d.base.stores[n] = was; }); }
+}
+getters(IDBDatabase.prototype, { name() { return of_(this).base.name; }, version() { return of_(this).base.version; }, objectStoreNames() { return nameList(of_(this).base.stores); } });
+handlers(IDBDatabase.prototype, 'abort close error versionchange');
+const whenFree = (base, f) => { if (base.queue.length) later(() => whenFree(base, f), 5); else f(); };
+class IDBFactory {
+    constructor(k) { if (k !== HOLDS) illegal(); }
+    open(name, version) {
+        if (version !== undefined && !(version >= 1)) throw new TypeError('this is no version');
+        const q = new IDBOpenDBRequest(HOLDS);
+        name = String(name);
+        later(() => {
+            let base = DBS.get(name);
+            if (!base) DBS.set(name, base = { name, version: 0, stores: {}, queue: [], open: new Set() });
+            whenFree(base, () => {
+                const old = base.version, to = version === undefined ? old || 1 : Math.floor(version), db = new IDBDatabase(HOLDS, base), d = of_(db);
+                if (to < old) { settleAsk(q, undefined, oops('VersionError', 'there is a newer version')); return tell(q, 'error', { bubbles: true, cancelable: true }); }
+                if (to === old) { base.open.add(db); settleAsk(q, db); return tell(q, 'success'); }
+                for (const o of base.open) tell(o, 'versionchange', { oldVersion: old, newVersion: to }, IDBVersionChangeEvent);
+                base.version = to; base.open.add(db);
+                const tx = d.change = startTx(db, Object.keys(base.stores), 'versionchange'), t = of_(tx);
+                t.undo.push(() => { base.version = old; });
+                t.after = type => { d.change = null; of_(q).tx = null; if (type === 'complete') tell(q, 'success'); else { if (!old) DBS.delete(name); db.close(); settleAsk(q, undefined, oops('AbortError', 'the version did not change')); tell(q, 'error', { bubbles: true, cancelable: true }); } };
+                settleAsk(q, db); of_(q).tx = tx;
+                tell(q, 'upgradeneeded', { oldVersion: old, newVersion: to }, IDBVersionChangeEvent);
+                runTx(base);
+            });
+        });
+        return q;
+    }
+    deleteDatabase(name) { const q = new IDBOpenDBRequest(HOLDS), base = DBS.get(name = String(name)); later(() => { if (base) for (const o of base.open) tell(o, 'versionchange', { oldVersion: base.version }, IDBVersionChangeEvent); DBS.delete(name); settleAsk(q, undefined); tell(q, 'success', { oldVersion: base ? base.version : 0 }, IDBVersionChangeEvent); }); return q; }
+    async databases() { return [...DBS.values()].filter(b => b.version).map(b => ({ name: b.name, version: b.version })); } cmp(a, b) { return cmpKeys(goodKey(a), goodKey(b)); }
+}
+const STORES = { IDBKeyRange, IDBRequest, IDBOpenDBRequest, IDBVersionChangeEvent, IDBTransaction, IDBCursor, IDBCursorWithValue, IDBIndex, IDBObjectStore, IDBDatabase, IDBFactory };
+for (const n in STORES) tag(STORES[n], n);
+const indexedDB = new IDBFactory(HOLDS);
+hide(G, { ...STORES }); getters(G, { indexedDB: () => indexedDB });
+
+// ---- Things that this computer does not give to pages, and some small ones ----
+class MediaMetadata { constructor(o) { Object.assign(this, { title: '', artist: '', album: '', artwork: [] }, o); } }
+class MediaSession {} class MediaStream extends EventTarget { active = false; id = ''; getTracks() { return []; } getAudioTracks() { return []; } getVideoTracks() { return []; } } class MediaStreamTrack extends EventTarget { constructor() { super(); illegal(); } }
+class MediaDevices extends EventTarget { async enumerateDevices() { return []; } getUserMedia() { return refuse(); } getDisplayMedia() { return refuse(); } getSupportedConstraints() { return {}; } } handlers(MediaDevices.prototype, 'devicechange');
+class Geolocation { getCurrentPosition(ok, no) { if (no) later(() => no({ code: 1, message: 'User denied geolocation', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 })); } watchPosition(ok, no) { this.getCurrentPosition(ok, no); return 1; } clearWatch() {} }
+class Notification extends EventTarget { constructor(t) { super(); this.title = String(t); later(() => tell(this, 'error')); } close() {} static get permission() { return 'denied'; } static async requestPermission(f) { if (f) f('denied'); return 'denied'; } } handlers(Notification.prototype, 'click close error show');
+class CredentialsContainer { async get() { return null; } create() { return refuse(); } async store() {} async preventSilentAccess() {} }
+class TaskScheduler { postTask(f, o) { return new Promise((ok, no) => { const s = o && o.signal; if (s && s.aborted) return no(s.reason); const id = later(() => { try { ok(f()); } catch (e) { no(e); } }, (o && o.delay) || 0); if (s) s.addEventListener('abort', () => { stop(id); no(s.reason); }); }); } yield() { return new Promise(ok => later(ok)); } }
+const DEVICES = new MediaDevices(), PLACE = new Geolocation(), KEYS = new CredentialsContainer(), PLANS = new TaskScheduler();
+getters(Navigator.prototype, { mediaDevices: () => DEVICES, geolocation: () => PLACE, credentials: () => KEYS });
+hide(Navigator.prototype, { requestMediaKeySystemAccess: () => refuse('NotSupportedError') }); // no copy protection here
+hide(G, { MediaMetadata, MediaSession, MediaStream, MediaStreamTrack, MediaDevices, Geolocation, CredentialsContainer, TaskScheduler, IdleDeadline: class IdleDeadline {} }); if (!WORKER) hide(G, { Notification });
+both(G, 'scheduler', () => PLANS, nothing);
+hide(RegExp, { escape: t => String(t).replace(/[\\^$.*+?()[\]{}|\/]/g, '\\$&').replace(/^[a-z\d]/i, c => '\\x' + c.charCodeAt(0).toString(16)).replace(/[,\-=<>#&!%:;@~'`"\s]/g, c => c.charCodeAt(0) < 256 ? '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0') : '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) });
+hide(Array, { async fromAsync(l, f, self) { const out = []; if (l != null && (l[Symbol.asyncIterator] || l[Symbol.iterator])) for await (const v of l) out.push(f ? await f.call(self, v, out.length) : v); else for (let i = 0; i < l.length; i++) { const v = await l[i]; out.push(f ? await f.call(self, v, i) : v); } return out; } });
+hide(Uint8Array, { fromBase64(t, o) { t = String(t); if (o && o.alphabet === 'base64url') t = t.replace(/-/g, '+').replace(/_/g, '/'); return $.latin(atob(t)); }, fromHex(t) { if (t.length % 2 || /[^\da-f]/i.test(t)) throw new SyntaxError('this is not hexadecimal'); return Uint8Array.from({ length: t.length / 2 }, (_, i) => parseInt(t.substr(i * 2, 2), 16)); } });
+hide(Uint8Array.prototype, { toBase64(o) { let t = btoa($.latin(this)); if (o && o.alphabet === 'base64url') t = t.replace(/\+/g, '-').replace(/\//g, '_'); return o && o.omitPadding ? t.replace(/=+$/, '') : t; }, toHex() { return [...this].map(x => x.toString(16).padStart(2, '0')).join(''); } });
+
 // ---- The window ----
 class Window extends EventTarget { constructor() { super(); illegal(); } }
 tag(Window, 'Window');
@@ -649,10 +1046,10 @@ for (const [k, c] of Object.entries({ log: 'l', info: 'l', debug: 'd', warn: 'w'
 } }[k];
 Object.assign(con, { groupEnd: nothing, time: nothing, timeEnd: nothing, timeLog: nothing, timeStamp: nothing, count: nothing, countReset: nothing, clear: nothing, profile: nothing, profileEnd: nothing, assert(ok, ...a) { if (!ok) say('e', ['Assertion failed', ...a]); } });
 Object.defineProperty(con, Symbol.toStringTag, { value: 'console', configurable: true });
-Object.defineProperty(G, 'window', { value: G, enumerable: true });
-Object.defineProperty(G, 'top', { value: windowOf($.me[2]), enumerable: true });
-Object.defineProperty(G, 'document', { value: document, enumerable: true });
-Object.defineProperty(G, 'location', { get: () => location, set: v => goTo(v), enumerable: true });
+if (!WORKER) Object.defineProperty(G, 'window', { value: G, enumerable: true });
+if (!WORKER) Object.defineProperty(G, 'top', { value: windowOf($.me[2]), enumerable: true });
+if (!WORKER) Object.defineProperty(G, 'document', { value: document, enumerable: true });
+if (!WORKER) Object.defineProperty(G, 'location', { get: () => location, set: v => goTo(v), enumerable: true });
 const replaceable = names => { for (const k in names) both(G, k, names[k], v => { Object.defineProperty(G, k, { value: v, writable: true, enumerable: true, configurable: true }); }); };
 const VIEW = new EventTarget();
 getters(VIEW, { width: () => $.view()[2], height: () => $.view()[3], scale: () => 1, offsetLeft: () => 0, offsetTop: () => 0, pageLeft: () => $.view()[0], pageTop: () => $.view()[1] });
@@ -668,7 +1065,7 @@ class Path2D {} for (const k of ['addPath', 'moveTo', 'lineTo', 'closePath', 'ar
 hide(G, {
     ...KINDS, ...H, ...SVGS, SVGAnimatedString, SVGAnimatedLength, DOMException, EventTarget, Window, Node, Element, CharacterData, Text, CDATASection, ProcessingInstruction, DocumentType, Comment, DocumentFragment, ShadowRoot, Document, HTMLDocument, XMLDocument, Attr, NamedNodeMap, NodeList, HTMLCollection, HTMLOptionsCollection: HTMLCollection, HTMLFormControlsCollection: HTMLCollection, RadioNodeList: NodeList, DOMTokenList, CSSStyleDeclaration, CSSStyleSheet, StyleSheet: CSSStyleSheet, CSSRule, CSSStyleRule: CSSRule,
     DOMRect, DOMRectReadOnly, DOMMatrix, DOMMatrixReadOnly: DOMMatrix, URL, webkitURL: URL, URLSearchParams, Blob, File, FileReader, FileList: class FileList {}, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestUpload: XMLHttpRequestEventTarget, XMLHttpRequestEventTarget, AbortController, AbortSignal, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, TextEncoder, TextDecoder, atob, btoa, structuredClone, WebSocket, EventSource, Worker, MessageChannel, MessagePort, BroadcastChannel,
-    MutationObserver, WebKitMutationObserver: MutationObserver, MutationRecord: class MutationRecord {}, IntersectionObserver, IntersectionObserverEntry: class IntersectionObserverEntry { get isIntersecting() { return false; } get intersectionRatio() { return 0; } }, ResizeObserver, ResizeObserverEntry: class ResizeObserverEntry {}, PerformanceObserver, Performance, PerformanceEntry: class PerformanceEntry {}, DOMParser, XMLSerializer, TreeWalker, NodeIterator: TreeWalker, NodeFilter, Range, StaticRange: Range, Selection, Storage, Location, History, Navigator, Screen, MediaQueryList, matchMedia, Crypto, SubtleCrypto, CryptoKey: class CryptoKey {}, CustomElementRegistry, CSS,
+    MutationObserver, WebKitMutationObserver: MutationObserver, MutationRecord: class MutationRecord {}, IntersectionObserver, IntersectionObserverEntry: class IntersectionObserverEntry { get isIntersecting() { return false; } get intersectionRatio() { return 0; } }, ResizeObserver, ResizeObserverEntry: class ResizeObserverEntry {}, PerformanceObserver, Performance, PerformanceEntry: class PerformanceEntry {}, DOMParser, XMLSerializer, TreeWalker, NodeIterator: TreeWalker, NodeFilter, Range, StaticRange: Range, Selection, Storage, Location, History, Navigator, Screen, MediaQueryList, matchMedia, Crypto, SubtleCrypto, CryptoKey, CustomElementRegistry, CSS,
     Animation, KeyframeEffect, CanvasRenderingContext2D, ImageData, OffscreenCanvas, Path2D, TimeRanges, MediaSource, SourceBuffer, SourceBufferList, MediaError, FontFace: class FontFace { constructor(f) { this.family = f; this.status = 'loaded'; this.loaded = Promise.resolve(this); } load() { return this.loaded; } },
     Image: maker('Image', 'img', (e, w, h) => { if (w !== undefined) e.width = w; if (h !== undefined) e.height = h; }), Audio: maker('Audio', 'audio', (e, s) => { if (s !== undefined) e.src = s; }), Option: maker('Option', 'option', (e, t = '', v, d, s) => { e.textContent = t; if (v !== undefined) e.value = v; if (d) e.setAttribute('selected', ''); if (s) e.selected = true; }),
     getComputedStyle(e) { if (!$.bag(e) || e.nodeType !== 1) throw new TypeError('an element was expected'); return styleOf(e, n => $.computed(e, n)); }, getSelection: () => selection, scrollTo: scroller(false), scroll: scroller(false), scrollBy: scroller(true),
@@ -695,6 +1092,43 @@ Object.defineProperties(SVGElement.prototype, parts({
     get width() { return { baseVal: { value: parseFloat(this.getAttribute('width')) || 0 } }; }, get height() { return { baseVal: { value: parseFloat(this.getAttribute('height')) || 0 } }; }, get href() { return { baseVal: this.getAttribute('href') || this.getAttribute('xlink:href') || '' }; },
     get className() { const e = this; return { get baseVal() { return e.getAttribute('class') || ''; }, set baseVal(v) { e.setAttribute('class', v); }, get animVal() { return this.baseVal; }, toString() { return this.baseVal; } }; }, set className(v) { this.setAttribute('class', v); }
 }));
+
+// ---- Inside a worker: other names, and the mail with the page that made it ----
+let workerMail = nothing;
+if (WORKER) {
+    const keep = new Set((WORKERS + ' self name location navigator performance crypto console origin isSecureContext crossOriginIsolated onmessage onmessageerror onerror ononline onoffline onlanguagechange onrejectionhandled onunhandledrejection').split(' '));
+    for (const k of Reflect.ownKeys(G)) if (!BEFORE.has(k) && !keep.has(k)) attempt(() => { delete G[k]; });
+    class WorkerGlobalScope extends EventTarget { constructor() { super(); illegal(); } }
+    class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
+    tag(WorkerGlobalScope, 'WorkerGlobalScope'); tag(DedicatedWorkerGlobalScope, 'DedicatedWorkerGlobalScope');
+    Object.setPrototypeOf(G, DedicatedWorkerGlobalScope.prototype);
+    const boss = $.me[1], NEED = hush = {}, out = [];
+    let books = {}, up = false, need = null;
+    const mail = (kind, text) => { if (need !== null) return; if (up) $.post(boss, text, '*', 'W:' + kind); else out.push([kind, text]); };
+    const want = u => { need = u; $.post(boss, u, '*', 'W:need'); };
+    let heard = false;
+    hide(G, {
+        WorkerGlobalScope, DedicatedWorkerGlobalScope, name: $.me[3].slice(1), location: here,
+        postMessage(v, o) { const t = pack(v, [...listOf(o)], boss); heard = true; mail('say', t); }, close() { mail('end', ''); },
+        importScripts(...list) {
+            for (const x of list) {
+                const u = full(x);
+                if (!Object.hasOwn(books, u)) { if (heard) throw oops('NetworkError', 'the script ' + u + ' is not here'); if (need === null) want(u); throw NEED; }
+                $.run(books[u], u, 1);
+            }
+        }
+    });
+    G.addEventListener('error', e => mail('err', JSON.stringify([e.message, e.filename, e.lineno])));
+    workerMail = (kind, text) => {
+        if (need !== null) return;
+        if (kind === 'say') { const [data, ports] = unpack(text, boss); tell(G, 'message', { data, ports }, MessageEvent); return; }
+        const [url, type, all] = JSON.parse(text), ready = () => { if (need !== null) return; up = true; $.post(boss, '', '*', 'W:up'); for (const m of out.splice(0)) mail(...m); };
+        books = all; hide(G, { location: new URL(url) });
+        if (type === 'module') { makeModule(books[url], url).then(m => joined(m)).then(m => $.runModule(m)).then(ready, e => { report(e); ready(); }); return; }
+        try { $.run(books[url], url, 1); } catch (e) { if (need === null) report(e); }
+        ready();
+    };
+}
 
 // ---- What happens outside ----
 const CLASSES = { m: PointerEvent, k: KeyboardEvent, i: InputEvent, f: FocusEvent, e: Event };

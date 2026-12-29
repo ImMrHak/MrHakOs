@@ -322,9 +322,9 @@ Video is H.264 with AAC sound, in MP4, also when a page delivers it in pieces.
 What it cannot do:
 
 - YouTube finds and plays films, but stops them after about 40 seconds, because it wants proof of a browser it knows. Other sites with such checks may refuse as well
-- VP9, AV1, HEVC, Opus and copy-protected video; WebGL, WebSocket, workers
+- VP9, AV1, HEVC, Opus and copy-protected video; WebGL, WebAssembly (Discord needs it), drawings on a canvas, service workers. What pages keep in IndexedDB is gone when the page closes
 - Chinese, Japanese and Korean letters, emoji, and fonts that pages bring with them
-- YouTube turns most Tor addresses away; the browser says so and offers a direct connection. Amazon and IMDb stay blank behind their visitor check, and Twitch shows channels but not its home page
+- YouTube turns most Tor addresses away; the browser says so and offers a direct connection. Twitch shows channels but not its home page, and eBay and the New York Times turn the browser away
 - Onion sites that need a key
 
 Its TLS looks different from Tor Browser's, so an attentive site can tell that you use MrHakOS. Nobody has audited it: if your safety depends on it, use Tor Browser.

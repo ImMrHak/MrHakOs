@@ -707,7 +707,13 @@ static bool roomForElems(Vm& vm, Obj* o, uint32_t n) {
 }
 static bool putElem(Vm& vm, Obj* o, uint32_t i, JsV v) { // a new or existing one, plain
     if (i >= o->elemN) {
-        if (i > o->elemN + 4096 && i > o->elemN * 4) { // far away: beside the names
+        bool far = false;
+        if (i > o->elemN + 1024) { // flags 1, 2, 4 ... 2^30 as names would else take gigabytes
+            uint32_t used = 0;
+            for (uint32_t k = 0; k < o->elemN; k++) used += o->elems[k] != HOLE;
+            far = i / 8 > used + 512;
+        }
+        if (far) { // far away: beside the names
             Prop* p = findProp(o, ofInt(static_cast<int32_t>(i)));
             if (!p) p = addProp(vm, o, ofInt(static_cast<int32_t>(i)));
             if (!p) return false;
@@ -1513,6 +1519,7 @@ static JsV run(Vm& vm, Code* c, Obj* func, JsV self, JsV* args, int argc, JsV ta
             case OP_GETMOD: { JsV v = jsModuleVar(vm, c->source->module, KS(pc)); CHECK; *sp++ = v; pc += 4; break; }
             case OP_BADCONST: { char t[80]; keyText(vm, K(pc), t, sizeof(t)); jsThrow(vm, E_TYPE, "%s is constant", t); FAIL; }
 
+            case OP_GLOBAL: *sp++ = of(vm.global); break;
             case OP_THIS: *sp++ = !func && !(c->flags & FN_MODULE) && self == UNDEF ? of(vm.global) : self; break;
             case OP_CALLEE: *sp++ = of(func); break;
             case OP_NEWTARGET: *sp++ = target; break;
@@ -1738,6 +1745,7 @@ static JsV run(Vm& vm, Code* c, Obj* func, JsV self, JsV* args, int argc, JsV ta
                 f->fn.home = p;
                 jsDefine(vm, f, of(vm.at.prototype_), of(p), 0);
                 jsDefine(vm, p, of(vm.at.constructor_), of(f), P_METHOD);
+                jsDefine(vm, p, privateKey(vm, vm.at.constructor_), of(f), 0); // for super(): a page may change the other one
                 CHECK;
                 sp[-2] = of(f); sp[-1] = of(p);
                 break;
@@ -1791,7 +1799,7 @@ static JsV run(Vm& vm, Code* c, Obj* func, JsV self, JsV* args, int argc, JsV ta
             case OP_NEWSPREAD: { Obj* a = objOf(sp[-1]); JsV r = jsNew(vm, sp[-2], a->elems, static_cast<int>(a->elemN)); CHECK; sp--; sp[-1] = r; break; }
             case OP_SUPERCALL: { // [new.target arguments]
                 Obj* home = func ? func->fn.home : nullptr;
-                JsV cons = home ? jsGet(vm, of(home), of(vm.at.constructor_)) : UNDEF; // the class itself: its prototype object is `home`
+                JsV cons = home ? jsGet(vm, of(home), privateKey(vm, vm.at.constructor_)) : UNDEF; // the class itself: its prototype object is `home`
                 Obj* self_ = isObj(cons) ? objOf(cons) : nullptr;
                 Obj* up = self_ ? jsProtoOf(vm, self_) : nullptr;
                 Obj* a = objOf(sp[-1]);
@@ -1940,6 +1948,16 @@ static JsV run(Vm& vm, Code* c, Obj* func, JsV self, JsV* args, int argc, JsV ta
             case OP_EQ: case OP_NE: { bool r = jsLoose(vm, sp[-2], sp[-1]); CHECK; sp[-2] = ofBool(r == (op == OP_EQ)); sp--; break; }
             case OP_SEQ: case OP_SNE: { bool r = strictly(vm, sp[-2], sp[-1]); sp[-2] = ofBool(r == (op == OP_SEQ)); sp--; break; }
             case OP_IN: { if (!isObj(sp[-1])) { jsThrow(vm, E_TYPE, "the right side of in is not an object"); FAIL; } JsV k = jsKey(vm, sp[-2]); CHECK; bool r = jsHas(vm, objOf(sp[-1]), k); CHECK; sp[-2] = ofBool(r); sp--; break; }
+            case OP_WITH: { // object, name: does the name mean a property of it?
+                Obj* w = jsToObject(vm, sp[-2]);
+                CHECK;
+                const JsV k = jsKey(vm, sp[-1]);
+                bool r = jsHas(vm, w, k);
+                CHECK;
+                if (r) { JsV u = jsGet(vm, of(w), of(vm.sym.unscopables_)); CHECK; if (isObj(u)) { u = jsGet(vm, u, k); CHECK; r = !jsTrue(u); } }
+                sp[-2] = ofBool(r); sp--;
+                break;
+            }
             case OP_INSTANCEOF: { bool r = jsInstance(vm, sp[-2], sp[-1]); CHECK; sp[-2] = ofBool(r); sp--; break; }
             case OP_NEG: { JsV v = jsPrimitive(vm, sp[-1], 1); CHECK; if (isBig(v)) v = jsBigOp(vm, OP_NEG, v, v); else v = ofDouble(-jsNumber(vm, v)); CHECK; sp[-1] = v; break; }
             case OP_PLUS: if (!isNumber(sp[-1])) { double d = jsNumber(vm, sp[-1]); CHECK; sp[-1] = ofDouble(d); } break;

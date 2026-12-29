@@ -14,6 +14,41 @@ const illegal = () => { throw new TypeError('Illegal constructor'); };
 const begun = $.clock(), clock = () => Math.floor(($.clock() - begun) / 16) * 16;
 const HOLDS = {}; // opens constructors that pages may not call
 
+Object.defineProperty(Array.prototype, Symbol.unscopables, { configurable: true, value: Object.assign(Object.create(null), Object.fromEntries('at copyWithin entries fill find findIndex findLast findLastIndex flat flatMap includes keys toReversed toSorted toSpliced values'.split(' ').map(k => [k, true]))) });
+// ---- Languages ----
+const LIKELY = { ar: 'Arab-EG', bg: 'Cyrl-BG', bn: 'Beng-BD', cs: 'Latn-CZ', da: 'Latn-DK', de: 'Latn-DE', el: 'Grek-GR', en: 'Latn-US', es: 'Latn-ES', fa: 'Arab-IR', fi: 'Latn-FI', fr: 'Latn-FR', he: 'Hebr-IL', hi: 'Deva-IN', hu: 'Latn-HU', id: 'Latn-ID', it: 'Latn-IT', ja: 'Jpan-JP', ko: 'Kore-KR', nb: 'Latn-NO', nl: 'Latn-NL', pa: 'Guru-IN', pl: 'Latn-PL', pt: 'Latn-BR', ro: 'Latn-RO', ru: 'Cyrl-RU', sr: 'Cyrl-RS', sv: 'Latn-SE', ta: 'Taml-IN', th: 'Thai-TH', tr: 'Latn-TR', uk: 'Cyrl-UA', ur: 'Arab-PK', vi: 'Latn-VN', zh: 'Hans-CN' };
+class Locale {
+    #p; #u;
+    constructor(tag, options) {
+        if (typeof tag !== 'string' && !(tag && typeof tag === 'object')) throw new TypeError('a language was expected');
+        const o = options || {}, m = /^([a-z]{2,3}|[a-z]{5,8})(?:-([a-z]{4}))?(?:-([a-z]{2}|\d{3}))?((?:-(?:[a-z\d]{5,8}|\d[a-z\d]{3}))*)((?:-[a-z\d](?:-[a-z\d]{2,8})+)*)$/i.exec(String(tag));
+        if (!m) throw new RangeError('this is no language: ' + tag);
+        const script = o.script || m[2], region = o.region || m[3];
+        this.#p = [String(o.language || m[1]).toLowerCase(), script && script[0].toUpperCase() + script.slice(1).toLowerCase(), region && region.toUpperCase(), m[4].slice(1).toLowerCase()];
+        this.#u = {};
+        const ext = /-u((?:-[a-z\d]{2,8})+)/i.exec(m[5]);
+        if (ext) for (const k of ext[1].toLowerCase().matchAll(/-([a-z\d]{2})((?:-[a-z\d]{3,8})*)/g)) this.#u[k[1]] = k[2].slice(1);
+        for (const [k, name] of [['ca', 'calendar'], ['co', 'collation'], ['hc', 'hourCycle'], ['kf', 'caseFirst'], ['kn', 'numeric'], ['nu', 'numberingSystem']]) if (o[name] !== undefined) this.#u[k] = k === 'kn' ? (o[name] ? '' : 'false') : String(o[name]);
+    }
+    get language() { return this.#p[0]; } get script() { return this.#p[1]; } get region() { return this.#p[2]; } get baseName() { return this.#p.filter(x => x).join('-'); }
+    get calendar() { return this.#u.ca; } get collation() { return this.#u.co; } get hourCycle() { return this.#u.hc; } get caseFirst() { return this.#u.kf; } get numberingSystem() { return this.#u.nu; } get numeric() { return this.#u.kn === '' || this.#u.kn === 'true'; }
+    #with(script, region) { const l = new Locale(this.toString()); l.#p[1] = script; l.#p[2] = region; return l; }
+    maximize() {
+        const [l, s, r] = this.#p, [a, b] = (LIKELY[l] || '-').split('-');
+        return this.#with(s || (l === 'zh' && /^(TW|HK|MO)$/.test(r) ? 'Hant' : l === 'pa' && r === 'PK' ? 'Arab' : a) || undefined, r || (l === 'zh' && s === 'Hant' ? 'TW' : l === 'pa' && s === 'Arab' ? 'PK' : b) || undefined);
+    }
+    minimize() {
+        const all = this.maximize().toString();
+        for (const [s, r] of [[], [undefined, this.#p[2]], [this.#p[1], undefined]]) { const l = this.#with(s, r); if (l.maximize().toString() === all) return l; }
+        return this.#with(this.#p[1], this.#p[2]);
+    }
+    toString() { const u = Object.keys(this.#u).sort().map(k => '-' + k + (this.#u[k] ? '-' + this.#u[k] : '')).join(''); return this.baseName + (u && '-u' + u); }
+    getTextInfo() { return { direction: /^(Arab|Hebr|Thaa|Syrc|Nkoo|Adlm)$/.test(this.maximize().script) ? 'rtl' : 'ltr' }; } get textInfo() { return this.getTextInfo(); }
+    getWeekInfo() { const r = this.maximize().region; return { firstDay: /^(US|CA|MX|BR|JP|IL|IN|KR|TW|HK)$/.test(r) ? 7 : /^(EG|AE|DZ|IR|IQ|JO|KW|LY|SY)$/.test(r) ? 6 : 1, weekend: r === 'IR' ? [5] : [6, 7], minimalDays: 1 }; } get weekInfo() { return this.getWeekInfo(); }
+}
+Object.defineProperty(Locale.prototype, Symbol.toStringTag, { value: 'Intl.Locale', configurable: true });
+hide(Intl, { Locale, supportedValuesOf(k) { const v = { calendar: ['gregory', 'iso8601'], collation: ['default'], currency: ['CAD', 'CNY', 'EUR', 'GBP', 'JPY', 'MAD', 'USD'], numberingSystem: ['latn'], timeZone: ['UTC'], unit: ['byte', 'day', 'hour', 'kilobyte', 'meter', 'minute', 'percent', 'second'] }[k]; if (!v) throw new RangeError('this list does not exist'); return v; } });
+
 // ---- Errors ----
 const CODES = { IndexSizeError: 1, HierarchyRequestError: 3, InvalidCharacterError: 5, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, NamespaceError: 14, SecurityError: 18, NetworkError: 19, AbortError: 20, QuotaExceededError: 22, TimeoutError: 23, DataCloneError: 25 };
 class DOMException extends Error {
@@ -97,7 +132,9 @@ kind('SecurityPolicyViolationEvent', Event, {});
 
 const say = (what, words) => $.log(what, words.map(w => typeof w === 'string' ? w : $.show(w)).join(' '));
 let reporting = false;
+let hush; // not worth a word: a worker that starts again
 function report(e, waited) {
+    if (hush && e === hush) return;
     const text = $.show(e), stack = e && typeof e === 'object' && typeof e.stack === 'string' ? e.stack : '';
     say('e', [(waited ? 'Unhandled: ' : '') + text + (stack ? '\n' + stack : '')]);
     if (reporting) return;

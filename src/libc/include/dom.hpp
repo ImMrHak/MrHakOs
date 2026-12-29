@@ -22,6 +22,10 @@ struct DomHost {
     void* owner;
     bool (*send)(void*, const DomAsk&);     // domAnswer() follows; false: refused at once
     void (*cancel)(void*, uint32_t id);
+    // Lines that stay open. what: w a web socket (text: address, data: protocols), e a stream of events (code: with cookies),
+    // t and b send words or bytes, c close (code, data: why), g forget it, n how much waits. 0: no.
+    // domAnswer() tells with a status: -1 open (url: protocol), -2 words, -3 bytes, -4 the end (url: code and why).
+    int (*line)(void*, uint32_t id, char what, const char* text, const uint8_t* data, size_t n, int code);
     void (*go)(void*, DomGo how, const char* url, int by);
     void (*layout)(void*);                  // bring styles and places up to date
     void (*view)(void*, int* out);          // 7, in pixels of the page: scrolled x, y, inner width, height, page width, height; zoom
@@ -38,6 +42,8 @@ struct DomHost {
     int64_t (*now)();                       // milliseconds since 1970
     void (*random)(uint8_t*, uint32_t);
     bool (*digest)(const char* name, const uint8_t* d, size_t n, uint8_t* out, int* size); // SHA-1 and SHA-2; out: 64 bytes
+    // Secrets with a key: hmac, pbkdf2 (iv: the salt, n: rounds), gcm (n: tag's bytes; extra: vouched for as well), cbc, ctr (n: bits that count). False: wrong or not possible.
+    bool (*secret)(const char* what, const char* hash, bool undo, const Buffer& key, const Buffer& iv, const Buffer& data, const Buffer& extra, uint32_t n, uint32_t size, Buffer* out);
     void (*title)(void*, const char*);
     // Pages in pages. Each has a number; scripts of one know the others by it.
     int id, parent, top;

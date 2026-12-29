@@ -21,7 +21,7 @@ enum NodeType : uint8_t {
     N_SEQ, N_SPREAD, N_YIELD, N_AWAIT, N_HOLE, N_PRIVATE, N_HASPRIVATE,
     // Statements
     N_EXPR, N_VAR, N_DECL, N_BLOCK, N_IF, N_FOR, N_FORIN, N_FOROF, N_WHILE, N_DO, N_RETURN, N_BREAK, N_CONTINUE, N_THROW, N_TRY, N_SWITCH, N_CASE,
-    N_LABEL, N_EMPTY, N_FIELD, N_IMPORT, N_EXPORT
+    N_LABEL, N_WITH, N_EMPTY, N_FIELD, N_IMPORT, N_EXPORT
 };
 enum : uint16_t {
     NF_OPTIONAL = 1,            // N_DOT, N_INDEX, N_CALL: ?.
@@ -59,7 +59,7 @@ struct Scope {
     Variable** table;           // by name, once there are many
     int count, buckets;
     uint16_t slots, base;       // slots: captured variables, kept in an Env
-    bool isFunction, isGlobal, isSwitch;
+    bool isFunction, isGlobal, isSwitch, isWith; // isWith: its only variable holds the object
     Node* klass;                // of a class: where its #private names are
     uint32_t id;
 };

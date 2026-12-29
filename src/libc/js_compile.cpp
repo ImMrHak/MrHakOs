@@ -10,8 +10,8 @@ struct Compiler {
     JsArena& arena;
     Parser& p;
     Source* src;
-    Str *sThis, *sTarget, *sArguments, *sDefault, *sResult;
-    bool failed = false;
+    Str *sThis, *sTarget, *sArguments, *sDefault, *sResult, *sWith;
+    bool failed = false, withs = false;
 
     void fail(uint32_t pos, const char* what) { if (failed) return; failed = true; jsThrow(vm, E_SYNTAX, "%s", what); jsSyntaxAt(vm, src, pos); }
     bool deep(uint32_t pos) { if (failed) return true; if (!jsLowStack()) return false; fail(pos, "nested too deeply"); return true; }
@@ -68,7 +68,7 @@ struct Compiler {
             case N_IF: hoist(s, n->b, false); if (n->c) hoist(s, n->c, false); break;
             case N_FOR: if (n->a) hoist(s, n->a, false); hoist(s, n->d, false); break;
             case N_FORIN: case N_FOROF: hoist(s, n->a, false); hoist(s, n->d, false); break;
-            case N_WHILE: case N_DO: hoist(s, n->d, false); break;
+            case N_WHILE: case N_DO: case N_WITH: hoist(s, n->d, false); break;
             case N_TRY: hoist(s, n->a, false); if (n->c) hoist(s, n->c, false); if (n->d) hoist(s, n->d, false); break;
             case N_SWITCH: for (Node* c = n->b; c; c = c->next) hoist(s, c->b, false); break;
             case N_LABEL: hoist(s, n->a, top); break;
@@ -100,6 +100,7 @@ struct Compiler {
         Fn* fn = s->fn;
         for (; s; s = s->up) {
             if (s->isGlobal) return;
+            if (s->isWith && s->fn != fn) s->first->captured = true;
             Variable* v = find(s, name);
             if (!v && name == sArguments && s->isFunction && !(s->fn->flags & (FN_ARROW | FN_SCRIPT | FN_EVAL | FN_MODULE))) v = declare(s, name, V_HIDDEN, 0);
             if (v) { if (s->fn != fn) v->captured = true; return; }
@@ -188,6 +189,14 @@ struct Compiler {
                 if (needsScope(n->a)) { c = scope(s, s->fn); if (!c) return; lexical(c, n->a); }
                 n->sc = c;
                 resolveList(c, n->a);
+                return;
+            }
+            case N_WITH: {
+                resolve(s, n->a);
+                Scope* c = n->sc = scope(s, s->fn);
+                if (!c || !declare(c, sWith, V_HIDDEN, n->pos)) return;
+                c->isWith = withs = true;
+                resolve(c, n->d);
                 return;
             }
             case N_FOR: case N_FORIN: case N_FOROF: {
@@ -318,8 +327,34 @@ struct Compiler {
         }
         return {nullptr, 0};
     }
+    // `with`: the next object, from `s` outwards, that may have this name before a variable does.
+    Scope* within(Scope* s, Str* name) {
+        if (!withs || name == sThis || name == sTarget || name == sDefault || name == sResult) return nullptr;
+        for (; s && !s->isGlobal; s = s->up) { if (s->isWith) return s; if (find(s, name)) return nullptr; }
+        return nullptr;
+    }
+    void object(Scope* s, Scope* w) { // of the `with` scope w
+        int depth = 0;
+        for (; s != w; s = s->up) if (s->slots) depth++;
+        const Variable* v = w->first;
+        if (v->captured) { op(OP_GETENV); half(depth); half(v->slot); } else op16(OP_GETLOC, v->slot);
+    }
+    uint32_t asks(Scope* s, Scope* w, Str* name) { object(s, w); push(of(name)); op(OP_WITH); return jump(OP_JF); }
     static bool checked(const Found& f) { return !f.v->ready && (f.v->kind == V_LET || f.v->kind == V_CONST || f.v->kind == V_CLASS); }
     void get(Scope* s, Str* name, uint32_t pos, bool typeOf = false) {
+        Patch* ends = nullptr;
+        for (Scope* w = within(s, name); w; w = within(w->up, name)) {
+            at(pos);
+            const uint32_t no = asks(s, w, name);
+            object(s, w); op32(OP_GETFIELD, text(name));
+            jumpList(OP_JMP, ends);
+            o->height--;
+            land(no);
+        }
+        getPlain(s, name, pos, typeOf);
+        landAll(ends);
+    }
+    void getPlain(Scope* s, Str* name, uint32_t pos, bool typeOf) {
         Found f = look(s, name);
         at(pos);
         if (!f.v) { op32(typeOf ? OP_GETGLOBU : OP_GETGLOB, text(name)); return; }
@@ -336,6 +371,19 @@ struct Compiler {
         if (f.v->captured) { op(OP_PUTENV); half(f.depth); half(f.v->slot); } else op16(OP_PUTLOC, f.v->slot);
     }
     void put(Scope* s, Str* name, uint32_t pos) {
+        Patch* ends = nullptr;
+        for (Scope* w = within(s, name); w; w = within(w->up, name)) {
+            at(pos);
+            const uint32_t no = asks(s, w, name);
+            object(s, w); op(OP_SWAP); op32(OP_PUTFIELD, text(name)); op(OP_POP);
+            jumpList(OP_JMP, ends);
+            o->height++;
+            land(no);
+        }
+        putPlain(s, name, pos);
+        landAll(ends);
+    }
+    void putPlain(Scope* s, Str* name, uint32_t pos) {
         Found f = look(s, name);
         at(pos);
         if (!f.v) { op32(OP_PUTGLOB, text(name)); return; }
@@ -420,7 +468,7 @@ struct Compiler {
     void assignTo(Scope* s, Node* n, bool declares) {
         if (deep(n->pos)) return;
         switch (n->t) {
-            case N_IDENT: if (declares) { init(s, n->s); if (Variable* v = look(s, n->s).v) if (!inSwitch(s, n->s)) v->ready = true; } else put(s, n->s, n->pos); return;
+            case N_IDENT: if (declares && !(within(s, n->s) && look(s, n->s).v && look(s, n->s).v->kind == V_VAR)) { init(s, n->s); if (Variable* v = look(s, n->s).v) if (!inSwitch(s, n->s)) v->ready = true; } else put(s, n->s, n->pos); return;
             case N_ASSIGN: { // with a default
                 uint32_t have = jump(OP_JDEF); // undefined: goes on without it
                 expr(n->b);
@@ -544,6 +592,21 @@ struct Compiler {
             op(OP_GETMETHODEL);
             return;
         }
+        if (n->t == N_IDENT) if (Scope* w = within(n->sc, n->s)) {
+            Patch* ends = nullptr;
+            for (; w; w = within(w->up, n->s)) {
+                at(n->pos);
+                const uint32_t no = asks(n->sc, w, n->s);
+                object(n->sc, w); op32(OP_GETMETHOD, text(n->s));
+                jumpList(OP_JMP, ends);
+                o->height -= 2;
+                land(no);
+            }
+            getPlain(n->sc, n->s, n->pos, false);
+            op(OP_UNDEF);
+            landAll(ends);
+            return;
+        }
         if (n->t == N_CHAIN) { // (a?.b)()
             Patch* was = chain;
             chain = nullptr;
@@ -563,7 +626,7 @@ struct Compiler {
     void pseudo(Scope* s, Str* name) {
         if (ownThis(s)) get(s, name, o->lastPos);
         else if (name == sTarget) op(OP_UNDEF);
-        else op(OP_THIS);
+        else { while (s->up) s = s->up; op(s->fn->flags & FN_MODULE || o->fn == s->fn ? OP_THIS : OP_GLOBAL); }
     }
     void binary(Node* n) { // a + b + c + ... is as deep as it is long
         int count = 0;
@@ -705,7 +768,7 @@ struct Compiler {
                         if (k->t == N_INDEX) expr(k->b); else push(of(k->s));
                         at(n->pos);
                         op(OP_DELETE);
-                    } else if (k->t == N_IDENT && !look(s, k->s).v) { op(OP_THIS); push(of(k->s)); op(OP_DELETE); }
+                    } else if (k->t == N_IDENT && !look(s, k->s).v) { op(OP_GLOBAL); push(of(k->s)); op(OP_DELETE); }
                     else { expr(k); op(OP_POP); op(OP_TRUE); }
                     if (n->a->t == N_CHAIN) { uint32_t end = jump(OP_JMP); landAll(chain); o->height--; op(OP_TRUE); land(end); chain = was; }
                     return;
@@ -930,6 +993,14 @@ struct Compiler {
                 condition(n->a, false, no);
                 statement(n->b);
                 if (n->c) { uint32_t end = jump(OP_JMP); landAll(no); statement(n->c); land(end); } else landAll(no);
+                return;
+            }
+            case N_WITH: {
+                expr(n->a);
+                const bool env = open(s, nullptr);
+                init(s, sWith);
+                statement(n->d);
+                close(env);
                 return;
             }
             case N_WHILE: {
@@ -1284,7 +1355,7 @@ Code* jsCompile(Vm& vm, Source* source, uint16_t flags) {
     Fn* f = p.program(flags);
     Code* c = nullptr;
     if (f) {
-        Compiler k = {vm, arena, p, source, jsAtom(vm, "%this"), jsAtom(vm, "%target"), jsAtom(vm, "arguments"), jsAtom(vm, "*default*"), nullptr};
+        Compiler k = {vm, arena, p, source, jsAtom(vm, "%this"), jsAtom(vm, "%target"), jsAtom(vm, "arguments"), jsAtom(vm, "*default*"), nullptr, jsAtom(vm, "%with")};
         k.resolveFn(nullptr, f);
         if (!k.failed) c = k.write(f);
     }

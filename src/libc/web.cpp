@@ -85,6 +85,8 @@ struct WebSession {
     char host[256];
     uint16_t port;
     bool https;
+    uint8_t* early;         // came together with the answer to `upgrade`
+    uint32_t earlyLen, earlyAt;
 };
 
 static bool fail(WebResult* r, int code, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
@@ -125,7 +127,7 @@ WebSession* webSessionCreate() {
     return s;
 }
 void webSessionFree(WebSession*& s) {
-    if (s) closeLink(s->link);
+    if (s) { closeLink(s->link); kfree(s->early); }
     kfree(s);
     s = nullptr;
 }
@@ -200,6 +202,23 @@ static uint32_t recvSome(Link& l, uint8_t* out, uint32_t cap, uint32_t timeoutMs
 static bool endedCleanly(const Link& l) {
     if (l.tls) return l.tls->closedCleanly();
     return l.stream ? torModeEnded(l.stream) : l.tcp->ended();
+}
+
+uint32_t webSessionRead(WebSession* s, uint8_t* out, uint32_t cap, uint32_t timeoutMs) {
+    if (s->earlyAt < s->earlyLen) {
+        const uint32_t n = s->earlyLen - s->earlyAt < cap ? s->earlyLen - s->earlyAt : cap;
+        memcpy(out, s->early + s->earlyAt, n);
+        s->earlyAt += n;
+        return n;
+    }
+    return s->link.open() ? recvSome(s->link, out, cap, timeoutMs) : 0;
+}
+bool webSessionWrite(WebSession* s, const uint8_t* d, uint32_t n) { return s->link.open() && sendAll(s->link, d, n); }
+bool webSessionAlive(const WebSession* s) {
+    const Link& l = s->link;
+    if (s->earlyAt < s->earlyLen) return true;
+    if (!l.open() || (l.tls && (l.tls->broken() || l.tls->alertLevel()))) return false;
+    return l.stream ? torModeAlive(l.stream) : l.tcp->alive();
 }
 
 // Download what revocationCheck asked for. The HTTP answer is signed, so plain
@@ -385,7 +404,18 @@ static bool exchangeIn(Workspace& w, const WebRequest& q, const char* method, bo
             if (!line[0]) break;
             if (!in.line(line, sizeof(line))) return fail(r, 56, "Response headers were cut off");
         }
-    } while (r->status >= 100 && r->status < 200);
+    } while (r->status >= 100 && r->status < 200 && !(q.upgrade && r->status == 101));
+    if (r->status == 101) {
+        r->body.clear();
+        WebSession& s = *q.session;
+        kfree(s.early);
+        s.earlyAt = 0; s.earlyLen = in.len - in.pos;
+        s.early = s.earlyLen ? static_cast<uint8_t*>(kmalloc(s.earlyLen)) : nullptr;
+        if (s.earlyLen && !s.early) return fail(r, 27, "Out of memory");
+        if (s.earlyLen) memcpy(s.early, in.data + in.pos, s.earlyLen);
+        *keep = true;
+        return true;
+    }
 
     r->body.clear();
     char value[64];

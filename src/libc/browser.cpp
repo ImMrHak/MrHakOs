@@ -57,6 +57,19 @@ struct Ask { // a request of a script
     int status;
     Ask* next;
 };
+// A line that stays open: a web socket or a stream of events. A task of its own holds the connection;
+// what came waits in `in` as pieces of kind, length and bytes until the page's scripts take it.
+struct Doc;
+struct Sock {
+    uint32_t id;
+    bool events, begun, closing, gone, over; // gone: nobody wants it any more; over: the task has ended
+    bool same, cookies;         // set by fetch()
+    char origin[300];
+    Doc* d;
+    Ask* ask;
+    Buffer in, out;             // out: whole frames
+    Sock* next;
+};
 struct Kept { char *origin, *key, *value; bool tab; Kept* next; }; // localStorage and sessionStorage: only here, only as long as the window
 enum DocState : uint8_t { DOC_LOADING, DOC_READY, DOC_PLAIN, DOC_FAILED };
 struct Browser;
@@ -93,6 +106,7 @@ struct Doc { // one page in the history, with all that belongs to it
     const char* postType;
     Res* res;
     Ask* asks;
+    Sock* socks;
     int blocked, cleaned, status, tasks;
     int scroll, scrollX;
     uint32_t bytes;
@@ -121,6 +135,7 @@ static void wipe(Buffer& b) { if (b.data) memset(b.data, 0, b.cap); b.release();
 static char* copyOf(const char* t) { size_t n = strlen(t) + 1; char* c = static_cast<char*>(kmallocAny(n)); if (c) memcpy(c, t, n); return c; }
 static void forgetText(char*& t) { if (t) { memset(t, 0, strlen(t)); kfree(t); } t = nullptr; }
 static void drop(Ask* a) { forgetText(a->url); forgetText(a->method); forgetText(a->head); wipe(a->body); wipe(a->outHead); wipe(a->outBody); kfree(a); }
+static void drop(Sock* s) { if (s->ask) drop(s->ask); wipe(s->in); wipe(s->out); kfree(s); }
 static void dropData(Doc* d) {
     while (Ask* a = d->asks) { d->asks = a->next; drop(a); }
     while (Res* r = d->res) {
@@ -134,6 +149,7 @@ static void dropData(Doc* d) {
 }
 static void release(Doc* d) {
     if (--d->refs) return;
+    while (Sock* s = d->socks) { d->socks = s->next; drop(s); }
     dropData(d);
     wipe(d->post);
     memset(d, 0, sizeof(*d));
@@ -288,10 +304,31 @@ static void filmArrives(void* o, WebResult* r) { // what has come goes to the pl
     // Nobody may want to see it: the start is enough until then.
     while (f.p && !f.d->stop && f.p->paused && !f.p->touched && f.p->ready >= 2 && f.data.len > 3u << 20 && !taskCurrent()->killed) cpuRelax();
 }
-static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* r, char* why, uint32_t whyCap, const Ask* a = nullptr, Film* film = nullptr) {
+static void sockPut(Sock& s, char kind, const void* d, size_t n) { // for the scripts
+    const uint32_t size = static_cast<uint32_t>(n);
+    s.in.limit = 64u << 20;
+    if (s.gone) return;
+    if (s.in.len + n + 5 > s.in.limit) { s.gone = true; return; }
+    s.in.append(&kind, 1); s.in.append(&size, 4); s.in.append(d, n);
+}
+static void eventsArrive(void* owner, WebResult* r) {
+    Sock& s = *static_cast<Sock*>(owner);
+    if (!s.begun) {
+        char type[64];
+        if (r->status != 200 || !webHeader(r->head, "Content-Type", type, sizeof(type)) || !startsWith(type, "text/event-stream") || (!s.same && !allowed(*r, s.origin, s.cookies))) return;
+        s.begun = true;
+        sockPut(s, 'o', "", 0);
+    }
+    sockPut(s, 'b', r->body.data, r->body.len);
+    r->body.clear();
+    while (s.in.len > 4u << 20 && !s.gone && !s.d->stop && !taskCurrent()->killed) cpuRelax();
+    if (s.gone || s.d->stop) r->body.limit = 0; // the next piece ends it
+}
+static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* r, char* why, uint32_t whyCap, const Ask* a = nullptr, Film* film = nullptr, Sock* line = nullptr) {
     Browser* b = d->owner;
     const char* method = a ? a->method : want == WANT_PAGE && d->postType ? "POST" : "GET";
     bool withBody = true;
+    const bool socket = line && !line->events;
     char origin[300];
     originOf(d->url, origin, sizeof(origin));
     if (isOnion(d->site)) copyText(origin, sizeof(origin), "null"); // the outside need not know that name
@@ -334,8 +371,8 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
             for (const char* l = a->head; *l;) { size_t n = 0; while (l[n] && l[n] != '\n') n++; n += l[n] ? 1 : 0; if (!startsWith(l, "accept:")) head.append(l, n); l += n; }
         }
         if (film) appendFormat(head, "Range: bytes=%u-\r\n", static_cast<uint32_t>(film->data.len));
-        appendFormat(head, "%s%s%sAccept-Language: en-US,en;q=0.5\r\nAccept-Encoding: %s\r\nSec-GPC: 1\r\nConnection: keep-alive\r\n",
-            want == WANT_DATA ? "" : "Accept: ", want == WANT_PAGE ? "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" : want == WANT_CSS ? "text/css,*/*;q=0.1" : want == WANT_PICTURE ? "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5" : want == WANT_SCRIPT ? "*/*" : want == WANT_FILM ? "video/mp4,video/*;q=0.9,audio/*;q=0.8,*/*;q=0.5" : "", want == WANT_DATA ? "" : "\r\n", film ? "identity" : "gzip, deflate");
+        appendFormat(head, "%s%s%sAccept-Language: en-US,en;q=0.5\r\nAccept-Encoding: %s\r\nSec-GPC: 1\r\nConnection: %s\r\n",
+            want == WANT_DATA ? "" : "Accept: ", want == WANT_PAGE ? "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" : want == WANT_CSS ? "text/css,*/*;q=0.1" : want == WANT_PICTURE ? "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5" : want == WANT_SCRIPT ? "*/*" : want == WANT_FILM ? "video/mp4,video/*;q=0.9,audio/*;q=0.8,*/*;q=0.5" : "", want == WANT_DATA ? "" : "\r\n", film || line ? "identity" : "gzip, deflate", socket ? "Upgrade" : "keep-alive");
         // Where the request comes from: the whole address only within one origin, to others no
         // more than its beginning. A page that is opened anew is told nothing.
         if (!onion && !isOnion(d->site)) {
@@ -350,9 +387,9 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
         }
         if (want == WANT_PAGE && d->frame) appendFormat(head, "Upgrade-Insecure-Requests: 1\r\nSec-Fetch-Dest: iframe\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Site: %s\r\n", !strcmp(to, d->around) ? "same-origin" : !strcmp(site, d->top) ? "same-site" : "cross-site");
         else if (want == WANT_PAGE) head.append("Upgrade-Insecure-Requests: 1\r\nSec-Fetch-Dest: document\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Site: none\r\nSec-Fetch-User: ?1\r\n");
-        else appendFormat(head, "Sec-Fetch-Dest: %s\r\nSec-Fetch-Mode: %s\r\nSec-Fetch-Site: %s\r\n", want == WANT_CSS ? "style" : want == WANT_PICTURE ? "image" : want == WANT_SCRIPT ? "script" : want == WANT_FILM ? "video" : "empty", want == WANT_DATA ? "cors" : "no-cors", !own ? "cross-site" : same ? "same-origin" : "same-site");
+        else appendFormat(head, "Sec-Fetch-Dest: %s\r\nSec-Fetch-Mode: %s\r\nSec-Fetch-Site: %s\r\n", want == WANT_CSS ? "style" : want == WANT_PICTURE ? "image" : want == WANT_SCRIPT ? "script" : want == WANT_FILM ? "video" : "empty", socket ? "websocket" : want == WANT_DATA ? "cors" : "no-cors", !own ? "cross-site" : same ? "same-origin" : "same-site");
         bool post = withBody && strcmp(method, "GET") && strcmp(method, "HEAD");
-        if (want == WANT_DATA && (!same || post)) appendFormat(head, "Origin: %s\r\n", origin);
+        if (want == WANT_DATA && (!same || post || socket)) appendFormat(head, "Origin: %s\r\n", origin);
         if (cookies) {
             size_t before = head.len;
             head.append("Cookie: ");
@@ -374,6 +411,7 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
         if (post) { q.body = reinterpret_cast<const uint8_t*>(form.text()); q.bodyLen = static_cast<uint32_t>(form.len); }
         q.maxBytes = want == WANT_PAGE || a ? 64u << 20 : 24u << 20;
         if (film) { q.maxBytes = bigLimit() / 2 > 1u << 30 ? 1u << 30 : static_cast<uint32_t>(bigLimit() / 2); q.owner = film; q.arriving = filmArrives; }
+        if (line) { q.upgrade = socket; line->same = same; line->cookies = cookies; copyText(line->origin, sizeof(line->origin), origin); if (!socket) { q.owner = line; q.arriving = eventsArrive; } }
         q.timeoutMs = a ? 60000 : 25000; // some answer only when there is news
         // Asking an authority whether a certificate still counts tells it, and
         // everybody on the way, which site is visited. Inside Tor nobody learns who asks.
@@ -382,7 +420,7 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
         q.rotate = true;
         q.session = session;
         q.publicOnly = (want != WANT_PAGE || d->frame) && !d->inside;
-        bool ok = want != WANT_DATA || same || permitted(d, a, method, url, origin, cookies, q, r);
+        bool ok = want != WANT_DATA || same || socket || permitted(d, a, method, url, origin, cookies, q, r);
         if (ok) ok = webFetch(q, r); else copyText(r->error, sizeof(r->error), "The other site does not allow this");
         head.release();
         b = d->owner;
@@ -395,7 +433,7 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
         d->bytes += static_cast<uint32_t>(r->head.len + r->body.len);
         if (want == WANT_PAGE && !d->frame) d->inside = r->inside;
         if (want == WANT_PAGE && d->frame && (r->status < 300 || r->status >= 400) && !mayFrame(d, url, *r)) { copyText(why, whyCap, "This site does not want to be shown inside others"); return false; }
-        if (want == WANT_DATA && !same && !allowed(*r, origin, cookies)) { copyText(why, whyCap, "The other site does not allow this"); return false; }
+        if (want == WANT_DATA && !same && !socket && !allowed(*r, origin, cookies)) { copyText(why, whyCap, "The other site does not allow this"); return false; }
         if (cookies) for (const char* l = r->head.text(); *l;) {
             size_t n = 0;
             while (l[n] && l[n] != '\n') n++;
@@ -546,6 +584,141 @@ static void loadAsk(Doc* d, Ask* a, WebSession* session) {
     kfree(r);
     kfree(url);
     a->state = ok ? R_DONE : R_FAILED;
+}
+static void base64Of(const uint8_t* d, int n, char* to) {
+    static const char L[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (int i = 0; i < n; i += 3) {
+        const uint32_t v = static_cast<uint32_t>(d[i]) << 16 | (i + 1 < n ? static_cast<uint32_t>(d[i + 1]) << 8 : 0) | (i + 2 < n ? d[i + 2] : 0u);
+        *to++ = L[v >> 18]; *to++ = L[v >> 12 & 63]; *to++ = i + 1 < n ? L[v >> 6 & 63] : '='; *to++ = i + 2 < n ? L[v & 63] : '=';
+    }
+    *to = '\0';
+}
+static bool sockFrame(Sock& s, int kind, const uint8_t* d, size_t n) { // RFC 6455 5.2; what goes to a server is masked
+    uint8_t h[14] = {static_cast<uint8_t>(0x80 | kind)}, *mask;
+    int m = 2;
+    if (n < 126) h[1] = static_cast<uint8_t>(0x80 | n);
+    else if (n < 65536) { h[1] = 0x80 | 126; h[2] = static_cast<uint8_t>(n >> 8); h[3] = static_cast<uint8_t>(n); m = 4; }
+    else { h[1] = 0x80 | 127; for (int i = 0; i < 8; i++) h[2 + i] = static_cast<uint8_t>(static_cast<uint64_t>(n) >> (56 - 8 * i)); m = 10; }
+    mask = h + m;
+    rng_bytes(mask, 4);
+    s.out.limit = 64u << 20;
+    const size_t at = s.out.len + static_cast<size_t>(m) + 4;
+    if (at + n > s.out.limit || !s.out.append(h, static_cast<size_t>(m) + 4)) return false;
+    if (n && !s.out.append(d, n)) { s.out.len = at - static_cast<size_t>(m) - 4; return false; }
+    for (size_t i = 0; i < n; i++) s.out.data[at + i] = static_cast<char>(s.out.data[at + i] ^ mask[i & 3]);
+    return true;
+}
+static void sockEnd(Sock& s, int code, const char* reason, size_t n) {
+    Buffer b;
+    appendFormat(b, "%d ", code);
+    b.append(reason, n);
+    sockPut(s, 'c', b.text(), b.len);
+    b.release();
+}
+// Talks until one side ends it. The code of the end: 1006 when it broke.
+static void sockTalk(Sock& s, WebSession* session) {
+    static const uint32_t MOST = 32u << 20;
+    Doc* d = s.d;
+    Buffer raw, message;
+    raw.limit = message.limit = MOST + 64;
+    int kind = 0, code = 1006;
+    const char* reason = "";
+    char why[128];
+    size_t whyLen = 0;
+    uint8_t* piece = static_cast<uint8_t*>(kmallocAny(8192));
+    uint32_t left = 0; // when we said goodbye
+    bool open = piece != nullptr, dead = false;
+    auto refuse = [&](int c) { const uint8_t e[2] = {static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c)}; sockFrame(s, 8, e, 2); code = 1006; open = false; };
+    while (open && !d->stop && d->owner && !taskCurrent()->killed) {
+        if (s.gone && !s.closing) { const uint8_t e[2] = {3, 0xE9}; s.closing = true; sockFrame(s, 8, e, 2); }
+        if (s.out.len) {
+            Buffer now = s.out;
+            s.out = Buffer();
+            const bool sent = webSessionWrite(session, reinterpret_cast<const uint8_t*>(now.data), static_cast<uint32_t>(now.len));
+            wipe(now);
+            if (!sent) break;
+        }
+        if (s.closing && !left) left = timerMillis() | 1;
+        if (left && timerMillis() - left > (s.gone ? 300u : 5000u)) break;
+        if (s.in.len > 16u << 20) { cpuRelax(); continue; }
+        const uint32_t n = webSessionRead(session, piece, 8192, 30);
+        if (!n) { if (dead) break; dead = !webSessionAlive(session); continue; } // what came before the end is still there to be read
+        if (!raw.append(piece, n)) break;
+        size_t at = 0;
+        while (open && raw.len - at >= 2) {
+            const uint8_t* f = reinterpret_cast<const uint8_t*>(raw.data) + at;
+            const int what = f[0] & 15;
+            uint64_t size = f[1] & 127;
+            size_t head = size == 126 ? 4 : size == 127 ? 10 : 2;
+            if (raw.len - at < head) break;
+            if (head > 2) { size = 0; for (size_t i = 2; i < head; i++) size = size << 8 | f[i]; }
+            const bool last = f[0] & 0x80;
+            if (f[0] & 0x70 || f[1] & 0x80 || (what > 2 && what < 8) || what > 10 || (what >= 8 && (size > 125 || !last))) { refuse(1002); break; }
+            if (size > MOST || message.len + size > MOST) { refuse(1009); break; }
+            if (raw.len - at - head < size) break;
+            const uint8_t* body = f + head;
+            const size_t len = static_cast<size_t>(size);
+            at += head + len;
+            if (what == 9) sockFrame(s, 10, body, len);
+            else if (what == 8) {
+                code = len >= 2 ? body[0] << 8 | body[1] : 1005;
+                whyLen = len > 2 ? len - 2 : 0;
+                memcpy(why, body + 2, whyLen); reason = why;
+                if (!s.closing) sockFrame(s, 8, body, len >= 2 ? 2 : 0);
+                open = false;
+            } else if (what < 3) {
+                if ((what == 0) != (kind != 0)) { refuse(1002); break; }
+                if (what) kind = what;
+                if (len && !message.append(body, len)) { open = false; break; }
+                if (last) { sockPut(s, kind == 1 ? 't' : 'b', message.text(), message.len); message.clear(); kind = 0; }
+            }
+        }
+        if (at) { memmove(raw.data, raw.data + at, raw.len - at); raw.len -= at; }
+    }
+    if (s.out.len && !d->stop) webSessionWrite(session, reinterpret_cast<const uint8_t*>(s.out.data), static_cast<uint32_t>(s.out.len));
+    wipe(raw); wipe(message);
+    kfree(piece);
+    sockEnd(s, code, reason, whyLen);
+}
+static void sockTask(void* arg) {
+    Sock& s = *static_cast<Sock*>(arg);
+    Doc* d = s.d;
+    WebSession* session = webSessionCreate();
+    WebResult* r = static_cast<WebResult*>(kmallocAny(sizeof(WebResult)));
+    char* url = static_cast<char*>(kmallocAny(URL_MAX_LEN));
+    char why[128], key[32], text[80], got[80];
+    if (r) *r = WebResult();
+    if (session && r && url) {
+        copyText(url, URL_MAX_LEN, s.ask->url);
+        if (!s.events) {
+            uint8_t raw[20];
+            rng_bytes(raw, 16);
+            base64Of(raw, 16, key);
+            Buffer h;
+            appendFormat(h, "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n%s", key, s.ask->head);
+            forgetText(s.ask->head);
+            s.ask->head = copyOf(h.text());
+            h.release();
+            formatText(text, sizeof(text), "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
+            sha1(reinterpret_cast<const uint8_t*>(text), static_cast<uint32_t>(strlen(text)), raw);
+            base64Of(raw, 20, key);
+        }
+        const bool ok = s.ask->head && fetch(d, WANT_DATA, url, session, r, why, sizeof(why), s.ask, nullptr, &s);
+        if (s.events) {
+            if (ok && !s.begun) eventsArrive(&s, r); // nothing came yet
+            sockEnd(s, r->status && !s.begun ? 1 : 0, "", 0); // 1: not to be tried again
+        } else if (ok && r->status == 101 && webHeader(r->head, "Sec-WebSocket-Accept", got, sizeof(got)) && !strcmp(got, key)) {
+            if (!webHeader(r->head, "Sec-WebSocket-Protocol", got, sizeof(got))) got[0] = '\0';
+            sockPut(s, 'o', got, strlen(got));
+            s.begun = true;
+            sockTalk(s, session);
+        } else sockEnd(s, 1006, "", 0);
+    } else sockEnd(s, 1006, "", 0);
+    if (r) { wipe(r->body); r->release(); }
+    kfree(r); kfree(url);
+    webSessionFree(session);
+    s.over = true;
+    release(d);
 }
 static void filmTask(void* arg) {
     Film* f = static_cast<Film*>(arg);
@@ -960,7 +1133,7 @@ static void filePage(const Doc* d, Buffer& h) { // something that is not a page
 enum Button { B_BACK, B_FORWARD, B_RELOAD, B_HOME, B_FIELD, B_SHIELD, B_IDENTITY, B_MARK, BUTTONS };
 struct Ui;
 struct Mail { int from, to; char *origin, *want, *port; Buffer text; uint32_t ms; Mail* next; };
-struct Frame { Elem* n; Ui* ui; const char* from; Frame* next; }; // from: what it was loaded for
+struct Frame { Elem* n; Ui* ui; const char* from; Frame* next; bool worker; }; // from: what it was loaded for; worker: scripts without a page (4_window.js)
 struct Ui {
     Browser b;
     TabView* v;
@@ -1016,7 +1189,7 @@ static void dropPage(Ui& u) {
     while (u.frames) dropFrame(u, u.frames);
     u.inner = u.pressedIn = u.hovering = nullptr;
     domDestroy(u.dom);
-    if (u.shown) { u.shown->live = false; for (Ask* a = u.shown->asks; a; a = a->next) a->gone = true; }
+    if (u.shown) { u.shown->live = false; for (Ask* a = u.shown->asks; a; a = a->next) a->gone = true; for (Sock* s = u.shown->socks; s; s = s->next) s->gone = true; }
     drop(u.built);
     u.focus = u.list = u.over = u.pressed = nullptr;
     if (u.fullDesk) { deskKey(DESK_FULL); u.fullDesk = false; }
@@ -1278,6 +1451,7 @@ static void layoutNow(Ui& u) {
     clearInterruptRequest();
     u.built->page.tall = pageH(u);
     layoutPage(u.built->page, pageW(u));
+    for (int turn = 0; turn < 3 && roomsChanged(u.built->page) && cssUpdate(u.built->page); turn++) { setPictures(*u.built); layoutPage(u.built->page, pageW(u)); } // sizes that go by a container
     if (u.shown) scalePictures(u.shown, *u.built);
     if (u.shown) drawSvgs(*u.built, u.shown->scroll - 2 * pageH(u), u.shown->scroll + 3 * pageH(u));
     u.laidMs = timerMillis();
@@ -1401,6 +1575,46 @@ static bool onSend(void* o, const DomAsk& q) {
     return true;
 }
 static void onCancel(void* o, uint32_t id) { for (Ask* a = static_cast<Ui*>(o)->shown->asks; a; a = a->next) if (a->id == id) a->gone = true; }
+static int onLine(void* o, uint32_t id, char what, const char* text, const uint8_t* data, size_t n, int code) {
+    Doc* d = static_cast<Ui*>(o)->shown;
+    Sock* s = d->socks;
+    if (what == 'w' || what == 'e') {
+        int count = 0;
+        for (; s; s = s->next) count += !s->over;
+        if (d->stop || !d->owner || count >= 24 || !startsWith(text, "http") || strlen(text) >= URL_MAX_LEN) return 0;
+        for (size_t i = 0; i < n; i++) if (data[i] < ' ' || data[i] > 126) return 0;
+        s = static_cast<Sock*>(kmallocAny(sizeof(Sock)));
+        Ask* a = static_cast<Ask*>(kmallocAny(sizeof(Ask)));
+        if (!s || !a) { kfree(s); kfree(a); return 0; }
+        memset(static_cast<void*>(s), 0, sizeof(*s)); memset(static_cast<void*>(a), 0, sizeof(*a));
+        s->in = s->out = Buffer();
+        a->body = a->outHead = a->outBody = Buffer();
+        s->id = id; s->events = what == 'e'; s->d = d; s->ask = a;
+        a->cookies = what == 'w' || code;
+        Buffer h;
+        if (s->events) h.append("accept:text/event-stream\n"); else if (n) { h.append("Sec-WebSocket-Protocol: "); h.append(data, n); h.append("\r\n"); }
+        a->url = copyOf(text); a->method = copyOf("GET"); a->head = copyOf(h.text());
+        h.release();
+        d->refs++;
+        if (!a->url || !a->method || !a->head || !taskStart(sockTask, s, "browser-line", 192u << 10)) { d->refs--; drop(s); return 0; }
+        s->next = d->socks;
+        d->socks = s;
+        return 1;
+    }
+    while (s && s->id != id) s = s->next;
+    if (!s || s->over) return 0;
+    if (what == 'g') s->gone = true;
+    else if (what == 'n') return static_cast<int>(s->out.len);
+    else if (s->closing || !s->begun) return 0;
+    else if (what == 'c') {
+        uint8_t e[125] = {static_cast<uint8_t>(code >> 8), static_cast<uint8_t>(code)};
+        if (n > 123) n = 123;
+        memcpy(e + 2, data, n);
+        sockFrame(*s, 8, e, code ? n + 2 : 0);
+        s->closing = true;
+    } else return sockFrame(*s, what == 't' ? 1 : 2, data, n);
+    return 1;
+}
 static void onGo(void* o, DomGo how, const char* url, int by) {
     Ui& u = *static_cast<Ui*>(o);
     if (strlen(url) >= URL_MAX_LEN || u.shown != now(u)) return;
@@ -1524,6 +1738,94 @@ static bool onDigest(const char* name, const uint8_t* d, size_t n, uint8_t* out,
     else { sha1(d, static_cast<uint32_t>(n), out); *size = 20; }
     return true;
 }
+// For crypto.subtle; what TLS uses, too.
+static uint32_t macOf(const char* hash, const Buffer& key, const uint8_t* d, size_t n, uint8_t out[64]) {
+    const uint32_t block = findText(hash, "384") || findText(hash, "512") ? 128 : 64;
+    uint8_t pad[128] = {};
+    int size = 0;
+    if (key.len > block) onDigest(hash, reinterpret_cast<const uint8_t*>(key.data), key.len, pad, &size); else if (key.len) memcpy(pad, key.data, key.len);
+    Buffer b;
+    b.limit = 65u << 20;
+    for (uint8_t& c : pad) c ^= 0x36;
+    bool ok = b.append(pad, block) && b.append(d, n);
+    if (ok) onDigest(hash, reinterpret_cast<const uint8_t*>(b.data), b.len, out, &size);
+    b.clear();
+    for (uint8_t& c : pad) c ^= 0x36 ^ 0x5C;
+    ok = ok && b.append(pad, block) && b.append(out, static_cast<size_t>(size));
+    if (ok) onDigest(hash, reinterpret_cast<const uint8_t*>(b.data), b.len, out, &size);
+    wipe(b);
+    memset(pad, 0, sizeof(pad));
+    return ok ? static_cast<uint32_t>(size) : 0;
+}
+static bool onSecret(const char* what, const char* hash, bool undo, const Buffer& key, const Buffer& iv, const Buffer& data, const Buffer& extra, uint32_t n, uint32_t size, Buffer* out) {
+    const uint8_t *in = reinterpret_cast<const uint8_t*>(data.data), *start = reinterpret_cast<const uint8_t*>(iv.data);
+    uint8_t mac[64], plan[240], at[16], made[16];
+    if (!strcmp(what, "hmac")) { uint32_t k = macOf(hash, key, in, data.len, mac); return k && out->append(mac, k); }
+    if (!strcmp(what, "pbkdf2")) {
+        if (!n || n > 20000000 || size > 4096) return false;
+        for (uint32_t part = 1; out->len < size; part++) {
+            Buffer first;
+            uint8_t no[4] = {static_cast<uint8_t>(part >> 24), static_cast<uint8_t>(part >> 16), static_cast<uint8_t>(part >> 8), static_cast<uint8_t>(part)}, sum[64];
+            uint32_t k = first.append(iv.data, iv.len) && first.append(no, 4) ? macOf(hash, key, reinterpret_cast<const uint8_t*>(first.data), first.len, mac) : 0;
+            first.release();
+            if (!k) return false;
+            memcpy(sum, mac, k);
+            for (uint32_t i = 1; i < n; i++) {
+                if (!macOf(hash, key, mac, k, mac) || ((i & 255) == 0 && interruptRequested())) return false;
+                for (uint32_t j = 0; j < k; j++) sum[j] ^= mac[j];
+            }
+            if (!out->append(sum, size - out->len < k ? size - out->len : k)) return false;
+        }
+        return true;
+    }
+    if (key.len != 16 && key.len != 24 && key.len != 32) return false;
+    if (!strcmp(what, "gcm")) {
+        if (iv.len != 12 || key.len == 24 || n != 16 || (undo && data.len < 16)) return false;
+        AeadKey k;
+        aead_init(&k, key.len == 16 ? AEAD_AES128_GCM : AEAD_AES256_GCM, reinterpret_cast<const uint8_t*>(key.data));
+        const uint32_t len = static_cast<uint32_t>(undo ? data.len - 16 : data.len);
+        bool ok = !data.len || out->append(in, data.len);
+        uint8_t* to = reinterpret_cast<uint8_t*>(out->data);
+        const uint8_t* more = reinterpret_cast<const uint8_t*>(extra.data);
+        if (ok && undo) { ok = aead_open(&k, start, more, static_cast<uint32_t>(extra.len), in, len, in + len, to); out->len = len; }
+        else if (ok) { aead_seal(&k, start, more, static_cast<uint32_t>(extra.len), in, len, to, mac); ok = out->append(mac, 16); }
+        memset(static_cast<void*>(&k), 0, sizeof(k));
+        return ok;
+    }
+    if (iv.len != 16) return false;
+    const bool ctr = !strcmp(what, "ctr");
+    const int rounds = aes_expand_key(reinterpret_cast<const uint8_t*>(key.data), static_cast<uint32_t>(key.len), plan);
+    memcpy(at, start, 16);
+    bool ok = true;
+    if (ctr) {
+        if (!n || n > 128) return false;
+        for (size_t i = 0; ok && i < data.len; i += 16) {
+            const size_t k = data.len - i < 16 ? data.len - i : 16;
+            aes_encrypt_block(plan, rounds, at, made);
+            for (size_t j = 0; j < k; j++) made[j] ^= in[i + j];
+            ok = out->append(made, k);
+            for (uint32_t bit = 0; bit < n; bit += 8) { // the last n bits count
+                uint8_t& c = at[15 - bit / 8];
+                const uint8_t mask = n - bit >= 8 ? 255 : static_cast<uint8_t>((1u << (n - bit)) - 1), next = static_cast<uint8_t>((c + 1) & mask);
+                c = static_cast<uint8_t>((c & ~mask) | next);
+                if (next) break;
+            }
+        }
+    } else if (undo) {
+        if (!data.len || data.len % 16) return false;
+        for (size_t i = 0; ok && i < data.len; i += 16) { aes_decrypt_block(plan, rounds, in + i, made); for (int j = 0; j < 16; j++) made[j] ^= at[j]; memcpy(at, in + i, 16); ok = out->append(made, 16); }
+        const uint8_t gap = ok ? static_cast<uint8_t>(out->data[out->len - 1]) : 0;
+        if (!gap || gap > 16) return false;
+        for (uint8_t j = 1; j <= gap; j++) if (static_cast<uint8_t>(out->data[out->len - j]) != gap) return false;
+        out->len -= gap;
+    } else for (size_t i = 0; ok && i <= data.len; i += 16) {
+        for (size_t j = 0; j < 16; j++) at[j] ^= i + j < data.len ? in[i + j] : static_cast<uint8_t>(16 - data.len % 16);
+        aes_encrypt_block(plan, rounds, at, made); memcpy(at, made, 16);
+        ok = out->append(at, 16);
+    }
+    memset(plan, 0, sizeof(plan));
+    return ok;
+}
 static void setTitle(Ui& u, const char* t) {
     Doc* d = u.shown;
     copyText(d->title, sizeof(d->title), t);
@@ -1539,6 +1841,9 @@ static int wantFrame(Ui& u, Elem* n, const char* text) { // see DomHost::frame
     if (!u.built || !u.shown || u.shown->internal) return 0;
     n->framed = true;
     Frame* f = frameOf(u, n);
+    const bool worker = text && *text == 1;
+    if (text && *text == 2) { if (f) dropFrame(u, f); return 0; } // it is to end
+    if (worker) text++;
     const char *inside = text ? text : attrOf(n, "srcdoc"), *src = attrOf(n, "src"), *rules = attrOf(n, "sandbox");
     if (!inside && (!src || !*src || startsWith(src, "about:") || startsWith(src, "javascript:"))) return f ? -f->ui->id : 0;
     const char* from = text ? f && f->from ? f->from : "" : inside ? inside : src;
@@ -1560,7 +1865,7 @@ static int wantFrame(Ui& u, Elem* n, const char* text) { // see DomHost::frame
         c->b.jar = CookieJar();
         c->b.pictures = r.b.pictures;
         c->b.scripts = u.b.scripts && (!rules || findText(rules, "allow-scripts"));
-        *f = {n, c, nullptr, nullptr};
+        *f = {n, c, nullptr, nullptr, worker};
         Frame** end = &u.frames;
         while (*end) end = &(*end)->next;
         *end = f;
@@ -1570,6 +1875,7 @@ static int wantFrame(Ui& u, Elem* n, const char* text) { // see DomHost::frame
     if (inside) { // the page is here already
         if (Doc* d = newDoc(c, u.shown->url)) {
             d->html = d->kept = true;
+            d->allowPlain = u.shown->allowPlain;
             d->state = DOC_READY;
             copyText(d->site, sizeof(d->site), u.shown->site);
             d->body.append(inside);
@@ -1586,7 +1892,7 @@ static void syncFrames(Ui& u) { // with what the page says now
         Frame* next = f->next;
         const Elem* k = f->n;
         while (k && k != top) k = outer(k);
-        if (!k) dropFrame(u, f);
+        if (!k && !f->worker) dropFrame(u, f);
         f = next;
     }
     for (Elem* n = top; n; n = nextDeep(n, top)) if (n->tag == T_IFRAME) wantFrame(u, n, nullptr);
@@ -1651,7 +1957,7 @@ static bool onKin(void* o, int id, int* parent, int* top, char* name, List<int>&
     *top = r.id;
     const char* own = u->frameElem ? attrOf(u->frameElem, "name") : nullptr;
     copyText(name, 128, own ? own : "");
-    for (Frame* f = u->frames; f; f = f->next) if (int* k = kids.add()) *k = f->ui->id;
+    for (Frame* f = u->frames; f; f = f->next) if (f->worker) {} else if (int* k = kids.add()) *k = f->ui->id;
     return true;
 }
 static void onGoFar(void* o, int id, const char* url, bool replace) {
@@ -1673,8 +1979,8 @@ static void startScripts(Ui& u) {
     h.id = u.id; h.parent = u.parent ? u.parent->id : u.id; h.top = rootOf(u).id;
     h.name = name; h.referrer = around;
     h.frame = onFrame; h.post = onPost; h.kin = onKin; h.goFar = onGoFar;
-    h.send = onSend; h.cancel = onCancel; h.go = onGo; h.layout = onLayout; h.view = onView; h.scroll = onScroll;
-    h.cookie = onCookie; h.store = onStore; h.picture = onPicture; h.log = onLog; h.tick = onTick; h.digest = onDigest;
+    h.send = onSend; h.cancel = onCancel; h.line = onLine; h.go = onGo; h.layout = onLayout; h.view = onView; h.scroll = onScroll;
+    h.cookie = onCookie; h.store = onStore; h.picture = onPicture; h.log = onLog; h.tick = onTick; h.digest = onDigest; h.secret = onSecret;
     h.focus = [](void* o, Elem* n) { setFocus(*static_cast<Ui*>(o), n); };
     h.submit = [](void* o, Elem* form, Elem* by) { submit(*static_cast<Ui*>(o), form, by); };
     h.activate = [](void* o, Elem* n) { activate(*static_cast<Ui*>(o), n, false); };
@@ -1770,6 +2076,23 @@ static void runScripts(Ui& u) { // once in every round of the window
         drop(a);
         p = &d->asks; // the script may have asked for more
     }
+    for (Sock* s = d->socks; s && timerMillis() - began < 60; s = s->next) if (s->in.len) {
+        Buffer b = s->in;
+        s->in = Buffer();
+        for (size_t at = 0; at + 5 <= b.len && !s->gone;) {
+            uint32_t n;
+            memcpy(&n, b.data + at + 1, 4);
+            const char kind = b.data[at], *t = b.data + at + 5;
+            at += 5 + static_cast<size_t>(n);
+            const bool bytes = kind == 'b' || kind == 't';
+            char* words = bytes ? nullptr : static_cast<char*>(kmallocAny(static_cast<size_t>(n) + 1));
+            if (words) { memcpy(words, t, n); words[n] = '\0'; }
+            domAnswer(*u.dom, s->id, kind == 'o' ? -1 : kind == 't' ? -2 : kind == 'b' ? -3 : -4, words ? words : "", "", reinterpret_cast<const uint8_t*>(t), bytes ? n : 0);
+            kfree(words);
+        }
+        wipe(b);
+    }
+    for (Sock** p = &d->socks; *p;) { Sock* s = *p; if (s->over && (!s->in.len || s->gone)) { *p = s->next; drop(s); } else p = &s->next; }
     for (int i = 0; i < u.built->pictures.n; i++) {
         Shown s = u.built->pictures.at[i];
         if (s.told || (s.r && s.r->state < R_DONE)) continue;

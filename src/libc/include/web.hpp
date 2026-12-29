@@ -11,6 +11,10 @@
 struct WebSession;          // an open connection kept for the next request
 WebSession* webSessionCreate();
 void webSessionFree(WebSession*& s);
+// The bare connection, after an answer to `upgrade`:
+uint32_t webSessionRead(WebSession* s, uint8_t* out, uint32_t cap, uint32_t timeoutMs); // 0: nothing came
+bool webSessionWrite(WebSession* s, const uint8_t* d, uint32_t n);
+bool webSessionAlive(const WebSession* s);
 
 struct WebResult;
 struct WebRequest {
@@ -25,6 +29,7 @@ struct WebRequest {
     bool follow = false;                // redirects, up to 10
     bool insecure = false;              // accept any certificate
     bool ignoreRevocation = false;      // accept if the status cannot be fetched
+    bool upgrade = false;               // status 101 ends HTTP: the session is then a bare connection
     bool rotate = false;                // Tor: apply `tor rotate`
     bool oldTls = false;                // also accept TLS 1.0 and 1.1
     bool stapleOnly = false;            // revocation: use what is at hand, fetch nothing

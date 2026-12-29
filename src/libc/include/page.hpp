@@ -86,6 +86,8 @@ struct Elem {
     Elem* extra[2];             // ::before and ::after; in the tree only while it is laid out; without a style: not there
     bool listed;                // in Page::hosts
     struct SheetUse* uses;      // of the root of a shadow tree: its sheets
+    int roomW, roomH;           // of a container: the space in it, as last laid out; 0: not known
+    bool isRoom, roomAsked;     // in Page::rooms; some style depends on its size
     bool framed;                // an <iframe> that shows a page of its own: see Page::paintFrame
 };
 const char* attrOf(const Elem* n, const char* name); // null if missing
@@ -124,7 +126,11 @@ struct Style {
     bool through;                   // clicks go to what lies below
     int32_t indent, cellSpacing;
     Var* vars;
+    const Elem* room;               // the container that its sizes go by, if any
     // Not inherited
+    bool noRing;                    // outline: none
+    uint8_t contains;               // container-type: 1 for widths, 2 for heights as well
+    const char* roomName;
     uint8_t lines;                  // F_UNDER, F_STRIKE; drawn below all children
     Display display;
     uint8_t position, side, clear, vertical; // side: 1 left, 2 right; clear: 1 left, 2 right, 3 both
@@ -210,6 +216,7 @@ struct Page {
     Elem* scope = nullptr;          // the shadow tree that a sheet being added is for
     Style* nothing = nullptr;       // of all that is not shown
     List<SheetMemo> memo;
+    List<Elem*> rooms;              // are, or were, containers
     List<Elem*> hosts;              // have, or had, a ::before or ::after
     Elem *html = nullptr, *head = nullptr, *body = nullptr;
     const char* title = "";
@@ -276,9 +283,11 @@ extern const Elem* g_cssScope;                              // what :scope means
 void cssApply(Page& p);                                     // computes every style
 enum : uint8_t { C_SELF = 1, C_TREE = 2, C_KIDS = 4 };      // itself; with all that is in it; those of its children whose rules look at neighbours
 bool cssUpdate(Page& p);                                    // only the stale ones; false: cssApply() is needed
+bool roomsChanged(Page& p);                                 // after the layout: true if a container has another size than its styles were made for; they are stale now
 void staleKids(Elem* n);                                    // something among its children changed
 bool cssState(Page& p, Elem* from, Elem* to, uint8_t bits); // the mouse or the focus went from one to the other; true: some rule cares
 const char* cssImport(const char*& at, const char* end, Arena& a); // the next @import address of a sheet
+bool cssLength(const Page& p, const char* t, size_t n, int font, int base, int* px); // with calc(), max() and all; base: what is 100%
 bool cssColor(const char* t, size_t n, uint32_t current, uint32_t* out);
 bool mediaMatches(const Page& p, const char* t, size_t n);
 

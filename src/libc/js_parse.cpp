@@ -1,4 +1,4 @@
-// JavaScript source text to a tree. ECMAScript 2024 without `with`, HTML comments
+// JavaScript source text to a tree. ECMAScript 2024 without HTML comments
 // aside. Whether names exist and what they mean is the business of js_compile.cpp.
 #include "js_parse.hpp"
 #include <string.hpp>
@@ -1264,7 +1264,15 @@ Node* Parser::statement() {
         case W_try: return tryStatement();
         case W_switch: return switchStatement();
         case W_debugger: next(); semicolon(); return node(N_EMPTY, at);
-        case W_with: fail("`with` is not supported"); return node(N_EMPTY, at);
+        case W_with:
+            if (fn->flags & FN_STRICT) fail("strict code knows no `with`");
+            next();
+            n = node(N_WITH, at);
+            need(K_LPAREN, "( was expected");
+            n->a = expression();
+            need(K_RPAREN, ") was expected");
+            n->d = statement();
+            return n;
         case W_import: { Mark m = mark(); next(); bool call = is(K_LPAREN) || is(K_DOT); back(m); if (call) break; return importStatement(); }
         case W_export: return exportStatement();
         default: break;

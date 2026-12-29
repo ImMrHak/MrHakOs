@@ -256,7 +256,7 @@ static void sigreturn(Thread* t, Regs* r) {
 // ---------------------------------------------------------------------------
 enum { ICRNL = 0400, ISIG = 1, ICANON = 2, ECHO = 010, OPOST = 1, ONLCR = 4, NOFLSH = 0200 };
 struct Tty { uint32_t in, out, control, local; uint8_t line, cc[19]; int group, session; char text[4096]; uint32_t len, at; bool ended; char keys[16]; uint8_t keyAt, keyLen; bool ready; };
-static Tty g_ttys[CONSOLES];
+static Tty* g_ttys; // one for each console; made by linuxRun()
 static const uint8_t CC[19] = {3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0};
 static Tty* tty() {
     long i = console() - g_consoles;
@@ -1826,6 +1826,11 @@ bool linuxFind(const char* name, char* out, uint32_t cap) {
     return false;
 }
 int linuxRun(const char* path, int argc, char** argv, char** env, const char** why) {
+    if (!g_ttys) {
+        g_ttys = static_cast<Tty*>(kmalloc(sizeof(Tty) * CONSOLES));
+        if (!g_ttys) { *why = "not enough memory"; return -1; }
+        memset(static_cast<void*>(g_ttys), 0, sizeof(Tty) * CONSOLES);
+    }
     setup();
     Words w;
     for (int i = 0; i < argc; i++) w.text.append(argv[i], strlen(argv[i]) + 1);

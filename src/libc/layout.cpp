@@ -145,7 +145,7 @@ struct Layout {
         if (s.background >> 24) if (Item* i = item(s.masked ? I_CUT : I_BOX, n)) { i->color = s.background; f.box = p.items.n - 1; }
         if (s.back && (s.back->url || s.back->blend) && !s.masked && item(I_BACK, n)) f.back = p.items.n - 1;
         if (s.border[0] || s.border[1] || s.border[2] || s.border[3]) if (Item* i = item(I_BORDER, n)) { for (int k = 0; k < 4; k++) i->edge[k] = static_cast<uint8_t>(least(s.border[k], 255)); f.border = p.items.n - 1; }
-        if (p.scripts && !n->made && item(I_SPOT, n)) f.spot = p.items.n - 1;
+        if ((p.scripts || n->isRoom) && !n->made && item(I_SPOT, n)) f.spot = p.items.n - 1;
         return f;
     }
     void setFrame(const Frame& f, const Style& s, int x, int y, int w, int h) {
@@ -862,7 +862,7 @@ struct Layout {
         margin(s.margin[2].of(base));
     }
     void shift(const Style& s, int from, int w, int h) { if (s.moved) move(from, p.items.n, s.shiftX.of(w), s.shiftY.of(h)); }
-    // Boxes and pictures change their size; letters only their place, and go away when they would be far too large.
+    // Boxes and pictures change their size, and so do letters if they keep their form; else those only move, or go away when they would be far too large.
     void zoom(const Style& s, int from, int x, int y, int w, int h) {
         if (!s.moreX && !s.moreY) return;
         int ox = x + (s.fromX.set ? s.fromX.of(w) : w / 2), oy = y + (s.fromY.set ? s.fromY.of(h) : h / 2), c0 = 1 << 30, c1 = -1;
@@ -875,7 +875,10 @@ struct Layout {
             Item& k = p.items.at[i];
             int xe = k.x + k.w, ye = k.y + k.h;
             span(ox, s.moreX, &k.x, &xe); span(oy, s.moreY, &k.y, &ye);
-            if (k.kind == I_TEXT || k.kind == I_FIELD || k.kind == I_DOT) { if (xe - k.x < k.w / 2 || ye - k.y < k.h / 2) k.kind = I_NONE; else { k.x += (xe - k.x - k.w) / 2; k.y += (ye - k.y - k.h) / 2; } }
+            if (k.kind == I_TEXT && s.moreX == s.moreY) { // the letters as well
+                const int size = static_cast<int>(static_cast<int64_t>(k.size) * (1000 + s.moreX) / 1000);
+                if (size < 5 || size > 400) k.kind = I_NONE; else { k.size = static_cast<uint16_t>(size); k.base = within1(static_cast<int64_t>(k.base) * (1000 + s.moreX) / 1000); k.w = xe - k.x; k.h = ye - k.y; }
+            } else if (k.kind == I_TEXT || k.kind == I_FIELD || k.kind == I_DOT) { if (xe - k.x < k.w / 2 || ye - k.y < k.h / 2) k.kind = I_NONE; else { k.x += (xe - k.x - k.w) / 2; k.y += (ye - k.y - k.h) / 2; } }
             else { k.w = xe - k.x; k.h = ye - k.y; }
             if (k.clip > clip) { c0 = least(c0, k.clip); c1 = most(c1, k.clip); }
         }
@@ -901,10 +904,11 @@ struct Layout {
         int waits = waiting.n, items = p.items.n;
         uint16_t below = enter(n);
         Frame k = frame(n);
+        const int inside = p.items.n;
         int top = s.padding[0].of(w) + s.border[0], bottom = s.padding[2].of(w) + s.border[2], x0 = x + s.padding[3].of(w) + s.border[3], x1 = most(x + w - s.padding[1].of(w) - s.border[1], x0);
         int extra = s.borderBox ? 0 : top + bottom, given = high(s.height), upper = high(s.maxHeight), lower = high(s.minHeight), fixed = tall >= 0 ? tall : given >= 0 ? given + extra : -1, limit = upper >= 0 ? upper + extra : 1 << 30;
         int16_t outer = clip;
-        bool cut = s.clip && (fixed >= 0 || limit < 1 << 30 || s.width.set || s.maxWidth.set);
+        bool cut = s.clip;
         if (cut && p.clips.n < 30000) {
             Clip c = {x + s.border[3], y + s.border[0], x + w - s.border[1], 1 << 30};
             if (fixed >= 0) c.y1 = y + least(fixed, limit) - s.border[2]; else if (limit < 1 << 30) c.y1 = y + limit - s.border[2];
@@ -927,6 +931,7 @@ struct Layout {
         if (fixed >= 0 && (h < fixed || tall < 0 || (s.clip && !s.scroll)) && (h < fixed || (s.display != D_CELL && s.display != D_TABLE && s.display != D_INLINE_TABLE && s.display != D_ROW))) h = fixed; // what does not fit sticks out
         if (s.clip && h > limit) h = limit;
         h = most(h, least1);
+        if (n->tag == T_BUTTON && s.display != D_FLEX && s.display != D_INLINE_FLEX && s.display != D_GRID && h > own.y + bottom - y + 1) move(inside, p.items.n, 0, (h - (own.y + bottom - y)) / 2); // in the middle
         clip = outer;
         setFrame(k, s, x, y, w, h);
         if (s.position != P_STATIC) place(waits, x + s.border[3], y + s.border[0], w - s.border[1] - s.border[3], h - s.border[0] - s.border[2]);
@@ -1134,9 +1139,9 @@ struct Layout {
     }
     Track track(const char* t, size_t n) const {
         Track k = {0, 0, 0, false, false};
-        char w[64];
+        char w[256];
         copyText(w, sizeof(w), "");
-        size_t m = n < 63 ? n : 63;
+        size_t m = n < 255 ? n : 255;
         memcpy(w, t, m);
         w[m] = '\0';
         if (startsWith(w, "minmax(")) {
@@ -1158,17 +1163,11 @@ struct Layout {
         }
         int whole = 0, part = 0, digits = 0;
         const char* q = w;
-        bool any = false;
-        for (; *q >= '0' && *q <= '9'; q++) { any = true; if (whole < 100000) whole = whole * 10 + *q - '0'; }
-        if (*q == '.') for (q++; *q >= '0' && *q <= '9'; q++) { any = true; if (digits < 3) { part = part * 10 + *q - '0'; digits++; } }
+        for (; *q >= '0' && *q <= '9'; q++) if (whole < 100000) whole = whole * 10 + *q - '0';
+        if (*q == '.') for (q++; *q >= '0' && *q <= '9'; q++) if (digits < 3) { part = part * 10 + *q - '0'; digits++; }
         for (; digits < 3; digits++) part *= 10;
-        int64_t v = static_cast<int64_t>(whole) * 1000 + part;
-        if (!any) { k.fits = true; return k; }
-        if (startsWith(q, "fr")) k.share = static_cast<int>(v);
-        else if (*q == '%') k.px = static_cast<int>(v * gridWidth / 100000);
-        else if (startsWith(q, "rem") || startsWith(q, "em")) k.px = static_cast<int>(v * p.html->style->fontSize / 1000);
-        else if (startsWith(q, "vw")) k.px = static_cast<int>(v * p.width / 100000);
-        else k.px = zoomed(static_cast<int>(v / 1000));
+        if (q != w && startsWith(q, "fr")) k.share = whole * 1000 + part;
+        else if (!cssLength(p, w, m, p.html->style->fontSize, gridWidth, &k.px)) k.fits = true;
         return k;
     }
     int gridWidth = 0;
@@ -1206,7 +1205,21 @@ struct Layout {
         int line = 1;
         const char* w;
         for (size_t len; columns && partOf(columns, &w, &len);) {
-            if (*w != '[') { line++; continue; }
+            if (*w != '[') {
+                int times = 1, each = 1;
+                if (startsWith(w, "repeat(")) { // names in it are not looked for
+                    const char *in = w + 7, *end = w + len - 1, *q;
+                    size_t k;
+                    times = 0; each = 0;
+                    while (in < end && *in >= '0' && *in <= '9') times = least(times * 10 + *in++ - '0', 1000);
+                    while (in < end && *in != ',') in++;
+                    in++;
+                    while (in < end && partOf(in, &q, &k)) if (q < end && *q != '[') each++;
+                    times = most(times, 1);
+                }
+                line += times * each;
+                continue;
+            }
             for (size_t i = 1; i + 1 < len;) {
                 while (i < len && isBlank(w[i])) i++;
                 size_t k = i;
@@ -1217,7 +1230,18 @@ struct Layout {
         }
         return 0;
     }
-    static void lines(const char* t, int count, int* start, int* span, const char* columns = nullptr) {
+    // A line that an area begins or ends at; 0: there is no such area.
+    static int areaLine(const char* areas, const char* name, size_t n, bool across, bool last) {
+        char word[64];
+        int r, c, rs, cs;
+        if (!areas || n >= sizeof(word)) return 0;
+        memcpy(word, name, n); word[n] = '\0';
+        size_t cut = n > 6 && !strcmp(word + n - 6, "-start") ? 6 : n > 4 && !strcmp(word + n - 4, "-end") ? 4 : 0;
+        bool found = findArea(areas, word, &r, &c, &rs, &cs);
+        if (!found && cut) { word[n - cut] = '\0'; last = cut == 4; found = findArea(areas, word, &r, &c, &rs, &cs); }
+        return found ? (across ? c + (last ? cs : 0) : r + (last ? rs : 0)) + 1 : 0;
+    }
+    static void lines(const char* t, int count, int* start, int* span, const char* columns = nullptr, const char* areas = nullptr, bool across = true) {
         *start = 0; *span = 1;
         int v[2] = {0, 0};
         bool spans[2] = {false, false};
@@ -1228,6 +1252,8 @@ struct Layout {
             if ((*t >= '0' && *t <= '9') || *t == '-') { bool minus = *t == '-'; if (minus) t++; int x = 0; bool any = false; while (*t >= '0' && *t <= '9') { x = least(x * 10 + *t++ - '0', 1000); any = true; } if (any) v[k] = minus ? most(count + 2 - x, 1) : x; /* never before the first line */ continue; }
             size_t n = 0;
             while (t[n] && !isBlank(t[n]) && t[n] != '/') n++;
+            if (n == 4 && !memcmp(t, "auto", 4)) { t += n; continue; }
+            if (n && (v[k] = areaLine(areas, t, n, across, k))) { if (!k && !t[n]) v[1] = areaLine(areas, t, n, across, true); t += n; continue; }
             if (columns && n) { v[k] = lineNamed(columns, t, n, ""); if (!v[k]) v[k] = lineNamed(columns, t, n, k ? "-end" : "-start"); if (!k && v[0] && !strlen(t + n)) v[1] = lineNamed(columns, t, n, "-end"); }
             t += n ? n : 1;
         }
@@ -1264,6 +1290,31 @@ struct Layout {
             else cols = 1;
             for (int i = 0; i < cols; i++) t[i] = {0, 1000, 0, false, false};
         }
+        const int written = cols; // -1 is the last of these
+        const bool open = !s.columns && !s.areas;
+        auto want = [&](int c) { if (open && c > 1) t[0] = track("auto", 4); while (cols < c && cols < COLS) t[cols++] = track("auto", 4); }; // columns that nobody described
+        if (s.areas) { int c = 0; bool in = false; for (const char* a = s.areas; *a; a++) { if (*a == '"' || *a == '\'') { in = !in; if (in) c = 0; continue; } if (in && !isBlank(*a) && (isBlank(a[1]) || a[1] == '"' || a[1] == '\'')) want(++c); } }
+        struct Place { int start, span, row, rows; bool set; };
+        auto placeOf = [&](const Style& k) {
+            Place q = {0, 1, 0, 1, false};
+            const char *part[4] = {}, *a = k.area;
+            size_t size[4] = {};
+            int n = 0;
+            for (; a && *a && n < 4; n++) { while (isBlank(*a)) a++; part[n] = a; while (*a && *a != '/') a++; size[n] = static_cast<size_t>(a - part[n]); while (size[n] && isBlank(part[n][size[n] - 1])) size[n]--; if (*a) a++; }
+            if (n > 1) { // row / column / row / column
+                char text[2][140];
+                for (int i = 0; i < 2; i++) { size_t m = 0; for (int j = i; j < n && j < 4; j += 2) { if (j > 1) text[i][m++] = '/'; size_t z = size[j] < 60 ? size[j] : 60; memcpy(text[i] + m, part[j], z); m += z; } text[i][m] = '\0'; }
+                lines(text[0], 1, &q.row, &q.rows, nullptr, s.areas, false);
+                if (n > 1) lines(text[1], written, &q.start, &q.span, s.columns, s.areas);
+                return q;
+            }
+            if (k.area && s.areas && findArea(s.areas, k.area, &q.row, &q.start, &q.rows, &q.span)) { q.set = true; return q; }
+            if (k.gridColumn) lines(k.gridColumn, written, &q.start, &q.span, s.columns, s.areas);
+            else if (k.area && s.columns) lines(k.area, written, &q.start, &q.span, s.columns);
+            if (k.gridRow) lines(k.gridRow, 1, &q.row, &q.rows, nullptr, s.areas, false);
+            return q;
+        };
+        for (int i = 0; i < list.n; i++) { Place q = placeOf(*list.at[i].n->style); want((q.set ? q.start : most(q.start - 1, 0)) + q.span); }
         uint32_t* used = static_cast<uint32_t*>(kmallocAny(ROWS * 12));
         if (!used) { list.release(); return; }
         memset(used, 0, ROWS * 12);
@@ -1273,10 +1324,10 @@ struct Layout {
             const Style& k = *c.n->style;
             c.cols = c.rows = 1;
             int start = 0, startRow = 0;
-            if (k.area && s.areas && findArea(s.areas, k.area, &c.row, &c.col, &c.rows, &c.cols)) { if (c.col >= cols) c.col = cols - 1; if (c.col + c.cols > cols) c.cols = cols - c.col; start = -1; }
-            else { if (k.gridColumn)
-                    lines(k.gridColumn, cols, &start, &c.cols, s.columns);
-                else if (k.area && s.columns) lines(k.area, cols, &start, &c.cols, s.columns); if (k.gridRow) lines(k.gridRow, 1, &startRow, &c.rows); }
+            const Place q = placeOf(k);
+            c.cols = q.span; c.rows = q.rows;
+            if (q.set) { c.row = q.row; c.col = q.start; if (c.col >= cols) c.col = cols - 1; if (c.col + c.cols > cols) c.cols = cols - c.col; start = -1; }
+            else { start = q.start; startRow = q.row; }
             c.cols = least(c.cols, cols);
             c.rows = least(c.rows, 50);
             uint32_t mask = (1u << c.cols) - 1;

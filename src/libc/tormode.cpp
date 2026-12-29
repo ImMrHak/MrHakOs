@@ -378,6 +378,7 @@ static bool torSend(void* s, const uint8_t* d, uint32_t n) { return static_cast<
 static uint32_t torRecv(void* s, uint8_t* out, uint32_t n, uint32_t ms) { return static_cast<TorStream*>(s)->read(out, n, ms); }
 TlsTransport torModeTransport(TorStream* s) { return {s, torSend, torRecv}; }
 uint32_t torModeReadSome(TorStream* s, uint8_t* out, uint32_t cap, uint32_t timeoutMs) { return s->readSome(out, cap, timeoutMs); }
+bool torModeAlive(const TorStream* s) { return s->state == TorStream::OPEN; }
 bool torModeEnded(const TorStream* s) { return s->state == TorStream::ENDED && s->reason == TorStream::DONE; }
 void torModeClose(TorStream* s) {
     TorCircuit* c = s->circuit;

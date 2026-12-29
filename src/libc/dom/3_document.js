@@ -232,7 +232,7 @@ const send = (script, url, method, head, body, cookies, done) => {
     if (!$.send(id, script, url, method, head, body, cookies)) { requests.delete(id); later(() => done(0, url, '', new Uint8Array(0))); }
     return id;
 };
-function answer(id, status, url, head, body) { const f = requests.get(id); if (f) { requests.delete(id); f(status, url, head, body); } }
+function answer(id, status, url, head, body) { const f = requests.get(id); if (f) { if (status >= 0) requests.delete(id); f(status, url, head, body); } }
 const queue = [], ordered = [], early = []; // of the page; added by scripts with async = false; async ones that are here
 let asyncs = 0, loaded = false, resourcesIn = false, imports = null, pumping = false;
 const typeOf = s => {

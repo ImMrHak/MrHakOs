@@ -597,6 +597,20 @@ static bool computed(Dom& d, Elem* n, const char* name, Buffer& b) {
     else if (is("overflow") || is("overflow-x") || is("overflow-y")) b.append(s.scroll ? "auto" : s.clip ? "hidden" : "visible");
     else if (is("box-sizing")) b.append(s.borderBox ? "border-box" : "content-box");
     else if (is("flex-direction")) b.append(s.column ? s.reverse ? "column-reverse" : "column" : s.reverse ? "row-reverse" : "row");
+    else if (is("align-items")) b.append(s.items == AL_STRETCH ? "normal" : s.items == AL_START || s.items == AL_END ? s.items == AL_START ? "flex-start" : "flex-end" : ALIGNS[s.items]);
+    else if (is("align-self")) b.append(ALIGNS[s.self]);
+    else if (is("justify-content")) b.append(s.justify == AL_START ? "normal" : s.justify == AL_END ? "flex-end" : ALIGNS[s.justify]);
+    else if (is("flex-grow") || is("flex-shrink")) { int v = name[5] == 'g' ? s.grow : s.shrink; if (v % 1000) appendFormat(b, "%d.%03d", v / 1000, v % 1000); else appendFormat(b, "%d", v / 1000); }
+    else if (is("flex-basis")) len(s.basis, "auto");
+    else if (is("flex-wrap")) b.append(s.wrap ? "wrap" : "nowrap");
+    else if (is("row-gap") || is("column-gap")) len(name[0] == 'r' ? s.gapY : s.gapX, "normal");
+    else if (is("border-radius") || is("border-top-left-radius")) px(s.radius);
+    else if (is("container-type")) b.append(s.contains ? s.contains > 1 ? "size" : "inline-size" : "normal");
+    else if (is("margin") || is("padding") || is("border-width")) {
+        int base = n->parent && n->parent->boxed ? n->parent->boxW : 0, v[4];
+        for (int i = 0; i < 4; i++) v[i] = name[0] == 'b' ? s.border[i] : (name[0] == 'm' ? s.margin : s.padding)[i].of(base);
+        for (int i = 0, most = v[1] != v[3] ? 4 : v[0] != v[2] ? 3 : v[0] != v[1] ? 2 : 1; i < most; i++) { if (i) b.append(" "); px(v[i]); }
+    }
     else if (is("order")) appendFormat(b, "%d", s.order);
     else if (is("z-index")) b.append("auto");
     else if (is("transform") || is("animation-name") || is("background-image") || is("filter") || is("content") || is("clip-path")) b.append("none");
@@ -709,6 +723,18 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
         int size = 0;
         return t.ok && d.h.digest(t.c(), p, p ? n : 0, out, &size) ? jsUint8(vm, out, static_cast<size_t>(size)) : NUL;
     }, 2},
+    {"secret", FN { // what, hash, undo, key, iv, data, extra, n, size
+        Dom& d = domOf(vm);
+        Text t(vm, a[0]), h(vm, a[1]);
+        Buffer in[4], out;
+        for (int i = 0; i < 4; i++) { size_t n = 0; const uint8_t* p = jsBytes(a[static_cast<uint32_t>(3 + i)], &n); in[i].limit = 64u << 20; if (p) in[i].append(p, n); }
+        out.limit = 65u << 20;
+        bool ok = t.ok && h.ok && d.h.secret && d.h.secret(t.c(), h.c(), jsTrue(a[2]), in[0], in[1], in[2], in[3], static_cast<uint32_t>(jsInt32(vm, a[7])), static_cast<uint32_t>(jsInt32(vm, a[8])), &out);
+        JsV r = ok ? jsUint8(vm, reinterpret_cast<const uint8_t*>(out.data), out.len) : NUL;
+        for (Buffer& b : in) { if (b.data) memset(b.data, 0, b.len); b.release(); }
+        out.release();
+        return r;
+    }, 9},
     {"watch", FN { domOf(vm).watching = jsTrue(a[0]); return UNDEF; }, 1},
     {"custom", FN { domOf(vm).custom = jsTrue(a[0]); return UNDEF; }, 1},
     {"touch", FN { domOf(vm).p->sheetsStale = true; touch(domOf(vm)); return UNDEF; }, 0},
@@ -791,6 +817,14 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
         return ofBool(d.h.send(d.h.owner, q));
     }, 7},
     {"cancel", FN { Dom& d = domOf(vm); d.h.cancel(d.h.owner, static_cast<uint32_t>(jsInt32(vm, a[0]))); return UNDEF; }, 1},
+    {"line", FN { // id, what, text, bytes, code
+        Dom& d = domOf(vm);
+        Text what(vm, a[1]), t(vm, a[2] == UNDEF ? of(vm.at.empty) : a[2]);
+        if (vm.thrown || !d.h.line) return ofInt(0);
+        size_t n = 0;
+        const uint8_t* p = jsBytes(a[3], &n);
+        return ofInt(d.h.line(d.h.owner, static_cast<uint32_t>(jsInt32(vm, a[0])), what.c()[0], t.c(), p, p ? n : 0, jsInt32(vm, a[4])));
+    }, 5},
     {"go", FN { Dom& d = domOf(vm); Text t(vm, a[1]); if (t.ok) d.h.go(d.h.owner, static_cast<DomGo>(jsInt32(vm, a[0])), t.c(), jsInt32(vm, a[2])); return UNDEF; }, 3},
     {"cookie", FN {
         Dom& d = domOf(vm);

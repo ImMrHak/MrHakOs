@@ -31,6 +31,7 @@ TorStream* torModeConnect(const char* host, uint16_t port, bool fresh, bool rota
 TlsTransport torModeTransport(TorStream* s);
 uint32_t torModeReadSome(TorStream* s, uint8_t* out, uint32_t cap, uint32_t timeoutMs);
 bool torModeEnded(const TorStream* s);      // the server finished normally
+bool torModeAlive(const TorStream* s);
 void torModeClose(TorStream* s);
 
 // Control, for the tor command. The progress text goes to the screen.

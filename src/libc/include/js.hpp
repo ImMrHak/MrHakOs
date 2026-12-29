@@ -81,7 +81,7 @@ static inline Sym* symOf(JsV v) { return static_cast<Sym*>(ptrOf(v)); }
     X(GETLOC, 2, 1) X(PUTLOC, 2, -1) X(GETLOCC, 6, 1) X(PUTLOCC, 6, -1) X(CLEARLOC, 2, 0) \
     X(GETENV, 4, 1) X(PUTENV, 4, -1) X(GETENVC, 8, 1) X(PUTENVC, 8, -1) X(PUSHENV, 2, 0) X(POPENV, 0, 0) X(COPYENV, 0, 0) \
     X(GETGLOB, 4, 1) X(GETGLOBU, 4, 1) X(PUTGLOB, 4, -1) X(DEFVAR, 4, 0) X(DEFLEX, 5, 0) X(INITLEX, 4, -1) X(GETMOD, 4, 1) X(BADCONST, 4, 0) \
-    X(THIS, 0, 1) X(CALLEE, 0, 1) X(NEWTARGET, 0, 1) X(ARGS, 0, 1) X(REST, 2, 1) X(ARGCOUNT, 2, 1) \
+    X(THIS, 0, 1) X(GLOBAL, 0, 1) X(CALLEE, 0, 1) X(NEWTARGET, 0, 1) X(ARGS, 0, 1) X(REST, 2, 1) X(ARGCOUNT, 2, 1) \
     X(GETFIELD, 4, 0) X(GETMETHOD, 4, 1) X(PUTFIELD, 4, -1) X(GETELEM, 0, -1) X(GETELEM2, 0, 1) X(GETMETHODEL, 0, 0) X(PUTELEM, 0, -2) X(DELETE, 0, -1) X(TOKEY, 0, 0) \
     X(GETPRIV, 4, 0) X(PUTPRIV, 4, -1) X(DEFPRIV, 5, -1) X(HASPRIV, 4, 0) X(GETSUPER, 0, 0) X(PUTSUPER, 0, -1) \
     X(OBJECT, 0, 1) X(ARRAY, 0, 1) X(APPEND, 0, -1) X(SPREAD, 0, -1) X(INITFIELD, 4, -1) X(INITELEM, 0, -2) X(INITACC, 1, -2) X(INITPROTO, 0, -1) X(COPYPROPS, 0, -1) X(RESTPROPS, 1, 99) \
@@ -92,7 +92,7 @@ static inline Sym* symOf(JsV v) { return static_cast<Sym*>(ptrOf(v)); }
     X(FORIN, 0, 0) X(FORINNEXT, 4, 1) X(ITER, 0, 1) X(AITER, 0, 1) X(ITERNEXT, 4, 1) X(ITERVALUE, 0, 1) X(ITERREST, 0, 1) X(ITERCLOSE, 0, -2) X(ITERCLOSEX, 0, 0) X(ITERCALL, 0, 1) X(ITERCHECK, 4, 0) \
     X(INITYIELD, 0, 0) X(YIELD, 1, 1) X(AWAIT, 0, 0) X(STARCALL, 0, 0) X(STARCHECK, 4, -1) \
     X(ADD, 0, -1) X(SUB, 0, -1) X(MUL, 0, -1) X(DIV, 0, -1) X(MOD, 0, -1) X(POW, 0, -1) X(SHL, 0, -1) X(SHR, 0, -1) X(USHR, 0, -1) X(AND, 0, -1) X(OR, 0, -1) X(XOR, 0, -1) \
-    X(LT, 0, -1) X(GT, 0, -1) X(LE, 0, -1) X(GE, 0, -1) X(EQ, 0, -1) X(NE, 0, -1) X(SEQ, 0, -1) X(SNE, 0, -1) X(IN, 0, -1) X(INSTANCEOF, 0, -1) \
+    X(LT, 0, -1) X(GT, 0, -1) X(LE, 0, -1) X(GE, 0, -1) X(EQ, 0, -1) X(NE, 0, -1) X(SEQ, 0, -1) X(SNE, 0, -1) X(IN, 0, -1) X(INSTANCEOF, 0, -1) X(WITH, 0, -1) \
     X(NEG, 0, 0) X(PLUS, 0, 0) X(NOT, 0, 0) X(BNOT, 0, 0) X(TYPEOF, 0, 0) X(INC, 0, 0) X(DEC, 0, 0) X(TONUMERIC, 0, 0) X(TOSTRING, 0, 0)
 enum Op : uint8_t {
 #define X(name, bytes, change) OP_##name,

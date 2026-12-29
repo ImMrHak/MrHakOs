@@ -36,6 +36,7 @@ static size_t skipOver(const char* t, size_t i, size_t n) {
     if (c == '(' || c == '[') {
         int deep = 0;
         for (; i < n; i++) {
+            if (t[i] == '\\') { i++; continue; }
             if (t[i] == '"' || t[i] == '\'') { char q = t[i]; for (i++; i < n && t[i] != q; i++) if (t[i] == '\\') i++; if (i >= n) return n; continue; }
             if (t[i] == '(' || t[i] == '[') deep++;
             if ((t[i] == ')' || t[i] == ']') && --deep == 0) return i + 1;
@@ -157,7 +158,8 @@ struct Part { PartKind kind; char op; bool last, ofType, small; const char *name
 struct Compound { Part* parts; char relation; Compound* left; }; // relation to the one on the left
 struct Selector { Compound* right; uint32_t weight; Selector* next; };
 struct Decl { uint8_t prop; bool important; const char* name; const char* v; uint32_t n; Decl* next; };
-struct Rule { Compound* selector; Decl* decls; uint32_t weight, order; const char* base; Rule* next; const void* group; uint16_t at; uint8_t list; }; // list: 0 own, 1 page, 2 before, 3 after, 4 :host, 5 ::slotted
+struct When { const char* t; size_t n; const When* outer; }; // @container
+struct Rule { Compound* selector; Decl* decls; const When* when; uint32_t weight, order; const char* base; Rule* next; const void* group; uint16_t at; uint8_t list; }; // list: 0 own, 1 page, 2 before, 3 after, 4 :host, 5 ::slotted
 static const int BUCKETS = 512;
 struct Sheet { Rule* own[BUCKETS + 1]; Rule* page[BUCKETS + 1]; Rule* extra[2][BUCKETS + 1]; Rule* outer[2][BUCKETS + 1]; }; // outer: rules of shadow trees for their element, and for what they show of its children
 static uint32_t mixOf(const void* group) { uint64_t a = reinterpret_cast<uintptr_t>(group) >> 4; return static_cast<uint32_t>((a ^ a >> 9 ^ a >> 17) % BUCKETS); }
@@ -491,11 +493,11 @@ bool cssMatches(const Elem* n, const Selector* s) {
     X(background_image) X(background_position) X(background_position_x) X(background_position_y) X(background_repeat) X(background_size) X(border) X(border_bottom) X(border_bottom_color) X(border_bottom_style) \
     X(border_bottom_width) X(border_collapse) X(border_color) X(border_left) X(border_left_color) X(border_left_style) X(border_left_width) X(border_radius) X(border_right) X(border_right_color) X(border_right_style) \
     X(border_right_width) X(border_spacing) X(border_style) X(border_top) X(border_top_color) X(border_top_left_radius) X(border_top_style) X(border_top_width) X(border_width) X(bottom) X(box_sizing) X(clear) \
-    X(clip) X(clip_path) X(clip_rule) X(color) X(column_gap) X(content) X(direction) X(display) X(fill) X(fill_opacity) X(fill_rule) X(flex) X(flex_basis) X(flex_direction) X(flex_flow) X(flex_grow) X(flex_shrink) X(flex_wrap) X(float) \
-    X(font) X(font_family) X(font_size) X(font_style) X(font_weight) X(gap) X(grid_area) X(grid_column) X(grid_column_end) X(grid_column_gap) X(grid_column_start) X(grid_gap) X(grid_row) X(grid_template) X(grid_template_areas) \
+    X(clip) X(clip_path) X(clip_rule) X(color) X(column_gap) X(container) X(container_name) X(container_type) X(content) X(direction) X(display) X(fill) X(fill_opacity) X(fill_rule) X(flex) X(flex_basis) X(flex_direction) X(flex_flow) X(flex_grow) X(flex_shrink) X(flex_wrap) X(float) \
+    X(font) X(font_family) X(font_size) X(font_style) X(font_weight) X(gap) X(grid_area) X(grid_column) X(grid_column_end) X(grid_column_gap) X(grid_column_start) X(grid_gap) X(grid_row) X(grid_row_end) X(grid_row_start) X(grid_template) X(grid_template_areas) \
     X(grid_template_columns) X(height) X(inset) X(inset_block) X(inset_block_end) X(inset_block_start) X(inset_inline) X(inset_inline_end) X(inset_inline_start) X(justify_content) X(justify_items) X(left) \
     X(line_height) X(list_style) X(list_style_type) X(margin) X(margin_block) X(margin_block_end) X(margin_block_start) X(margin_bottom) X(margin_inline) X(margin_inline_end) X(margin_inline_start) X(margin_left) \
-    X(margin_right) X(margin_top) X(mask) X(mask_image) X(mask_position) X(mask_repeat) X(mask_size) X(max_height) X(max_width) X(min_height) X(min_width) X(opacity) X(order) X(overflow) X(overflow_x) X(overflow_y) \
+    X(margin_right) X(margin_top) X(mask) X(mask_image) X(mask_position) X(mask_repeat) X(mask_size) X(max_height) X(max_width) X(min_height) X(min_width) X(opacity) X(order) X(outline) X(outline_style) X(outline_width) X(overflow) X(overflow_x) X(overflow_y) \
     X(padding) X(padding_block) X(padding_block_end) X(padding_block_start) X(padding_bottom) X(padding_inline) X(padding_inline_end) X(padding_inline_start) X(padding_left) X(padding_right) X(padding_top) \
     X(place_content) X(place_items) X(pointer_events) X(position) X(right) X(row_gap) X(scale) X(stop_color) X(stop_opacity) X(stroke) X(stroke_dasharray) X(stroke_dashoffset) X(stroke_linecap) X(stroke_linejoin) X(stroke_miterlimit) \
     X(stroke_opacity) X(stroke_width) X(text_align) X(text_anchor) X(text_decoration) X(text_decoration_line) X(text_indent) X(text_transform) X(top) X(transform) X(transform_origin) X(translate) X(vertical_align) X(visibility) \
@@ -566,14 +568,17 @@ static Decl* parseDecls(Arena& a, const char* t, size_t n) {
 // ---------------------------------------------------------------------------
 static bool mediaSize(const Page& p, Bit b, int* px);
 // Conditions see a common window, not the real one: it is rounded to 100 pixels.
+static const Elem* g_room; // the container that is asked instead of the window
 static bool oneFeature(const Page& p, Bit f) {
-    int w = (p.width * 100 / p.zoom + 50) / 100 * 100;
+    int w = g_room ? g_room->roomW * 100 / p.zoom : (p.width * 100 / p.zoom + 50) / 100 * 100, h = g_room ? g_room->roomH * 100 / p.zoom : 900;
+    auto across = [](Bit b) { return b.has("width") || b.has("inline-size"); };
+    auto down = [](Bit b) { return b.has("height") || b.has("block-size"); };
     f = f.trim();
     if (f.starts("prefers-color-scheme")) return f.has("light");
     if (f.starts("prefers-reduced-motion") || f.starts("prefers-reduced-transparency")) return f.has("reduce") || !f.has(":");
     if (f.starts("hover") || f.starts("any-hover")) return f.has("hover:") ? f.has(": hover") || f.has(":hover") : true;
     if (f.starts("pointer") || f.starts("any-pointer")) return f.has("fine");
-    if (f.starts("orientation")) return f.has("landscape");
+    if (f.starts("orientation")) return f.has("landscape") == (!g_room || w > h);
     if (f.starts("scripting")) return f.has("none");
     auto size = [&](Bit b, int* px) { return mediaSize(p, b, px); };
     size_t colon = 0;
@@ -582,13 +587,13 @@ static bool oneFeature(const Page& p, Bit f) {
     if (colon < f.n) {
         Bit name = Bit{f.t, colon}.trim(), v = Bit{f.t + colon + 1, f.n - colon - 1}.trim();
         if (!size(v, &px)) return false;
-        int have = name.has("height") ? 900 : w;
-        if (!name.has("width") && !name.has("height")) return false;
+        int have = down(name) ? h : w;
+        if (!across(name) && !down(name)) return false;
         return name.starts("min-") ? have >= px : name.starts("max-") ? have <= px : have == px;
     }
     // width >= 600px, 600px <= width < 900px
-    if (!f.has("width") && !f.has("height")) return false;
-    int have = f.has("height") ? 900 : w;
+    if (!across(f) && !down(f)) return false;
+    int have = down(f) ? h : w;
     for (size_t i = 0; i < f.n; i++) if (f.t[i] == '<' || f.t[i] == '>') {
         bool equal = i + 1 < f.n && f.t[i + 1] == '=', less = f.t[i] == '<';
         Bit left = Bit{f.t, i}.trim(), right = Bit{f.t + i + 1 + equal, f.n - i - 1 - equal}.trim();
@@ -622,6 +627,32 @@ bool mediaMatches(const Page& p, const char* t, size_t n) {
     return false;
 }
 
+static bool roomFits(const Page& p, const Elem* room, const When* w) {
+    for (; w; w = w->outer) {
+        Bit rest = Bit{w->t, w->n}.trim(), look = rest, name;
+        bool named = rest.n && rest.t[0] != '(' && nextPart(look, 0, &name) && !name.is("not") && !name.starts("style(") && !name.starts("scroll-state(");
+        if (named) rest = look;
+        bool tall = rest.has("height") || rest.has("block-size");
+        const Elem* k = room;
+        for (; k; k = k->style ? k->style->room : nullptr) {
+            const Style* s = k->style;
+            if (!s || (tall && s->contains < 2)) continue;
+            if (!named) break;
+            Bit all = {s->roomName, s->roomName ? strlen(s->roomName) : 0}, one;
+            bool hit = false;
+            while (!hit && nextPart(all, 0, &one)) hit = one.n == name.n && memcmp(one.t, name.t, one.n) == 0;
+            if (hit) break;
+        }
+        if (!k) return false;
+        const_cast<Elem*>(k)->roomAsked = true;
+        if (!k->roomW) return false; // not laid out yet
+        g_room = k;
+        bool ok = !rest.trim().n || mediaMatches(p, rest.t, rest.n);
+        g_room = nullptr;
+        if (!ok) return false;
+    }
+    return true;
+}
 static bool dependsOn(const Compound* c, bool state) { // state: on the mouse; else on neighbours
     for (; c; c = c->left) {
         if (!state && (c->relation == '+' || c->relation == '~')) return true;
@@ -704,6 +735,7 @@ bool cssState(Page& p, Elem* from, Elem* to, uint8_t bits) {
     }
     return any;
 }
+static const When* g_when; // that the rules being read are in
 static void putRule(Page& p, Rule* r) {
     uint32_t at = r->group ? ((r->at == BUCKETS ? 0 : r->at) + mixOf(r->group)) % BUCKETS : r->at;
     Sheet& s = *p.sheets;
@@ -717,6 +749,7 @@ static void addRule(Page& p, Selector* s, Decl* d, bool own) {
         if (!r) return;
         r->selector = s->right;
         r->decls = d;
+        r->when = g_when;
         r->weight = s->weight;
         r->order = static_cast<uint32_t>(++p.ruleCount);
         r->base = p.sheetBase;
@@ -766,6 +799,14 @@ static void parseBlock(Page& p, const char* t, size_t n, bool own, int depth) {
             if (head.starts("@media")) enter = mediaMatches(p, head.t + 6, head.n - 6);
             else if (head.starts("@supports")) enter = !head.has("not ") && !head.has("not(") && !head.has("display-p3") && !head.has("-webkit-touch");
             else if (head.starts("@layer")) enter = true;
+            else if (head.starts("@container") && depth < 8) {
+                When* w = p.look.make<When>();
+                if (!w) return;
+                *w = {head.t + 10, head.n - 10, g_when};
+                g_when = w;
+                parseBlock(p, t + from, to - from, own, depth + 1);
+                g_when = w->outer;
+            }
             if (enter && depth < 8) parseBlock(p, t + from, to - from, own, depth + 1);
             continue;
         }
@@ -838,7 +879,7 @@ const char* cssImport(const char*& at, const char* end, Arena& a) {
 // ---------------------------------------------------------------------------
 // Values
 // ---------------------------------------------------------------------------
-struct Around { const Page& p; int font, root; int zoom = 0; }; // what em, rem and vw refer to
+struct Around { const Page& p; int font, root; int zoom = 0; const Elem* room = nullptr; int base = 0; }; // what em, rem and vw refer to; base: what is 100%, if known
 struct Value { int64_t px, part, number; bool plain; }; // thousandths; part: of a percent
 
 static int64_t scaled(const Around& a, int64_t v) { return v * (a.zoom ? a.zoom : a.p.zoom) / 100; }
@@ -850,10 +891,22 @@ static bool unitValue(const Around& a, int64_t v, Bit u, Value* out) {
     else if (u.is("rem")) out->px = v * a.root;
     else if (u.is("%")) out->part = v;
     else if (u.is("ex") || u.is("ch")) out->px = v * a.font * 55 / 100;
-    else if (u.is("vw") || u.is("dvw") || u.is("svw") || u.is("lvw") || u.is("vi") || u.is("cqw") || u.is("cqi")) out->px = v * a.p.width / 100;
-    else if (u.is("vh") || u.is("dvh") || u.is("svh") || u.is("lvh") || u.is("vb") || u.is("cqh") || u.is("cqb")) out->px = scaled(a, v * 9);
-    else if (u.is("vmin") || u.is("cqmin")) out->px = scaled(a, v * 9);
-    else if (u.is("vmax") || u.is("cqmax")) out->px = v * a.p.width / 100;
+    else if (u.is("vw") || u.is("dvw") || u.is("svw") || u.is("lvw") || u.is("vi")) out->px = v * a.p.width / 100;
+    else if (u.is("vh") || u.is("dvh") || u.is("svh") || u.is("lvh") || u.is("vb")) out->px = scaled(a, v * 9);
+    else if (u.is("vmin")) out->px = scaled(a, v * 9);
+    else if (u.is("vmax")) out->px = v * a.p.width / 100;
+    else if (u.starts("cq")) {
+        const Elem *x = a.room, *y = a.room;
+        while (y && y->style && y->style->contains < 2) y = y->style->room;
+        if (x) const_cast<Elem*>(x)->roomAsked = true;
+        if (y) const_cast<Elem*>(y)->roomAsked = true;
+        const int64_t w = x && x->roomW ? v * x->roomW / 100 : v * a.p.width / 100, h = y && y->roomH ? v * y->roomH / 100 : scaled(a, v * 9);
+        if (u.is("cqw") || u.is("cqi")) out->px = w;
+        else if (u.is("cqh") || u.is("cqb")) out->px = h;
+        else if (u.is("cqmin")) out->px = w < h ? w : h;
+        else if (u.is("cqmax")) out->px = w > h ? w : h;
+        else return false;
+    }
     else if (u.is("pt")) out->px = scaled(a, v * 4 / 3);
     else if (u.is("cm")) out->px = scaled(a, v * 378 / 10);
     else if (u.is("mm")) out->px = scaled(a, v * 378 / 100);
@@ -866,7 +919,7 @@ static bool unitValue(const Around& a, int64_t v, Bit u, Value* out) {
 struct Calc {
     const Around& a; const char* t; size_t n, i; int depth;
     void blanks() { while (i < n && isBlank(t[i])) i++; }
-    int64_t size(const Value& v) const { return v.plain ? v.number : v.px + v.part * a.p.width / 100; }
+    int64_t size(const Value& v) const { return v.plain ? v.number : v.px + v.part * (a.base ? a.base : a.p.width) / 100; }
     bool term(Value* v) {
         blanks();
         if (i >= n || depth > 20) return false;
@@ -944,6 +997,14 @@ static bool valueOf(const Around& a, Bit b, Value* v) {
     if (!c.term(v)) return false;
     c.blanks();
     return c.i == b.n;
+}
+bool cssLength(const Page& p, const char* t, size_t n, int font, int base, int* px) {
+    const Around a = {p, font, p.html && p.html->style ? p.html->style->fontSize : font, 0, nullptr, base};
+    Value v;
+    if (!valueOf(a, {t, n}, &v)) return false;
+    const int64_t r = (v.px + v.part * base / 100) / 1000;
+    *px = static_cast<int>(r < 0 ? 0 : r > 1 << 23 ? 1 << 23 : r);
+    return true;
 }
 static bool mediaSize(const Page& p, Bit b, int* px) {
     Around a = {p, 16, 16, 100};
@@ -1142,7 +1203,7 @@ template <typename F> static void twoSides(Bit v, int a, int b, F set) {
 }
 
 static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, int root) {
-    Around a = {p, s.fontSize, root};
+    Around a = {p, s.fontSize, root, 0, s.room};
     if (v.is("inherit") || v.is("unset") || v.is("revert") || v.is("revert-layer") || v.is("initial")) {
         bool same = v.is("inherit"), first = v.is("initial");
         switch (prop) { // the ones that matter
@@ -1160,7 +1221,7 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
             case P_list_style: case P_list_style_type: s.list = first ? 1 : parent.list; return;
             case P_text_decoration: case P_text_decoration_line: s.lines = 0; return;
             case P_background: case P_background_color: s.background = same ? parent.background : 0; return;
-            case P_display: if (!same) s.display = D_INLINE; return;
+            case P_display: if (same) s.display = parent.display; else s.display = D_INLINE; return;
             case P_width: s.width = same ? parent.width : Len{}; return;
             case P_height: s.height = same ? parent.height : Len{}; return;
             case P_max_width: s.maxWidth = same ? parent.maxWidth : Len{}; return;
@@ -1169,7 +1230,7 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
             case P_margin: for (Len& l : s.margin) l = {0, 0, true}; return;
             case P_padding: for (Len& l : s.padding) l = {0, 0, true}; return;
             case P_border: for (uint8_t& b : s.borderStyle) b = 0; return;
-            case P_position: s.position = P_STATIC; return;
+            case P_position: s.position = same ? parent.position : static_cast<uint8_t>(P_STATIC); return;
             case P_background_image: s.back = nullptr; return;
             case P_mask: case P_mask_image: case P__webkit_mask: case P__webkit_mask_image: s.masked = false; s.cut = nullptr; return;
             case P_opacity: s.opacity = 256; s.faint = false; return;
@@ -1407,7 +1468,7 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
             if (v.is("smaller")) to = parent.fontSize * 833;
             if (v.is("larger")) to = parent.fontSize * 1200;
             Value x;
-            Around up = {p, parent.fontSize, root};
+            Around up = {p, parent.fontSize, root, 0, s.room};
             if (!to && valueOf(up, v, &x) && !x.plain) to = x.px + x.part * parent.fontSize / 100;
             if (to > 0) { s.fontSize = rounded(to); if (s.fontSize < 6) s.fontSize = 6; if (s.fontSize > 400) s.fontSize = 400; } else if (v.is("0") || v.is("0px")) s.fontSize = 1;
             break;
@@ -1482,9 +1543,22 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
         case P_grid_template_areas: s.areas = keep(); break;
         case P_grid_template: { Bit rows; bool names = v.has("\"") || v.has("'"); if (names) s.areas = keep(); if (nextPart(rest, '/', &rows) && rest.trim().n) s.columns = p.look.copy(rest.trim().t, rest.trim().n); break; }
         case P_grid_area: s.area = keep(); break;
-        case P_grid_column: case P_grid_column_start: s.gridColumn = keep(); break;
-        case P_grid_column_end: if (!s.gridColumn && v.starts("span")) s.gridColumn = keep(); break;
+        case P_container_type: s.contains = v.is("size") ? 2 : v.has("inline-size") ? 1 : 0; break;
+        case P_container_name: s.roomName = v.is("none") ? nullptr : keep(); break;
+        case P_container: if (nextPart(rest, '/', &w)) { w = w.trim(); s.roomName = w.is("none") ? nullptr : p.look.copy(w.t, w.n); rest = rest.trim(); s.contains = rest.is("size") ? 2 : rest.has("inline-size") ? 1 : 0; } break;
+        case P_grid_column: s.gridColumn = keep(); break;
         case P_grid_row: s.gridRow = keep(); break;
+        case P_grid_column_start: case P_grid_column_end: case P_grid_row_start: case P_grid_row_end: { // the other half stays
+            const char*& to = prop == P_grid_column_start || prop == P_grid_column_end ? s.gridColumn : s.gridRow;
+            Bit all = {to ? to : "", to ? strlen(to) : 0}, half[2] = {{"auto", 4}, {"auto", 4}};
+            for (int i = 0; i < 2 && nextPart(all, '/', &w); i++) half[i] = w.trim();
+            half[prop == P_grid_column_end || prop == P_grid_row_end] = v;
+            Buffer b;
+            if (b.append(half[0].t, half[0].n) && b.append(" / ") && b.append(half[1].t, half[1].n)) to = p.look.copy(b.text(), b.len);
+            b.release();
+            break;
+        }
+        case P_outline: case P_outline_style: case P_outline_width: s.noRing = v.is("0") || v.is("0px") || v.is("none") || v.starts("none ") || v.has(" none") || v.starts("0 "); break;
         default: break;
     }
 }
@@ -1502,7 +1576,7 @@ static const char OWN[] =
     "hr{border-top:1px solid #aaa;margin:.5em 0}table{display:table;border-spacing:2px;text-align:left;font-size:inherit}caption{display:table-caption;text-align:center}thead,tbody,tfoot{display:table-row-group}tr{display:table-row}td,th{display:table-cell;padding:1px;vertical-align:middle}"
     "th{text-align:center}col,colgroup{display:table-column}img,svg,video,audio{display:inline-block}"
     "input,textarea,select,button{display:inline-block;font-size:14px;color:#111;line-height:1.3;text-align:left;font-weight:normal;font-style:normal;white-space:nowrap;text-transform:none}"
-    "input,textarea,select{background:#fff;border:1px solid #8a93a0;border-radius:4px;padding:4px 6px;box-sizing:border-box}button,input[type=submit],input[type=button],input[type=reset]{background:#e9ecf1;border:1px solid #9aa3b0;border-radius:4px;padding:4px 12px;text-align:center}"
+    "input,textarea,select{background:#fff;border:1px solid #8a93a0;border-radius:4px;padding:4px 6px;box-sizing:border-box}button,input[type=submit],input[type=button],input[type=reset]{background:#e9ecf1;border:1px solid #9aa3b0;border-radius:4px;padding:4px 12px;text-align:center;box-sizing:border-box}"
     "input[type=checkbox],input[type=radio]{margin:3px;padding:0}input[type=image]{border:0;padding:0;background:none}textarea{font-family:monospace;white-space:pre-wrap}fieldset{border:1px solid #bbb;padding:.4em .8em;margin:0 2px}legend{padding:0 4px}"
     "summary{display:list-item;list-style:disc}iframe{border:2px solid #bbb;color:#666}figcaption{font-size:.95em}";
 
@@ -1520,7 +1594,7 @@ static void ownColor(const char* v, uint32_t* to) {
 static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, int root);
 static void attributes(Page& p, Elem* n, Style& s, const Style& up, int root) {
     if (!n->attrs) return;
-    Around a = {p, s.fontSize, root};
+    Around a = {p, s.fontSize, root, 0, s.room};
     Tag t = n->tag;
     if (n->svg) {
         for (const Attr* k = n->attrs; k; k = k->next) {
@@ -1712,6 +1786,7 @@ static void giveSlots(Page& p) { // which child is shown by which slot
     }
     slots.release();
 }
+static bool isFlexible(Display d) { return d == D_FLEX || d == D_INLINE_FLEX || d == D_GRID; }
 static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in it
     static const int MOST = 400;
     Match* found = static_cast<Match*>(kmallocAny(sizeof(Match) * MOST));
@@ -1749,6 +1824,7 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
         s.color = up.color; s.fontSize = up.fontSize; s.lineHeight = up.lineHeight; s.face = up.face; s.align = up.align; s.white = up.white; s.list = up.list; s.transform = up.transform;
         s.hidden = up.hidden; s.rtl = up.rtl; s.through = up.through; s.indent = up.indent; s.cellSpacing = up.cellSpacing; s.vars = up.vars;
         for (int i = 0; i < 4; i++) { s.margin[i] = s.padding[i] = {0, 0, true}; s.borderColor[i] = s.color; s.border[i] = 3; }
+        s.room = &s != n->style ? (up.contains ? n : up.room) : above && up.contains ? above : up.room;
         s.shrink = 1000;
         s.opacity = 256; s.svg = n->svg;
         s.items = AL_STRETCH; s.self = AL_AUTO; s.justify = AL_START; s.content = AL_STRETCH;
@@ -1775,7 +1851,7 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
             auto from = [&](uint32_t bucket) {
                 int steps = 0;
                 if (only) bucket = ((bucket == BUCKETS ? 0 : bucket) + mix) % BUCKETS;
-                for (const Rule* r = lists[bucket]; r && have < MOST; r = r->next) if ((all || r->group == only) && matches(who, r->selector, steps)) {
+                for (const Rule* r = lists[bucket]; r && have < MOST; r = r->next) if ((all || r->group == only) && matches(who, r->selector, steps) && (!r->when || roomFits(p, g_extra != K_NEVER && n->style->contains ? n : n->style->room, r->when))) {
                     // Insert in order: weight, then place in the sheets.
                     int i = have++;
                     for (; i && (found[i - 1].key > r->weight + plus || (found[i - 1].key == r->weight + plus && (found[i - 1].place > place || (found[i - 1].place == place && found[i - 1].rule->order > r->order)))); i--) found[i] = found[i - 1];
@@ -1841,6 +1917,7 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
         for (int what = 0; what < 4; what++) pass(d, have, what);
         if (n == p.html) root = s.fontSize;
 
+        if (s.contains && !n->isRoom) { if (Elem** at = p.rooms.add()) { *at = n; n->isRoom = true; } }
         if (s.masked && !(s.cut && s.cut->url)) s.background = 0;
         if (within) { // told apart from what is only inherited
             if (s.color != up.color) penOf(p, s, PEN_COLOR);
@@ -1863,6 +1940,11 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
         if (n->tag == T_NOSCRIPT) s.display = p.scripts ? D_NONE : s.display == D_NONE ? D_BLOCK : s.display;
         if ((s.wipe || (s.faint && !p.scripts)) && s.position == P_ABSOLUTE) s.display = D_NONE;
         if (s.sticky) for (Len& l : s.inset) l = {}; // it would only move while scrolling
+        if (s.display == D_INLINE && n->tag != T_IMG && n->tag != T_BR && n->tag != T_WBR && n->tag != T_IFRAME && n->tag != T_INPUT && n->tag != T_TEXTAREA && n->tag != T_SELECT && n->tag != T_CANVAS && n->tag != T_VIDEO && n->tag != T_AUDIO && n->tag != T_OBJECT && n->tag != T_EMBED && !n->svg) {
+            const Elem* k = above;
+            while (k && k->style && k->style->display == D_CONTENTS) k = shownParent(k);
+            if (k && k->style && isFlexible(k->style->display)) s.display = D_BLOCK;
+        }
         if (s.display != D_NONE && (s.side || s.position == P_ABSOLUTE || !n->parent)) {
             if (s.display == D_INLINE || s.display == D_INLINE_BLOCK) s.display = D_BLOCK;
             else if (s.display == D_INLINE_FLEX) s.display = D_FLEX;
@@ -1904,6 +1986,7 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
             if (x->moved && x->position == P_STATIC) { x->position = P_RELATIVE; for (Len& l : x->inset) l = {}; }
             for (int i = 0; i < 4; i++) if (!x->borderStyle[i]) x->border[i] = 0;
             if (x->sticky) for (Len& l : x->inset) l = {};
+            if (x->display == D_INLINE && isFlexible(s.display)) x->display = D_BLOCK;
             if (x->side || x->position == P_ABSOLUTE) {
                 if (x->display == D_INLINE || x->display == D_INLINE_BLOCK) x->display = D_BLOCK;
                 else if (x->display == D_INLINE_FLEX) x->display = D_FLEX;
@@ -1924,12 +2007,29 @@ void cssApply(Page& p) {
     p.lookFull = p.look.total;
 }
 static bool sameForChildren(const Style& a, const Style& b) {
-    if (a.rtl != b.rtl) return false;
+    if (a.rtl != b.rtl || a.room != b.room || a.contains != b.contains) return false;
+    if (a.contains && a.roomName != b.roomName && (!a.roomName || !b.roomName || strcmp(a.roomName, b.roomName))) return false;
     if (a.color != b.color || a.fontSize != b.fontSize || a.lineHeight != b.lineHeight || a.face != b.face || a.align != b.align || a.white != b.white || a.list != b.list || a.transform != b.transform || a.hidden != b.hidden || a.through != b.through || a.indent != b.indent || a.cellSpacing != b.cellSpacing) return false;
+    if (isFlexible(a.display) != isFlexible(b.display)) return false;
     if ((a.display == D_NONE) != (b.display == D_NONE) || (a.display != b.display && (a.display == D_CONTENTS || b.display == D_CONTENTS))) return false;
     const Var *x = a.vars, *y = b.vars;
     for (; x != y; x = x->next, y = y->next) if (!x || !y || strcmp(x->name, y->name) || strcmp(x->value, y->value)) return false;
     return true;
+}
+bool roomsChanged(Page& p) {
+    bool any = false;
+    for (int i = 0; i < p.rooms.n; i++) {
+        Elem* n = p.rooms.at[i];
+        const Style* s = n->style;
+        if (!s || !s->contains || !n->boxed) continue;
+        int w = n->boxW - s->border[1] - s->border[3] - s->padding[1].of(n->boxW) - s->padding[3].of(n->boxW), h = n->boxH - s->border[0] - s->border[2] - s->padding[0].of(n->boxW) - s->padding[2].of(n->boxW);
+        if (w < 0) w = 0;
+        if (h < 0) h = 0;
+        if (w == n->roomW && (h == n->roomH || s->contains < 2)) continue;
+        n->roomW = w; n->roomH = h;
+        if (n->roomAsked) { n->stale |= C_TREE; any = true; }
+    }
+    return any;
 }
 bool cssUpdate(Page& p) {
     if (p.sheetsStale || !p.sheets || !p.html || !p.html->style || p.look.total > p.lookFull * 2 + (16u << 20)) return false;

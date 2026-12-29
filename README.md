@@ -9,7 +9,7 @@
 
 Starts from a USB stick. Runs in memory and forgets everything when you switch it off.
 
-[![Version 13.0](https://img.shields.io/badge/version-13.0-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
+[![Version 13.1](https://img.shields.io/badge/version-13.1-2563eb)](https://github.com/ImMrHak/MrHakOs/commits/master)
 [![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c)](LICENSE)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
@@ -164,7 +164,7 @@ More in the [user guide](docs/USER-GUIDE.md).
 | Touchpad | PS/2 touchpads. Those connected by I2C, common in newer laptops, don't work yet |
 | Sound | Works in virtual machines, not yet confirmed on a real PC |
 | Video | H.264 with AAC. No VP9, AV1 or copy-protected video. YouTube stops after about 40 seconds |
-| Websites | Most sites we tried open and work: Wikipedia, Reddit, GitHub, X, YouTube, Al Jazeera and others. Small flaws in the layout are common. Amazon and IMDb stay blank behind their visitor check, and Twitch shows channels but not its home page. YouTube refuses most Tor addresses |
+| Websites | Most sites we tried open: Wikipedia, Reddit, GitHub, Amazon, IMDb, Stack Overflow, Pinterest, TikTok, X, YouTube and others. Small flaws in the layout are common. Some do not work: Discord needs WebAssembly, Twitch shows channels but not its home page, and eBay and the New York Times turn the browser away. There is no WebGL, and drawings on a canvas are not shown. YouTube refuses most Tor addresses |
 | Languages | Latin, Greek, Cyrillic, Arabic, Hebrew and Tifinagh letters. No Chinese, Japanese or Korean, and no emoji yet |
 | Programs for Linux | 64-bit system only. The tools above are tested; many others should run. No programs with windows of their own, none that wait for connections (web servers, `tmux`), and `htop` shows no tasks. They are gone after switching off and need memory: Python 35 MB, GCC 190 MB, Rust about 700 MB |
 | Processor | Uses one core |
