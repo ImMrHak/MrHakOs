@@ -32,7 +32,7 @@ struct Flow {                                       // the lines of one box
 struct Waiting { Elem* n; int x, y; uint16_t layer; };
 struct Track { int px, share, least; bool fits, range; };
 struct Context { uint16_t up; bool own; int32_t z; int rank; int place; }; // up: the stacking context around it; own: it is one itself
-struct Child { Elem* n; int w, min, h, from, to, x, y, col, row, cols, rows; };
+struct Child { Elem* n; int w, min, h, from, to, x, y, col, row, cols, rows, waits, clips, layers; }; // the last three: how far those lists were before it
 
 static bool isBlank(char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == '\f'; }
 static const char* said(const Elem* n) { return n->shown ? n->shown : n->text; }
@@ -54,7 +54,7 @@ struct Layout {
     Space* sp = nullptr;
     List<Atom> atoms;
     List<Waiting> waiting;
-    int depth = 0, lastBase = -1, work = 0;
+    int depth = 0, lastBase = -1, work = 0, again = 0;
     int16_t clip = -1;
     bool asking = false; // how wide it would like to be: a share of a width that is not known yet does not count
     uint16_t layer = 0;
@@ -157,6 +157,13 @@ struct Layout {
             i.x = x; i.y = y; i.w = w; i.h = h;
             i.radius = static_cast<uint16_t>(least(s.radius, least(w, h) / 2 > 0 ? least(w, h) / 2 : 0));
         }
+    }
+    static bool heeds(const Elem* n) { // does its inside depend on its height?
+        const uint8_t d = n->style->display;
+        if (isReplaced(n)) return false;
+        if (d == D_FLEX || d == D_INLINE_FLEX || d == D_GRID || d == D_INLINE_GRID) return true;
+        for (const Elem* c = n->first; c; c = c->next) if (c->tag && c->style && c->style->display != D_NONE && (c->style->position == P_ABSOLUTE || (c->style->height.set && c->style->height.part))) return true;
+        return false;
     }
     // Give a finished box another height: its frame items come first.
     void stretch(int from, int to, const Elem* n, int h) {
@@ -1083,6 +1090,7 @@ struct Layout {
                 if (s.rtl && free > 0 && !autoL && !autoR && align != AL_CENTER) x = x0 + ml + (align == AL_END ? 0 : free);
                 if (i) sp->y += gapY;
                 sp->y += k.margin[0].of(W);
+                c.x = x; c.w = w; c.y = sp->y; c.waits = waiting.n; c.clips = p.clips.n; c.layers = contexts.n;
                 int from = p.items.n, h = anyBox(c.n, x, sp->y, w);
                 if (k.position == P_RELATIVE) nudge(k, from, W);
                 c.from = from; c.to = p.items.n; c.h = h;
@@ -1093,9 +1101,21 @@ struct Layout {
             if (free > 0) for (int i = 0; i < list.n; i++) grows += list.at[i].n->style->grow;
             if (grows) { // those that grow share what is left
                 int by = 0;
+                bool anew = false; // what is inside has to know the height as well: everything from there on is made again
                 for (int i = 0; i < list.n; i++) {
                     Child& c = list.at[i];
                     int more = static_cast<int>(static_cast<int64_t>(free) * c.n->style->grow / (grows < 1000 ? 1000 : grows));
+                    if (!anew && more && again < 4 && heeds(c.n)) { anew = true; p.items.n = c.from; waiting.n = c.waits; p.clips.n = c.clips; contexts.n = c.layers; }
+                    if (anew) {
+                        again++;
+                        c.from = p.items.n;
+                        const int h = anyBox(c.n, c.x, c.y + by, c.w, more ? c.h + more : -1);
+                        again--;
+                        if (c.n->style->position == P_RELATIVE) nudge(*c.n->style, c.from, W);
+                        c.to = p.items.n;
+                        if (more) by += most(h - c.h, 0);
+                        continue;
+                    }
                     if (by) move(c.from, c.to, 0, by);
                     if (more) { stretch(c.from, c.to, c.n, c.h + more); by += more; }
                 }

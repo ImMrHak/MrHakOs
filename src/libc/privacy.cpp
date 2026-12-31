@@ -101,6 +101,8 @@ bool isAdvert(const char* host, const char* path) {
 const char ADVERT_SHEET[] =
     "ins.adsbygoogle,[id^='google_ads_'],[id^='div-gpt-ad'],[id^='taboola-'],.trc_related_container,.OUTBRAIN,.ob-widget,[data-ad-slot],[data-ad-unit],[data-google-query-id],[data-freestar-ad],"
     ".ad-slot,.ad-banner,.ad-container,.ad-wrapper,.ad-placeholder,.ad-unit,.advertisement,.adsbox,.dfp-ad,.gpt-ad,.google-ad,.banner-ad,.sticky-ad,#carbonads,"
+    "[data-component='ad-slot'],[data-testid='ad-unit'],.dotcom-ad,.ad-slot-header,.ad-slot-header__wrapper,[data-concert],div:has(>[data-concert^='leaderboard']),.leaderboard-ad,.top-ad,.adContainer,.cls-ad-top-center,.cls-ad-rail,[aria-label='Advertisement'],.adsbygoogle-noablate,"
+    "#credential_picker_container,#credential_picker_iframe," // Google asks by itself whether to sign in
     "iframe[src*='doubleclick.net'],iframe[src*='googlesyndication'],iframe[src*='amazon-adsystem'],iframe[id^='google_ads']{display:none!important}";
 
 // ---------------------------------------------------------------------------

@@ -141,6 +141,8 @@ struct Maker {
         if (is("Emoji_Modifier", "EMod")) { static const Range C[] = {{0x1F3FB, 0x1F3FF}}; putAll(s, C, not_); return; }
         if (is("Emoji_Component", "EComp")) { static const Range C[] = {{'#', '#'}, {'*', '*'}, {'0', '9'}, {0x200D, 0x200D}, {0x20E3, 0x20E3}, {0xFE0F, 0xFE0F}, {0x1F1E6, 0x1F1FF}, {0x1F3FB, 0x1F3FF}, {0xE0020, 0xE007F}}; putAll(s, C, not_); return; }
         if (is("Hex_Digit", "ASCII_Hex_Digit") || is("AHex", "Hex")) { static const Range C[] = {{'0', '9'}, {'A', 'F'}, {'a', 'f'}}; putAll(s, C, not_); return; }
+        if (is("Pattern_Syntax", "Pat_Syn")) { static const Range C[] = {{0x21, 0x2F}, {0x3A, 0x40}, {0x5B, 0x5E}, {0x60, 0x60}, {0x7B, 0x7E}, {0xA1, 0xA7}, {0xA9, 0xA9}, {0xAB, 0xAC}, {0xAE, 0xAE}, {0xB0, 0xB1}, {0xB6, 0xB6}, {0xBB, 0xBB}, {0xBF, 0xBF}, {0xD7, 0xD7}, {0xF7, 0xF7}, {0x2010, 0x2027}, {0x2030, 0x203E}, {0x2041, 0x2053}, {0x2055, 0x205E}, {0x2190, 0x245F}, {0x2500, 0x2775}, {0x2794, 0x2BFF}, {0x2E00, 0x2E7F}, {0x3001, 0x3003}, {0x3008, 0x3020}, {0x3030, 0x3030}, {0xFD3E, 0xFD3F}, {0xFE45, 0xFE46}}; putAll(s, C, not_); return; } // message formats are read with this
+        if (is("Pattern_White_Space", "Pat_WS")) { static const Range C[] = {{9, 13}, {' ', ' '}, {0x85, 0x85}, {0x200E, 0x200F}, {0x2028, 0x2029}}; putAll(s, C, not_); return; }
         for (auto& q : SCRIPTS) if (strcmp(v, q.name) == 0) { putAll(s, q.r, not_); return; }
         // Not known in detail: matches nothing, which serves pages better than an error.
         if (v != name) return;

@@ -1280,6 +1280,29 @@ template <typename F> static void twoSides(Bit v, int a, int b, F set) {
     set(a, x); set(b, y);
 }
 
+// The areas of a grid with a blank around every run of dots: ". .main. ." is allowed.
+static const char* apart(Page& p, const char* t) {
+    if (!t) return t;
+    size_t n = 0;
+    while (t[n]) n++;
+    char* out = nullptr;
+    size_t k = 0;
+    for (int turn = 0; turn < 2; turn++) {
+        bool in = false;
+        k = 0;
+        auto put = [&](char c) { if (out) out[k] = c; k++; };
+        for (size_t i = 0; i < n; i++) {
+            const char c = t[i], was = i ? t[i - 1] : ' ';
+            if (c == '"' || c == '\'') in = !in;
+            else if (in && !isBlank(c) && !isBlank(was) && was != '"' && was != '\'' && (c == '.') != (was == '.')) put(' ');
+            put(c);
+        }
+        if (k == n) return t;
+        if (!out && !(out = static_cast<char*>(p.look.get(k + 1)))) return t;
+    }
+    out[k] = '\0';
+    return out;
+}
 static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, int root) {
     Around a = {p, s.fontSize, root, 0, s.room};
     if (v.is("inherit") || v.is("unset") || v.is("revert") || v.is("revert-layer") || v.is("initial")) {
@@ -1621,7 +1644,7 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
         case P_column_gap: case P_grid_column_gap: length(s.gapX); break;
         case P_row_gap: case P_grid_row_gap: length(s.gapY); break;
         case P_grid_template_columns: s.columns = keep(); break;
-        case P_grid_template_areas: s.areas = keep(); break;
+        case P_grid_template_areas: s.areas = apart(p, keep()); break;
         case P_aspect_ratio: { // 16 / 9, 1.5, auto, auto 4 / 3
             int64_t a = 0, b = 1000;
             s.aspect = 0;
@@ -1645,13 +1668,24 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
             if (cols.has("auto-flow")) { s.gridDown = true; s.autoCols = without(cols); s.rowTracks = held(rows); break; }
             if (cols.n) s.columns = held(cols);
             if (!rows.has("\"") && !rows.has("'")) { s.rowTracks = held(rows); break; }
-            s.areas = p.look.copy(rows.t, rows.n);
+            s.areas = apart(p, p.look.copy(rows.t, rows.n));
             char sizes[300];
             size_t n = 0;
             bool open = false; // a row whose size has not come
             for (Bit r = rows; nextPart(r, 0, &part) && n + part.n + 8 < sizeof(sizes);) {
                 const bool name = *part.t == '"' || *part.t == '\'';
-                if (name) { if (open) { memcpy(sizes + n, "auto ", 5); n += 5; } open = true; continue; }
+                if (name) { // "a b""c d"40px may be written without blanks
+                    size_t i = 0;
+                    while (i < part.n && (part.t[i] == '"' || part.t[i] == '\'') && n + 6 < sizeof(sizes)) {
+                        const char q = part.t[i++];
+                        while (i < part.n && part.t[i] != q) i++;
+                        i++;
+                        if (open) { memcpy(sizes + n, "auto ", 5); n += 5; }
+                        open = true;
+                    }
+                    if (i >= part.n || n + part.n + 8 >= sizeof(sizes)) continue;
+                    part = Bit{part.t + i, part.n - i};
+                }
                 if (*part.t != '[') open = false;
                 memcpy(sizes + n, part.t, part.n); n += part.n; sizes[n++] = ' ';
             }
