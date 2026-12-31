@@ -37,6 +37,7 @@ How: [open an issue](https://github.com/ImMrHak/MrHakOs/issues/new) with the mod
 
 - [ ] Listening sockets for programs, all tasks in `/proc`
 - [ ] Shorter pauses while starting
+- [ ] Tor: ask several directory servers for the key of the first relay at once. One after the other can take a minute when some are slow (`torFetchNtorKey`)
 - [ ] JPEG 2000 and JBIG2 in PDF documents
 - [ ] Separate the network cards from the protocols: `network.hpp` holds both
 - [ ] Split the largest files (`desktop.cpp`, `browser.cpp`, `shell.cpp`)

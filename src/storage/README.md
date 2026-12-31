@@ -43,7 +43,7 @@ It was tested with a second reader written in Python, and with the recorded writ
 A disk has two places of 96 MiB for the system, at sectors 2048 and 198656, and two for GRUB. An update goes to
 the place not in use, is read back and compared, and then one sector is written: the GPT header, or the boot
 sector on disks set up from a BIOS computer. Before that sector the old system counts, after it the new one.
-The version is in the serial number of the FAT partition (`4D48` and 1402 for 14.2).
+The version is in the serial number of the FAT partition (`4D48` and 1403 for 14.3).
 
 How an update is published: [Building](../../docs/BUILDING.md#publishing-a-release).
 
