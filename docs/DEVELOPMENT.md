@@ -184,7 +184,7 @@ MrHakOS/
 │   └── gen_ca_roots.py             # Regenerate the built-in authority list
 ├── secureboot/                      # shim and MokManager, signed by Microsoft and Debian (see Secure Boot)
 └── src/
-    ├── cage/                        # The browser as a program (64-bit): its start, and the kernel functions it expects
+    ├── cage/                        # The browser as a program (64-bit): its start, and the kernel functions it expects; decoders.cpp for files
     ├── boot/
     │   ├── uefi_loader.cpp          # UEFI loader (BOOTX64.EFI)
     │   ├── unpack.asm, unlzma.cpp   # Unpack the kernel at the start
@@ -224,6 +224,7 @@ MrHakOS/
         ├── land.cpp                 # The hills of the background and the boot animation
         ├── browser.cpp              # The browser: window, loading, forms, cookies
         ├── cage.cpp                 # The wall around the browser: every call it can make, and its start
+        ├── helper.cpp               # PDF, pictures, music and films behind the same wall, for the desktop
         ├── address.cpp              # IPv4 and IPv6 addresses as text
         ├── html.cpp, css.cpp, layout.cpp, paint.cpp  # Its engine
         ├── image.cpp, webp.cpp, svg.cpp, color.cpp  # Pictures
@@ -426,7 +427,13 @@ The stages of a pipeline run one after the other, each passing its full output t
 - **One thread at a time.** The browser was written for cooperative tasks. `cageTake` and `cageGive` let only one of its threads run its code, and change only in calls that wait. The timer still gives the rest of the system its turns.
 - **Tor cannot be left.** Whether a process uses Tor is settled when it starts.
 - **Memory.** Pages come when they are first touched (`cageRoom` refuses before the PC runs out), and are overwritten when they go (`Space::secret`).
-- The 64-bit kernel is linked with `--gc-sections`, so engine code that only the browser uses is not in it. Vector pictures, PDF, films and pictures opened from Files are still decoded in the kernel.
+- The 64-bit kernel is linked with `--gc-sections`, so code that only this program uses is not in it.
+
+The same program also takes files from strangers apart for the desktop (`CageKind`): one process for each PDF document, picture or film. `src/cage/decoders.cpp` is the work inside. `helper.cpp` offers the functions of `pdf.hpp` and `player.hpp`, `decodeImage` and `tuneTags` to the rest of the kernel as before, and hands the work over. The 32-bit kernel does it all by itself.
+
+- Such a process sees its one file, lent for reading without a copy (`spaceLend`), and may make only the few calls in `forHelpers`: no network, no other file, no window.
+- `helper.cpp` checks every size and number that comes back. A broken decoder can show a wrong picture, nothing more; the window then says that the document or film was closed.
+- The file must stay in memory until `helperEnd` has returned.
 
 ### Tasks and the timer
 

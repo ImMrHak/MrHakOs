@@ -29,6 +29,7 @@ struct Space {
 };
 
 bool spaceShow(Space* s, uint64_t at, uint8_t* page); // a page of the kernel (pageNew) that the program can read
+uint64_t spaceLend(Space* s, uint64_t at, const uint8_t* d, size_t n); // shows bytes of the kernel without copying them, for reading only; they have to stay until the space is gone. Where they are, 0: no memory
 void spaceEmpty(Space* s, uint64_t from, uint64_t to); // the mapping stays, its pages go
 uint8_t* pageNew(bool zero);
 void pageDrop(uint8_t* p);

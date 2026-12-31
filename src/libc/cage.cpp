@@ -6,6 +6,7 @@
 #include <console.hpp>
 #include <crypto.hpp>
 #include <desktop.hpp>
+#include <helper.hpp>
 #include <dns.hpp>
 #include <interrupts.hpp>
 #include <nettools.hpp>
@@ -36,6 +37,7 @@ struct Cage {
     Task* waiting[THREADS];                 // for their turn
     CageNow* now;
     bool tor, text;
+    Helper* helper;                         // a decoder; null: the browser
     uint8_t id;                             // for ways through Tor of its own
     uint32_t touchedMs, keyMs;              // when the user last did something in it; 0: that has had its effect
     uint32_t saidMs;
@@ -70,6 +72,10 @@ void cageGive(Cage* c) {
 
 static void refresh(Cage* c) { // what the program can see
     CageNow& n = *c->now;
+    const HeapStats h = heapStats();
+    const uint64_t spare = h.total / 16 < 64u << 20 ? h.total / 16 : 64u << 20, left = h.total - h.used;
+    n.room = left > spare ? left - spare : 0;
+    if (c->helper) { n.sound = c->helper->kind == CAGE_PLAYER && soundHere(); n.closing = c->helper->closing || taskCurrent()->killed; return; }
     const Console* k = console();
     const TabView* v = c->text ? nullptr : k->view;
     n.unixMs = clockUnixMillis(); n.at = timerMillis();
@@ -85,9 +91,6 @@ static void refresh(Cage* c) { // what the program can see
     if (v) { n.wantW = v->wantW; n.wantH = v->wantH; n.scale = v->scale; n.mouseX = v->mouseX; n.mouseY = v->mouseY; }
     const uint32_t colours[CAGE_COLOURS] = {ui::BAR, ui::TITLE, ui::BODY, ui::SIDE, ui::FIELD, ui::HOT, ui::PANEL, ui::LINE, ui::EDGE, ui::KNOB, ui::STRONG, ui::TEXT, ui::SOFT, ui::FAINT, ui::ACCENT, ui::PICK, ui::PICK_HOT};
     for (int i = 0; i < CAGE_COLOURS; i++) n.colour[i] = colours[i];
-    const HeapStats h = heapStats();
-    const uint64_t spare = h.total / 16 < 64u << 20 ? h.total / 16 : 64u << 20, left = h.total - h.used;
-    n.room = left > spare ? left - spare : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +192,64 @@ static bool show(Space* s, uint64_t from, uint64_t w, uint64_t h, uint64_t y0, u
     return true;
 }
 
+// ---- The decoders ----
+bool cageAlone(const Cage* c) { return c->helper; }
+static bool forHelpers(const Cage* c, uint64_t k) {
+    switch (k) {
+        case CAGE_RELAX: case CAGE_YIELD: case CAGE_SELF: case CAGE_END: case CAGE_EXIT: case CAGE_GIVE: case CAGE_RANDOM: case CAGE_LOG:
+        case CAGE_WORK: case CAGE_PART: case CAGE_DONE: return true;
+        case CAGE_FILM: case CAGE_FRAME: case CAGE_VOICE: case CAGE_HUSH: case CAGE_SOUND: case CAGE_TUNE: return c->helper->kind == CAGE_PLAYER;
+        default: return false;
+    }
+}
+static bool bring(Space* s, void* to, uint64_t from, uint64_t n) { // much of it, while others run
+    for (uint64_t at = 0; at < n; at += 4u << 20) { if (!copyIn(s, static_cast<uint8_t*>(to) + at, from + at, n - at < 4u << 20 ? n - at : 4u << 20)) return false; taskSlice(); }
+    return true;
+}
+static int64_t answerHelper(Cage* c, Space* s, const Regs* r) {
+    Helper& h = *c->helper;
+    const uint64_t a = r->di, b = r->si, d = r->dx;
+    switch (r->ax) {
+        case CAGE_WORK:
+            while (!h.posted && !h.closing && !cageEnding()) cpuRelax();
+            if (!h.posted || h.closing || cageEnding()) return 0;
+            h.posted = false;
+            return copyOut(s, a, &h.work, sizeof(h.work));
+        case CAGE_PART: {
+            if (h.done || h.posted || a >= PARTS || !d || d > bigLimit() || h.part[a].data) return 0; // each one once
+            if (a == PART_PIXELS && h.pixels) return h.painted = d == h.pixelBytes && bring(s, h.pixels, b, d);
+            Buffer& t = h.part[a];
+            uint8_t* p = static_cast<uint8_t*>(kmallocAny(d + 1));
+            if (!p) return 0;
+            if (!bring(s, p, b, d)) { kfree(p); return 0; }
+            p[d] = 0;
+            t.data = reinterpret_cast<char*>(p); t.len = d; t.cap = d + 1;
+            return 1;
+        }
+        case CAGE_DONE: if (!h.done) { h.value = static_cast<int64_t>(a); h.done = true; if (h.waiter) h.waiter->idle = false; } return 0;
+        case CAGE_FILM: return copyIn(s, &h.film, a, sizeof(h.film));
+        case CAGE_FRAME: {
+            const int w = c->now->filmW, high = c->now->filmH;
+            if (b != static_cast<uint64_t>(w) || d != static_cast<uint64_t>(high) || w <= 0 || high <= 0 || w > 4096 || high > 4096) return 0;
+            const uint64_t bytes = b * d * 4;
+            if (h.frameW != w || h.frameH != high || !h.frame) {
+                uint32_t* p = static_cast<uint32_t*>(kmallocAny(bytes));
+                if (!p) return 0;
+                kfree(h.frame);
+                h.frame = p; h.frameW = w; h.frameH = high;
+                memset(p, 0, bytes);
+            }
+            h.newFrame = copyIn(s, h.frame, a, bytes);
+            if (h.newFrame && h.player) h.player->fresh = true;
+            return h.newFrame;
+        }
+        default: return -1;
+    }
+}
+
 static int64_t answer(Cage* c, Space* s, const Regs* r) {
+    if (c->helper && !forHelpers(c, r->ax)) return -1;
+    if (r->ax >= CAGE_WORK) return c->helper ? answerHelper(c, s, r) : -1;
     const uint64_t a = r->di, b = r->si, d = r->dx, e = r->r10, f = r->r8;
     char path[512], text[1024];
     switch (r->ax) {
@@ -371,7 +431,7 @@ int64_t cageCall(Cage* c, Space* s, Regs* r) {
     if (r->ax == CAGE_END) { cageGive(c); return -1; }
     // Only what waits gives up the turn; all else is one step for the program.
     const uint64_t k = r->ax;
-    const bool waits = k == CAGE_RELAX || k == CAGE_YIELD || k == CAGE_LOOKUP || k == CAGE_CONNECT || k == CAGE_TOR || k == CAGE_SEND || k == CAGE_RECV || k == CAGE_CLOCK || k == CAGE_TAB || k == CAGE_SWITCH || k == CAGE_SAVE || k == CAGE_PRINT || k == CAGE_CLOSE;
+    const bool waits = k == CAGE_RELAX || k == CAGE_YIELD || k == CAGE_LOOKUP || k == CAGE_CONNECT || k == CAGE_TOR || k == CAGE_SEND || k == CAGE_RECV || k == CAGE_CLOCK || k == CAGE_TAB || k == CAGE_SWITCH || k == CAGE_SAVE || k == CAGE_PRINT || k == CAGE_CLOSE || k == CAGE_WORK || k == CAGE_PART;
     if (waits) cageGive(c);
     const int64_t v = answer(c, s, r);
     if (waits) cageTake(c);
@@ -425,7 +485,7 @@ static bool load(Space* s, uint64_t base, uint64_t* entry) {
 
 static uint8_t g_nextId = 0;
 // The status as wait() has it, or -1: not enough memory.
-static int run(const char* first, bool tor, bool text) {
+static int run(const char* first, bool tor, bool text, Helper* h = nullptr) {
     if (!g_cageClock) g_cageClock = reinterpret_cast<CageClock*>(pageNew(true));
     Cage* c = static_cast<Cage*>(kmalloc(sizeof(Cage)));
     CageNow* now = reinterpret_cast<CageNow*>(pageNew(true));
@@ -437,10 +497,10 @@ static int run(const char* first, bool tor, bool text) {
         c->now = now; c->tor = tor; c->text = text;
         do g_nextId++; while (!g_nextId);
         c->id = g_nextId;
-        copyText(c->home, sizeof(c->home), shellGet("HOME"));
-        copyText(now->home, sizeof(now->home), c->home);
+        c->helper = h;
+        if (!h) { copyText(c->home, sizeof(c->home), shellGet("HOME")); copyText(now->home, sizeof(now->home), c->home); }
         g_cageClock->ms = timerMillis();
-        uint64_t place[3], entry = 0, low = 0, top = 0;
+        uint64_t place[4], entry = 0, low = 0, top = 0;
         rng_bytes(reinterpret_cast<uint8_t*>(place), sizeof(place));
         auto spread = [&](int i) { return static_cast<uint64_t>(i + 1) * 0x100000000000ull + ((place[i] & 0xFFFFFFF) << 12); };
         uint64_t heap = heapStats().total / 4 * 3 & ~(PAGE - 1);
@@ -454,6 +514,13 @@ static int run(const char* first, bool tor, bool text) {
         ok = ok && spaceShow(s, page, reinterpret_cast<uint8_t*>(now)) && spaceShow(s, page + PAGE, reinterpret_cast<uint8_t*>(g_cageClock));
         ok = ok && stackFor(c, s, text ? 1u << 20 : 8u << 20, nullptr, &low, &top) && (!n || copyOut(s, top - n - 16, first, n));
         now->stackLow = low;
+        if (h) {
+            now->kind = h->kind; now->fileLen = h->fileLen;
+            now->paused = h->player && h->player->paused; now->filmW = h->wantW; now->filmH = h->wantH;
+            if (h->fileLen) ok = ok && (now->file = spaceLend(s, spread(3) + 0x100000000000ull, h->file, h->fileLen)) != 0; // behind the stacks
+            if (ok) { h->now = now; refresh(c); status = cageRun(c, s, entry, top, page, 0, h->name); h->now = nullptr; if (status != -1) s = nullptr; }
+            ok = false;
+        }
         if (ok) {
             const uint64_t at = n ? top - n - 16 : 0;
             const bool once = g_torOnce, quiet = g_torQuiet;
@@ -471,6 +538,13 @@ static int run(const char* first, bool tor, bool text) {
     if (now) { memset(static_cast<void*>(now), 0, PAGE); pageDrop(reinterpret_cast<uint8_t*>(now)); }
     kfree(c);
     return status;
+}
+
+void helperTask(void* arg) { // helper.cpp starts it
+    Helper* h = static_cast<Helper*>(arg);
+    if (!h->closing) h->status = run(nullptr, false, false, h);
+    h->gone = true;
+    if (h->waiter) h->waiter->idle = false;
 }
 
 int cmdBrowser(int argc, char** argv) {

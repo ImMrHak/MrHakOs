@@ -132,7 +132,9 @@ Space* spaceNew() {
     pd[0] = own[0]; pd[1] = own[1];
     return s;
 }
+static const uint64_t LENT = 1ull << 9; // of the bits that the processor leaves to us: memory of the kernel, shown by spaceLend
 static void letGo(const Space* s, uint64_t e) {
+    if (e & LENT) return;
     uint8_t* p = reinterpret_cast<uint8_t*>(e & ADDR);
     if (s->secret && refsOf(p) == 1) wipe(p);
     pageDrop(p);
@@ -250,12 +252,12 @@ void spaceUnmap(Space* s, uint64_t from, uint64_t to) {
     if (!cutAt(s, from) || !cutAt(s, to)) return;
     spaceSync(s, from, to);
     int n = 0;
-    eachPage(s, from, to, [&](uint64_t& e, uint64_t at) { letGo(s, e); e = 0; s->pages--; if (++n < 64) flushOne(at); });
+    eachPage(s, from, to, [&](uint64_t& e, uint64_t at) { if (!(e & LENT)) s->pages--; letGo(s, e); e = 0; if (++n < 64) flushOne(at); });
     if (n >= 64) flushAll();
     for (Vma** at = &s->vmas; *at && (*at)->from < to;) { Vma* v = *at; if (v->from >= from) { *at = v->next; freeVma(v); } else at = &v->next; }
 }
 void spaceEmpty(Space* s, uint64_t from, uint64_t to) {
-    eachPage(s, from, to, [&](uint64_t& e, uint64_t) { letGo(s, e); e = 0; s->pages--; });
+    eachPage(s, from, to, [&](uint64_t& e, uint64_t) { if (!(e & LENT)) s->pages--; letGo(s, e); e = 0; });
     flushAll();
 }
 bool spaceShow(Space* s, uint64_t at, uint8_t* page) {
@@ -266,6 +268,24 @@ bool spaceShow(Space* s, uint64_t at, uint8_t* page) {
     *e = reinterpret_cast<uint64_t>(page) | P | US | NX;
     s->pages++;
     return true;
+}
+uint64_t spaceLend(Space* s, uint64_t at, const uint8_t* d, size_t n) {
+    const uint64_t from = reinterpret_cast<uint64_t>(d), off = from & (PAGE - 1), pages = (off + n + PAGE - 1) >> 12;
+    if (!n || at & (PAGE - 1) || spaceMap(s, at, pages * PAGE, PROT_READ, true, false, nullptr, 0) < 0) return 0;
+    for (uint64_t i = 0; i < pages; i++) {
+        if (!(i & 4095)) taskSlice();
+        uint64_t* e = entryOf(s, at + i * PAGE, true);
+        if (!e) return 0;
+        const uint64_t page = (from & ~(PAGE - 1)) + i * PAGE;
+        if (page >= from && page + PAGE <= from + n) { *e = page | P | US | NX | LENT; continue; }
+        uint8_t* own = pageNew(true); // the first and the last one hold other things too: a copy of our part
+        if (!own) return 0;
+        const uint64_t a = page < from ? from : page, b = page + PAGE > from + n ? from + n : page + PAGE;
+        memcpy(own + (a - page), reinterpret_cast<const uint8_t*>(a), b - a);
+        *e = reinterpret_cast<uint64_t>(own) | P | US | NX;
+        s->pages++;
+    }
+    return at + off;
 }
 static uint64_t roomBelow(Space* s, uint64_t size) { // the highest free place
     const uint64_t top = 0x7FFF00000000ull;

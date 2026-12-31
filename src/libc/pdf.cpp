@@ -1120,3 +1120,4 @@ const PdfTitle* pdfTitles(Pdf* p, int* n) {
     *n = p->titles.n;
     return p->titles.at;
 }
+bool pdfGone(Pdf*) { return false; }

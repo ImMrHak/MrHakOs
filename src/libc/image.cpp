@@ -192,6 +192,9 @@ static Picture32* newPicture(int64_t w, int64_t h) {
     return p;
 }
 void freeImage(Picture32*& p) { if (p) { kfree(p->px); kfree(p->source); kfree(p); } p = nullptr; }
+#if defined(__x86_64__) && !defined(CAGE) // the desktop has the decoders do it
+Picture32* helperDrawing(const uint8_t* d, size_t n, int w, int h);
+#else
 static uint32_t be32(const uint8_t* d) { return static_cast<uint32_t>(d[0]) << 24 | static_cast<uint32_t>(d[1]) << 16 | static_cast<uint32_t>(d[2]) << 8 | d[3]; }
 static uint8_t clamp8(int v) { return static_cast<uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v); }
 
@@ -642,9 +645,14 @@ Picture32* decodeImage(const uint8_t* d, size_t n, const char** problem) {
     *problem = "this kind of picture is not supported";
     return nullptr;
 }
+#endif
 // Smaller: the mean of what falls into a pixel. Larger: between the neighbours.
 Picture32* scaleImage(const Picture32* f, int w, int h) {
+#if defined(__x86_64__) && !defined(CAGE)
+    if (f->source) if (Picture32* p = helperDrawing(f->source, f->sourceLen, w, h)) { p->ownW = f->ownW; p->ownH = f->ownH; return p; } // helper.cpp
+#else
     if (f->source) if (Picture32* p = svgFile(f->source, f->sourceLen, w, h)) { p->ownW = f->ownW; p->ownH = f->ownH; return p; }
+#endif
     Picture32* p = newPicture(w, h);
     if (!p) return nullptr;
     p->clear = f->clear; p->ownW = f->ownW; p->ownH = f->ownH;

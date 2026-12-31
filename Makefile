@@ -253,13 +253,8 @@ X64_OBJS := \
 	$(BUILD_DIR)/html64.o \
 	$(BUILD_DIR)/paint64.o \
 	$(BUILD_DIR)/image64.o \
-	$(BUILD_DIR)/pdf64.o \
 	$(BUILD_DIR)/reader64.o \
 	$(BUILD_DIR)/jukebox64.o \
-	$(BUILD_DIR)/tune64.o \
-	$(BUILD_DIR)/h26464.o \
-	$(BUILD_DIR)/aac64.o \
-	$(BUILD_DIR)/player64.o \
 	$(BUILD_DIR)/sound64.o \
 	$(BUILD_DIR)/chime64.o \
 	$(BUILD_DIR)/motion64.o \
@@ -275,7 +270,6 @@ X64_OBJS := \
 	$(BUILD_DIR)/linux_mem64.o \
 	$(BUILD_DIR)/pkg64.o \
 	$(BUILD_DIR)/play64.o \
-	$(BUILD_DIR)/webp64.o \
 	$(BUILD_DIR)/shell64.o \
 	$(BUILD_DIR)/roots64.o \
 	$(BUILD_DIR)/revocation64.o \
@@ -302,10 +296,8 @@ X64_OBJS := \
 	$(BUILD_DIR)/mt792264.o \
 	$(BUILD_DIR)/iwlwifi64.o \
 	$(BUILD_DIR)/unlzma64.o \
-	$(BUILD_DIR)/svg64.o \
-	$(BUILD_DIR)/css64.o \
-	$(BUILD_DIR)/js_num64.o \
 	$(BUILD_DIR)/cage64.o \
+	$(BUILD_DIR)/helper64.o \
 	$(BUILD_DIR)/wireless64.o \
 	$(BUILD_DIR)/wireless_ath9k64.o \
 	$(BUILD_DIR)/wireless_rtlwifi64.o \
@@ -324,7 +316,7 @@ CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -ffunction-sections -fdata-sections -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := address cage fence jukebox reader shot stick aml power keep settings touch touch_i2c touch_acpi gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := address cage helper fence jukebox reader shot stick aml power keep settings touch touch_i2c touch_acpi gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point, motion.cpp mixes many pixels at once; nothing else may use those registers.
@@ -354,7 +346,7 @@ $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 
 # What reads data from strangers checks its stack before it returns: see fault.cpp.
-WARY := address cage tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick touch_acpi
+WARY := address cage helper tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick touch_acpi
 $(WARY:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 $(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 
@@ -362,7 +354,7 @@ $(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protect
 # as in the 32-bit kernel, built to lie anywhere, and joined to one piece that cage.cpp carries.
 CAGE_DIR := $(BUILD_DIR)/cage
 CAGE_FILE := $(CAGE_DIR)/browser.pack
-CAGE_NAMES := program browser html css layout dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data wasm svg image webp h264 aac color paint tune player privacy web tls x509 revocation aead crypto pubkey address tor_verify text string heap
+CAGE_NAMES := program decoders pdf browser html css layout dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data wasm svg image webp h264 aac color paint tune player privacy web tls x509 revocation aead crypto pubkey address tor_verify text string heap
 CAGE_OBJS := $(CAGE_NAMES:%=$(CAGE_DIR)/%.o)
 CAGE_CXXFLAGS := -target x86_64-elf -D__x86_64__ -DCAGE $(COMMON_CXXFLAGS) -fPIE -fvisibility=hidden -ffunction-sections -fdata-sections -fno-math-errno -Wno-new-returns-null -fno-asynchronous-unwind-tables -fstack-protector-strong -mstack-protector-guard=global
 $(filter-out $(patsubst %,$(CAGE_DIR)/%.o,css layout js_vm js_text js_regex wasm paint image webp h264 aac color string heap),$(CAGE_OBJS)): CAGE_CXXFLAGS += -Oz

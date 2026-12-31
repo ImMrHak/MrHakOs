@@ -27,6 +27,7 @@ static const uint64_t PAGE = 4096;
 static const CageNow* g_now;
 static const CageClock* g_clock;
 
+int64_t cageAsk(uint64_t n, uint64_t a, uint64_t b, uint64_t c);   // for decoders.cpp
 static inline int64_t ask(uint64_t n, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0, uint64_t d = 0, uint64_t e = 0) {
     register uint64_t r10 asm("r10") = d;
     register uint64_t r8 asm("r8") = e;
@@ -34,6 +35,7 @@ static inline int64_t ask(uint64_t n, uint64_t a = 0, uint64_t b = 0, uint64_t c
     asm volatile("syscall" : "=a"(v) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8) : "rcx", "r11", "memory");
     return v;
 }
+int64_t cageAsk(uint64_t n, uint64_t a, uint64_t b, uint64_t c) { return ask(n, a, b, c); }
 static uint64_t at(const void* p) { return reinterpret_cast<uint64_t>(p); }
 
 // ---- Its end, and stacks that were written past ----
@@ -325,6 +327,7 @@ void soundWrite(Voice* v, const int16_t* d, int n) { if (n > 0) ask(CAGE_SOUND, 
 // The start
 // ---------------------------------------------------------------------------
 void browserMain(const char* first, bool tor, bool text);
+void decoderMain(const CageNow* now);
 extern "C" __attribute__((noreturn, used)) void cageStart(const CageNow* now, const char* first) {
     g_now = now;
     g_clock = reinterpret_cast<const CageClock*>(reinterpret_cast<const uint8_t*>(now) + PAGE);
@@ -338,6 +341,7 @@ extern "C" __attribute__((noreturn, used)) void cageStart(const CageNow* now, co
     rng_bytes(reinterpret_cast<uint8_t*>(&guard), sizeof(guard));
     __stack_chk_guard = guard & ~static_cast<uintptr_t>(255);
     heapInit(false, now->heap, now->heapEnd);
+    if (now->kind != CAGE_BROWSER) { decoderMain(now); ask(CAGE_EXIT, 0); }
     g_torOnce = !now->direct;
     look();
     useRoots();

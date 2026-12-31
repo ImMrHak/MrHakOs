@@ -29,4 +29,6 @@ const PdfLink* pdfLinks(Pdf* p, int page, int* n);
 const PdfTitle* pdfTitles(Pdf* p, int* n);                      // the table of contents
 int pdfMissing(Pdf* p);                                         // pictures on the last page in a format that is not known
 
+bool pdfGone(Pdf* p);                                           // its reader made a mistake and was closed: nothing more comes
+
 #endif

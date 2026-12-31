@@ -50,11 +50,36 @@ enum CageCall : uint64_t {
     CAGE_HUSH,          // (voice) close it
     CAGE_SOUND,         // (voice, samples or 0, count)
     CAGE_TUNE,          // (voice, what, value) -> see CageTune
+    // Only for the decoders, which have these, a few harmless ones from above, and nothing else:
+    CAGE_WORK,          // (to a CageWork) -> 1: something to do; 0: the end
+    CAGE_PART,          // (CagePart, data, count) of the answer
+    CAGE_DONE,          // (value) the answer is complete
+    CAGE_FILM,          // (from a CageFilm) how the playing goes
+    CAGE_FRAME,         // (pixels, w, h) of the film
     CAGE_CALLS
+};
+
+// The same program also does what is dangerous about files from strangers: it takes PDF documents,
+// pictures, music and films apart for the desktop. As a decoder it sees one file and has no
+// network, no other files, no keys and no window. The kernel's side is helper.cpp.
+enum CageKind : uint32_t { CAGE_BROWSER, CAGE_DOCUMENT, CAGE_PICTURE, CAGE_PLAYER };
+enum CageJob : uint32_t { JOB_OPEN, JOB_DRAW, JOB_READ, JOB_PICTURE, JOB_TAGS, JOB_PLAY };
+enum CagePart : uint32_t { PART_HEAD, PART_PIXELS, PART_LIST, PART_MORE, PART_TEXT, PARTS };
+struct CageWork { uint32_t job; int32_t page, w, h; char word[128]; };
+struct CageDocument { int32_t pages, titles; char name[256]; }; // PART_LIST: two int32_t for each page, PART_MORE: CageLink for the table of contents
+struct CagePage { int32_t chars, links, missing; };         // PART_LIST: PdfChar, PART_MORE: CageLink
+struct CageLink { int32_t x, y, w, h, page, text; };         // text: where in PART_TEXT, -1 none. In a table of contents x is the level
+struct CagePicture { int32_t w, h, ownW, ownH, clear, drawing; };
+struct CageFilm {
+    uint32_t order;                             // of CageNow, the last one that was followed
+    uint8_t paused, seeking, ended, waiting, sound, picture;
+    int32_t ready, w, h;
+    int64_t duration, time;
+    char problem[96];
 };
 enum CageTune : uint64_t { TUNE_RATE, TUNE_ROOM, TUNE_QUEUED, TUNE_RUN, TUNE_CLEAR, TUNE_LOUD };
 
-static const uint32_t CAGE_VERSION = 1;
+static const uint32_t CAGE_VERSION = 2;
 static const int CAGE_COLOURS = 17;
 
 struct CageClock { volatile uint32_t ms; };     // one page for all, written by the timer
@@ -75,6 +100,14 @@ struct CageNow {                                // one page for each program; it
     uint64_t heap, heapEnd;
     uint64_t stackLow;                          // of the first thread
     char home[128];
+    uint32_t kind;                              // CageKind
+    volatile bool halt;                         // give up what you are doing
+    uint64_t file, fileLen;                     // the file, for reading
+    volatile uint32_t order;                    // counts what the user wants of a film:
+    volatile bool paused;
+    volatile uint32_t seeks;                    // counts too
+    volatile int64_t seekTo;
+    volatile int32_t filmW, filmH;
 };
 
 static_assert(sizeof(CageNow) <= 4096, "one page");
@@ -89,6 +122,7 @@ void cageTake(Cage* c);                         // only one thread at a time run
 void cageGive(Cage* c);
 void cageThreadGone(Cage* c, Space* s);         // the thread that calls this ends
 void cageGone(Cage* c);                         // all have ended
+bool cageAlone(const Cage* c);                  // a decoder: it belongs to no terminal
 // linux.cpp
 struct Task;
 int cageRun(Cage* c, Space* s, uint64_t entry, uint64_t stack, uint64_t arg, uint64_t more, const char* name); // until its end; the status as wait() has it

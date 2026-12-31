@@ -223,7 +223,7 @@ void drawIt(int page) {
     g_busy = page;
     const bool ok = pdfDraw(g_pdf, page, s.px, s.w, s.h, stopped);
     g_busy = -1;
-    if (!ok) { kfree(s.px); return; }
+    if (!ok) { kfree(s.px); if (pdfGone(g_pdf)) failed("This document was too much for the reader. It was closed"); return; }
     int k;
     const PdfChar* c = pdfChars(g_pdf, &k);
     if (k && (s.c = static_cast<PdfChar*>(kmallocAny(static_cast<size_t>(k) * sizeof(PdfChar))))) { memcpy(s.c, c, static_cast<size_t>(k) * sizeof(PdfChar)); s.chars = k; }

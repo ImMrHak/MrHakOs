@@ -64,7 +64,7 @@ encrypted on the stick or disk you started from.
 | 💽 **Install and update** | Puts itself on a hard disk, only the system and nothing of yours. `mrhak update` gets a signed new version; the old one stays whole until the new one is written and checked. |
 | ✨ **Movement** | Windows grow, fly to the dock and back, menus and messages slide, dock icons hop. One switch turns it off. |
 | 🔐 **Encrypted storage, if you want it** | Off until you ask for it. Keeps files, settings, Wi-Fi passwords and installed programs with ChaCha20-Poly1305 and a key made from your password by Argon2id. A power failure while saving loses nothing that was saved before. |
-| 🧱 **Browser behind a wall** | Pages, scripts, pictures and encryption run in a closed process of their own. A page that hangs or breaks the browser leaves the rest of the system running. 64-bit only. |
+| 🧱 **Browser behind a wall** | Pages, scripts, pictures and encryption run in a closed process of their own. A page that hangs or breaks the browser leaves the rest of the system running. PDF documents, pictures, music and films from Files are opened behind the same wall. 64-bit only. |
 | 💨 **Runs in memory** | Leaves the disks of your PC alone unless you install it, and writes to your USB sticks only what you put there. Without the storage your files are gone after switching off, and history and cookies always are: memory is overwritten with random data first. |
 
 ## How it works

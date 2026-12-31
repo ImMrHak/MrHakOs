@@ -1887,7 +1887,7 @@ int cageRun(Cage* cage, Space* s, uint64_t entry, uint64_t stack, uint64_t arg, 
     if (front) c->foreground = t->task;
     uint32_t since = 0;
     while (!p->zombie) {
-        if (mine->killed || c->closing || p->exiting) { // it sees that itself, unless it hangs
+        if (mine->killed || (c->closing && !cageAlone(cage)) || p->exiting) { // it sees that itself, unless it hangs
             if (!since) since = timerMillis() | 1;
             for (Thread* k = p->threads; k && p->exiting; k = k->next) if (k->task) k->task->killed = true;
             if (static_cast<int32_t>(timerMillis() - since) > (mine->killed ? 300 : 2500)) sendTo(p, nullptr, SIGKILL);
