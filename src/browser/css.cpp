@@ -500,14 +500,14 @@ bool cssMatches(const Elem* n, const Selector* s) {
 // ---------------------------------------------------------------------------
 // Properties
 // ---------------------------------------------------------------------------
-#define PROPS(X) X(_webkit_mask) X(_webkit_mask_image) X(_webkit_mask_position) X(_webkit_mask_repeat) X(_webkit_mask_size) X(align_content) X(align_items) X(align_self) X(animation) X(animation_name) X(animation_play_state) X(aspect_ratio) X(background) X(background_color) \
+#define PROPS(X) X(_webkit_box_orient) X(_webkit_line_clamp) X(_webkit_mask) X(_webkit_mask_image) X(_webkit_mask_position) X(_webkit_mask_repeat) X(_webkit_mask_size) X(align_content) X(align_items) X(align_self) X(animation) X(animation_name) X(animation_play_state) X(aspect_ratio) X(background) X(background_color) \
     X(background_image) X(background_position) X(background_position_x) X(background_position_y) X(background_repeat) X(background_size) X(border) X(border_bottom) X(border_bottom_color) X(border_bottom_style) \
     X(border_bottom_width) X(border_collapse) X(border_color) X(border_left) X(border_left_color) X(border_left_style) X(border_left_width) X(border_radius) X(border_right) X(border_right_color) X(border_right_style) \
     X(border_right_width) X(border_spacing) X(border_style) X(border_top) X(border_top_color) X(border_top_left_radius) X(border_top_style) X(border_top_width) X(border_width) X(bottom) X(box_sizing) X(clear) \
     X(clip) X(clip_path) X(clip_rule) X(color) X(column_gap) X(container) X(container_name) X(container_type) X(content) X(direction) X(display) X(fill) X(fill_opacity) X(fill_rule) X(flex) X(flex_basis) X(flex_direction) X(flex_flow) X(flex_grow) X(flex_shrink) X(flex_wrap) X(float) \
     X(font) X(font_family) X(font_size) X(font_style) X(font_weight) X(gap) X(grid) X(grid_area) X(grid_auto_columns) X(grid_auto_flow) X(grid_auto_rows) X(grid_column) X(grid_column_end) X(grid_column_gap) X(grid_column_start) X(grid_gap) X(grid_row) X(grid_row_end) X(grid_row_gap) X(grid_row_start) X(grid_template) X(grid_template_areas) \
     X(grid_template_columns) X(grid_template_rows) X(height) X(inset) X(inset_block) X(inset_block_end) X(inset_block_start) X(inset_inline) X(inset_inline_end) X(inset_inline_start) X(justify_content) X(justify_items) X(justify_self) X(left) \
-    X(line_height) X(list_style) X(list_style_type) X(margin) X(margin_block) X(margin_block_end) X(margin_block_start) X(margin_bottom) X(margin_inline) X(margin_inline_end) X(margin_inline_start) X(margin_left) \
+    X(line_clamp) X(line_height) X(list_style) X(list_style_type) X(margin) X(margin_block) X(margin_block_end) X(margin_block_start) X(margin_bottom) X(margin_inline) X(margin_inline_end) X(margin_inline_start) X(margin_left) \
     X(margin_right) X(margin_top) X(mask) X(mask_image) X(mask_position) X(mask_repeat) X(mask_size) X(max_height) X(max_width) X(min_height) X(min_width) X(opacity) X(order) X(outline) X(outline_style) X(outline_width) X(overflow) X(overflow_x) X(overflow_y) \
     X(padding) X(padding_block) X(padding_block_end) X(padding_block_start) X(padding_bottom) X(padding_inline) X(padding_inline_end) X(padding_inline_start) X(padding_left) X(padding_right) X(padding_top) \
     X(place_content) X(place_items) X(place_self) X(pointer_events) X(position) X(right) X(row_gap) X(scale) X(stop_color) X(stop_opacity) X(stroke) X(stroke_dasharray) X(stroke_dashoffset) X(stroke_linecap) X(stroke_linejoin) X(stroke_miterlimit) \
@@ -1382,7 +1382,8 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
         case P_mask_size: case P__webkit_mask_size: if (Fit* f = fitOf(p, s.cut)) extentOf(a, firstLayer(v), f); break;
         case P_mask_repeat: case P__webkit_mask_repeat: if (Fit* f = fitOf(p, s.cut)) againOf(firstLayer(v), &f->again); break;
         case P_display:
-            s.display = v.is("none") ? D_NONE : v.is("block") || v.is("flow-root") ? D_BLOCK : v.is("inline") ? D_INLINE : v.is("inline-block") ? D_INLINE_BLOCK : v.is("flex") || v.is("-webkit-box") || v.is("-webkit-flex") ? D_FLEX
+            s.oldBox = v.is("-webkit-box") || v.is("-webkit-inline-box");
+            s.display = v.is("none") ? D_NONE : v.is("block") || v.is("flow-root") ? D_BLOCK : v.is("inline") ? D_INLINE : v.is("inline-block") ? D_INLINE_BLOCK : v.is("flex") || v.is("-webkit-box") || v.is("-webkit-flex") ? D_FLEX : v.is("-webkit-inline-box") ? D_INLINE_FLEX
                 : v.is("inline-flex") ? D_INLINE_FLEX : v.is("grid") ? D_GRID : v.is("inline-grid") ? D_INLINE_GRID : v.is("list-item") ? D_LIST : v.is("table") ? D_TABLE : v.is("inline-table") ? D_INLINE_TABLE : v.is("table-row") ? D_ROW
                 : v.is("table-cell") ? D_CELL : v.is("table-row-group") || v.is("table-header-group") || v.is("table-footer-group") ? D_GROUP : v.is("table-caption") ? D_CAPTION : v.is("table-column") || v.is("table-column-group") ? D_COLUMN
                 : v.is("contents") ? D_CONTENTS : s.display;
@@ -1610,6 +1611,8 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
                 if (k >= 0) s.list = static_cast<uint8_t>(k);
             }
             break;
+        case P__webkit_box_orient: s.boxDown = v.is("vertical") || v.is("block-axis"); break;
+        case P__webkit_line_clamp: case P_line_clamp: { int n = 0; for (size_t i = 0; i < v.n && v.t[i] >= '0' && v.t[i] <= '9' && n < 100; i++) n = n * 10 + v.t[i] - '0'; s.clamp = static_cast<uint8_t>(n); break; }
         case P_flex_direction: s.column = v.starts("column"); s.reverse = v.has("reverse"); break;
         case P_flex_wrap: s.wrap = v.starts("wrap"); break;
         case P_flex_flow: while (nextPart(rest, 0, &w)) { if (w.has("wrap")) s.wrap = w.starts("wrap"); else { s.column = w.starts("column"); s.reverse = w.has("reverse"); } } break;
@@ -2098,6 +2101,13 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
             const Elem* k = above;
             while (k && k->style && k->style->display == D_CONTENTS) k = shownParent(k);
             if (k && k->style && isFlexible(k->style->display)) s.display = D_BLOCK;
+        }
+        if (s.oldBox && isFlexible(s.display)) { // the box model before flex, today only used to show a few lines of a text
+            if (s.boxDown && s.clamp) {
+                s.display = s.display == D_INLINE_FLEX ? D_INLINE_BLOCK : D_BLOCK;
+                const int line = s.lineHeight >= 0 ? s.lineHeight : static_cast<int>(static_cast<int64_t>(s.fontSize) * -s.lineHeight / 256), most = line * s.clamp;
+                if (most > 0 && (!s.maxHeight.set || s.maxHeight.part || s.maxHeight.px > most)) { s.maxHeight = {most, 0, true}; s.clip = true; }
+            } else if (s.boxDown) s.column = true;
         }
         if (s.display != D_NONE && (s.side || s.position == P_ABSOLUTE || !n->parent)) {
             if (s.display == D_INLINE || s.display == D_INLINE_BLOCK) s.display = D_BLOCK;

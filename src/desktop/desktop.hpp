@@ -26,6 +26,7 @@ void deskPaste(bool lines);                  // what was copied goes to the prog
 TabView* deskView();                    // the picture of this tab, made on first use; null = no desktop
 void deskViewEnd();
 void deskOpen(const char* path); // a file or folder with the window that shows such ones
+extern int g_searchWith;            // the search of the browser: 0 Startpage, 1 Google, 2 DuckDuckGo, 3 Bing
 extern int g_browserWay;            // how the browser opens: 0 not chosen yet (then through Tor), 1 through Tor, 2 without
 void deskBrowser(const char* url, bool direct = g_browserWay == 2); // a new tab in the browser window; direct: without Tor
 void deskAskLetters();             // asks whether to fetch letters that a page needs (more_letters.cpp)

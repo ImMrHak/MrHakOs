@@ -393,6 +393,7 @@ What it does for your privacy:
 - **Cookies** only for the site you are on. Cookies and history live in memory and are overwritten on closing; bookmarks and downloads are files in memory
 - **Through Tor or not:** the first time, the browser asks how you want to browse. Settings, Privacy changes it later; the button beside the address switches for a while. Many sites turn Tor visitors away or ask again and again whether they are robots: a button at the bottom then offers to open that one page without Tor
 - Sites get no referrer. Through Tor everybody sends the description of Tor Browser; without Tor the browser says that it is MrHakOS
+- **Searching:** what you type into the address line and is no address goes to a search engine. Settings, Privacy has Startpage (the results of Google, without telling Google who asks), Google, DuckDuckGo and Bing. Google often wants one tick at "I'm not a robot" first. Through Tor it is always DuckDuckGo
 - **New identity** forgets everything and changes all circuits
 - **Cookies:** tabs without Tor share them until you switch off or choose New identity, as in other browsers. So a site that has checked once that you are a person does not ask again in the next tab. Each tab with Tor keeps its own, and loses them when it closes
 

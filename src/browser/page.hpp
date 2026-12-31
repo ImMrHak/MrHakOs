@@ -130,6 +130,8 @@ struct Style {
     const Elem* room;               // the container that its sizes go by, if any
     // Not inherited
     bool noRing;                    // outline: none
+    bool oldBox, boxDown;           // display: -webkit-box, and whether its parts stand below each other
+    uint8_t clamp;                  // -webkit-line-clamp: only so many lines are shown; 0 all
     uint8_t contains;               // container-type: 1 for widths, 2 for heights as well
     const char* roomName;
     uint8_t lines;                  // F_UNDER, F_STRIKE; drawn below all children

@@ -149,6 +149,9 @@ struct Browser {
 
 #include "loading.inc"
 #include "building.inc"
+static const struct { const char *name, *url; } SEARCH[] = {{"Startpage", "https://www.startpage.com/do/search?q="}, {"Google", "https://www.google.com/search?q="},
+    {"DuckDuckGo", "https://html.duckduckgo.com/html/?q="}, {"Bing", "https://www.bing.com/search?q="}};
+static const char* searchName() { return torModeActive() ? "DuckDuckGo" : SEARCH[g_searchWith & 3].name; }
 #include "own_pages.inc"
 // ---------------------------------------------------------------------------
 // The window
@@ -355,7 +358,7 @@ static void goTyped(Ui& u, const char* t) {
         return;
     }
     Buffer q;
-    q.append(torModeActive() ? "https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/html/?q=" : "https://html.duckduckgo.com/html/?q=");
+    q.append(torModeActive() ? "https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/html/?q=" : SEARCH[g_searchWith & 3].url);
     urlEncode(q, t, strlen(t), true);
     if (q.len < URL_MAX_LEN) go(u, q.text()); else tell(u, "Too much text for a search");
     q.release();

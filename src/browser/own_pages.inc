@@ -45,7 +45,9 @@ static void homePage(Buffer& h) {
     if (!g_browserWay) h.append("<h2>How do you want to browse?</h2><div class=c><p><a class=b href='browser:way-normal'>Normal</a> <span class=s>Fast, and nearly every site works. Sites see your address, like in other browsers.</span></p>"
         "<p><a class=b href='browser:way-tor'>Private, through Tor</a> <span class=s>No site sees who you are. Slower, and many sites turn Tor visitors away or ask again and again whether they are robots.</span></p>"
         "<p class=s>You can change this in Settings, Privacy, and switch for a while with the button beside the address.</p></div>");
-    h.append("<form class=f action='browser:search' method=get><input type=text name=q autofocus placeholder='Search with DuckDuckGo, or type an address'><input type=submit value=Search></form><p class=s>");
+    h.append("<form class=f action='browser:search' method=get><input type=text name=q autofocus placeholder='Search with ");
+    h.append(searchName());
+    h.append(", or type an address'><input type=submit value=Search></form><p class=s>");
     h.append(torModeActive() ? "Through Tor: every site gets its own way, and none sees your address. <a href='browser:direct'>Switch to a direct connection</a>" : "Direct: fast, but sites and your network provider can see your address. <a href='browser:tor'>Switch to Tor</a>");
     h.append("</p>");
     Buffer m;

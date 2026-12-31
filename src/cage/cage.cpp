@@ -80,6 +80,7 @@ static void refresh(Cage* c) { // what the program can see
     const uint64_t spare = h.total / 16 < 64u << 20 ? h.total / 16 : 64u << 20, left = h.total - h.used;
     n.room = left > spare ? left - spare : 0;
     n.way = static_cast<uint8_t>(g_browserWay);
+    n.search = static_cast<uint8_t>(g_searchWith);
     if (c->helper) { n.sound = c->helper->kind == CAGE_PLAYER && soundHere(); n.closing = c->helper->closing || taskCurrent()->killed; return; }
     const Console* k = console();
     const TabView* v = c->text ? nullptr : k->view;

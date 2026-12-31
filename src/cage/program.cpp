@@ -105,6 +105,7 @@ static void look() { // what has changed outside
     g_view.mouseX = g_now->mouseX; g_view.mouseY = g_now->mouseY;
     g_clockZone = g_now->zone;
     g_termCols = g_now->columns;
+    g_searchWith = g_now->search;
     g_consoles[0].closing = g_now->closing;
 }
 static void tellOutside() { // only the thread with the window
@@ -165,7 +166,7 @@ bool lettersData(int font, const uint8_t** d, size_t* n) {
 }
 void lettersAsk() { ask(CAGE_LETTERS, ~0ull); }
 bool cageSwitch(int what, const char* url) { return ask(CAGE_SWITCH, static_cast<uint64_t>(what), at(url)) != 0; }
-int g_browserWay = 0;
+int g_browserWay = 0, g_searchWith = 0;
 TabView* deskView() { look(); return &g_view; }
 void deskViewEnd() { kfree(g_view.px); g_view.px = nullptr; }
 

@@ -813,7 +813,7 @@ void deskBrowser(const char* url, bool direct) {
     if (newTab(WEB)) typeInto(g_page, direct ? "browser -d; exit\n" : "browser -t; exit\n"); // the tab goes with it
 }
 bool deskWebTab() { return console()->web; }
-int g_browserWay = 0;
+int g_browserWay = 0, g_searchWith = 0;
 static char* g_leaveTor = nullptr;       // waits for the question, then for the answer
 static bool g_leaveAsked = false;
 void deskLeaveTor(const char* url) {

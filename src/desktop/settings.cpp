@@ -28,7 +28,7 @@ static const struct { const char* name; int* number; bool* yes; int low, high; }
     {"volume", &g_volume, nullptr, 0, 100}, {"silent", nullptr, &g_mute, 0, 1}, {"sounds", nullptr, &g_cues, 0, 1},
     {"animations", nullptr, &ui::g_animate, 0, 1}, {"pointer", &ui::g_pointerSpeed, nullptr, 0, 4}, {"left-hand", nullptr, &ui::g_swapButtons, 0, 1}, {"hold-menu", nullptr, &ui::g_holdMenu, 0, 1},
     {"tap", nullptr, &g_touchTap, 0, 1}, {"natural-scroll", nullptr, &g_touchNatural, 0, 1}, {"lid", &g_lidDoes, nullptr, 0, 2}, {"power-button", &g_buttonDoes, nullptr, 0, 2},
-    {"browser-way", &g_browserWay, nullptr, 0, 2}, {"wifi-factory-address", nullptr, &g_wifiReal, 0, 1}, {"bluetooth", nullptr, &g_btOn, 0, 1}, {"zone", &g_clockZone, nullptr, -720, 840}};
+    {"browser-way", &g_browserWay, nullptr, 0, 2}, {"search", &g_searchWith, nullptr, 0, 3}, {"wifi-factory-address", nullptr, &g_wifiReal, 0, 1}, {"bluetooth", nullptr, &g_btOn, 0, 1}, {"zone", &g_clockZone, nullptr, -720, 840}};
 static bool g_lookWaits = false, g_lookDark = true;
 static int g_lookAccent = 0, g_lookTheme = 0;
 static char g_lookPicture[256];
