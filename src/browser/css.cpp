@@ -500,7 +500,7 @@ bool cssMatches(const Elem* n, const Selector* s) {
 // ---------------------------------------------------------------------------
 // Properties
 // ---------------------------------------------------------------------------
-#define PROPS(X) X(_webkit_box_orient) X(_webkit_line_clamp) X(_webkit_mask) X(_webkit_mask_image) X(_webkit_mask_position) X(_webkit_mask_repeat) X(_webkit_mask_size) X(align_content) X(align_items) X(align_self) X(animation) X(animation_name) X(animation_play_state) X(aspect_ratio) X(background) X(background_color) \
+#define PROPS(X) X(_webkit_background_clip) X(_webkit_box_orient) X(_webkit_line_clamp) X(_webkit_mask) X(_webkit_mask_image) X(_webkit_mask_position) X(_webkit_mask_repeat) X(_webkit_mask_size) X(align_content) X(align_items) X(align_self) X(animation) X(animation_name) X(animation_play_state) X(aspect_ratio) X(background) X(background_clip) X(background_color) \
     X(background_image) X(background_position) X(background_position_x) X(background_position_y) X(background_repeat) X(background_size) X(border) X(border_bottom) X(border_bottom_color) X(border_bottom_style) \
     X(border_bottom_width) X(border_collapse) X(border_color) X(border_left) X(border_left_color) X(border_left_style) X(border_left_width) X(border_radius) X(border_right) X(border_right_color) X(border_right_style) \
     X(border_right_width) X(border_spacing) X(border_style) X(border_top) X(border_top_color) X(border_top_left_radius) X(border_top_style) X(border_top_width) X(border_width) X(bottom) X(box_sizing) X(clear) \
@@ -1360,9 +1360,10 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
     int64_t number;
     Bit w, rest = v;
     switch (prop) {
-        case P_color: { uint32_t c; if (cssColor(v.t, v.n, parent.color, &c)) s.color = c >> 24 < 40 ? parent.color : c; break; }
+        case P_color: { uint32_t c; if (cssColor(v.t, v.n, parent.color, &c)) s.color = c; break; }
         case P_background: setBackground(s, v); setPicture(p, a, s, v, s.back); if (s.back && s.back->blend) { s.background = 0; s.gradient = false; } break;
         case P_background_color: { uint32_t c; if (cssColor(v.t, v.n, s.color, &c)) { s.background = c; s.gradient = false; } break; }
+        case P_background_clip: case P__webkit_background_clip: s.letters = v.is("text"); break;
         case P_background_image: {
             Fit was, *old = s.back;
             if (old) was = *old;
@@ -2101,6 +2102,11 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
             const Elem* k = above;
             while (k && k->style && k->style->display == D_CONTENTS) k = shownParent(k);
             if (k && k->style && isFlexible(k->style->display)) s.display = D_BLOCK;
+        }
+        if (s.letters) { // one colour of it for the letters, and no box behind them
+            const Blend* b = s.back ? s.back->blend : nullptr;
+            if (s.color >> 24 < 40) { if (b && b->count) s.color = b->color[0] | 0xFF000000; else if (s.background >> 24) s.color = s.background; else if (n->parent && n->parent->style && n->parent->style->color >> 24) s.color = n->parent->style->color; }
+            s.background = 0; s.back = nullptr;
         }
         if (s.oldBox && isFlexible(s.display)) { // the box model before flex, today only used to show a few lines of a text
             if (s.boxDown && s.clamp) {

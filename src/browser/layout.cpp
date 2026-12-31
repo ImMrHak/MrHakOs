@@ -362,9 +362,11 @@ struct Layout {
             measure(c);
             int m = margins(s, 0);
             if (s.display == D_INLINE_BLOCK || s.display == D_INLINE || s.display == D_INLINE_FLEX || s.display == D_INLINE_GRID || s.display == D_INLINE_TABLE || s.side) {
-                if (r.space) { r.line += s.fontSize / 4; r.space = false; }
-                endWord(r);
+                const bool stays = !s.side && (n->style->white == W_NOWRAP || n->style->white == W_PRE); // on the line of what is before and behind it
+                if (r.space) { r.line += s.fontSize / 4; if (stays && r.word) r.word += s.fontSize / 4; r.space = false; }
                 r.line += c->maxW + m;
+                if (stays) { r.word += c->minW + m; continue; }
+                endWord(r);
                 r.min = most(r.min, c->minW + m);
             } else { endLine(r); r.max = most(r.max, c->maxW + m); r.min = most(r.min, c->minW + m); }
         }

@@ -134,6 +134,7 @@ struct Style {
     // Not inherited
     bool noRing;                    // outline: none
     bool inLine;                    // its display was one of those that stand in a line, before the position changed it
+    bool letters;                   // background-clip: text, the background shows only through the letters
     bool oldBox, boxDown;           // display: -webkit-box, and whether its parts stand below each other
     uint8_t clamp;                  // -webkit-line-clamp: only so many lines are shown; 0 all
     uint8_t contains;               // container-type: 1 for widths, 2 for heights as well

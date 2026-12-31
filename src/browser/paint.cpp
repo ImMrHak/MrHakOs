@@ -640,7 +640,7 @@ static void drawField(Surface& s, const Clip& outer, const Item& k, int x, int y
     if (is("submit") || is("button") || is("reset") || is("image")) {
         const char* t = attrOf(n, "value");
         if (!t) t = is("image") ? attrOf(n, "alt") : is("reset") ? "Reset" : "Submit";
-        if (t) { size_t m = strlen(t); drawText(s, c, x + (k.w - textWidth(t, m, size, k.face)) / 2, y + (k.h - up - down) / 2 + up, t, m, size, k.face, k.color); }
+        if (t && k.color >> 24) { size_t m = strlen(t); drawText(s, c, x + (k.w - textWidth(t, m, size, k.face)) / 2, y + (k.h - up - down) / 2 + up, t, m, size, k.face, k.color); }
         return;
     }
     if (n->tag == T_SELECT) {
@@ -650,7 +650,7 @@ static void drawField(Surface& s, const Clip& outer, const Item& k, int x, int y
             nodeText(o, b);
             Clip shown = c;
             shown.x1 -= size;
-            drawText(s, shown, x, y + (k.h - up - down) / 2 + up, b.text(), b.len, size, k.face, k.color);
+            if (k.color >> 24) drawText(s, shown, x, y + (k.h - up - down) / 2 + up, b.text(), b.len, size, k.face, k.color);
             b.release();
             break;
         }
@@ -682,7 +682,7 @@ static void drawField(Surface& s, const Clip& outer, const Item& k, int x, int y
                 if (cursor >= start && cursor <= e) at = pass ? at : row;
                 if (pass && row >= skip) {
                     int ty = y + (row - skip) * line;
-                    drawText(s, c, x, ty + up, t + start, fit - start, size, k.face, color, true);
+                    if (color >> 24) drawText(s, c, x, ty + up, t + start, fit - start, size, k.face, color, true);
                     if (focus && at == row && cursor >= start && cursor <= e) drawBox(s, outer, x + textWidth(t + start, cursor - start, size, k.face, true), ty, 1, up + down, 0, 0xFF000000 | k.color);
                 }
                 if (e >= len) break;
@@ -693,7 +693,7 @@ static void drawField(Surface& s, const Clip& outer, const Item& k, int x, int y
         return;
     }
     int cx = textWidth(t, cursor < len ? cursor : len, size, k.face, true), shift = focus && cx > k.w - 2 ? cx - k.w + 2 : 0, base = y + (k.h - up - down) / 2 + up;
-    drawText(s, c, x - shift, base, t, len, size, k.face, color, true);
+    if (color >> 24) drawText(s, c, x - shift, base, t, len, size, k.face, color, true);
     if (focus) drawBox(s, c, x - shift + (f->len ? cx : 0), base - up, 1, up + down, 0, 0xFF000000 | k.color);
 }
 static bool sameLetters(const char* t, const char* small, size_t n) { for (size_t i = 0; i < n; i++) if (lowerChar(t[i]) != small[i]) return false; return true; }
@@ -745,14 +745,15 @@ void paintPage(const Page& p, Surface& s, int left, int top, const Clip& view, c
                 for (int q = 0; q < 4; q++) color[q] = faded(k.node->style ? k.node->style->borderColor[q] : GREYS[q], k.alpha);
                 drawBorder(s, c, x, y, k.w, k.h, k.radius, k.edge, color); if (k.node == focus && !k.node->framed && !k.node->style->noRing) { const uint32_t f[4] = {FOCUS, FOCUS, FOCUS, FOCUS}; const uint8_t e[4] = {2, 2, 2, 2}; drawBorder(s, c, x, y, k.w, k.h, k.radius, e, f); } break; }
             case I_TEXT: {
+                if (faded(k.color, k.alpha) >> 24 < 3) break; // there, but not to be seen
                 if (p.find && *p.find) {
                     size_t n = strlen(p.find);
                     for (size_t q = 0; q + n <= k.len; q++) if (sameLetters(k.text + q, p.find, n)) { int a = textWidth(k.text, q, k.size, k.face, k.radius), b = textWidth(k.text, q + n, k.size, k.face, k.radius); drawBox(s, c, x + a - 1, y, b - a + 2, k.h, 2, 0xFFFFD84D); q += n - 1; }
                 }
-                drawText(s, c, x, y + k.base, k.text, k.len, k.size, k.face, faded(0xFF000000 | k.color, k.alpha), k.radius, k.edge[0]);
+                drawText(s, c, x, y + k.base, k.text, k.len, k.size, k.face, faded(k.color, k.alpha), k.radius, k.edge[0]);
                 int thick = k.size / 14 > 0 ? k.size / 14 : 1;
-                if (k.lines & F_UNDER) fillRect(s, c, x, y + k.base + 1 + k.size / 12, k.w, thick, faded(0xFF000000 | k.color, k.alpha));
-                if (k.lines & F_STRIKE) fillRect(s, c, x, y + k.base - k.size * 3 / 10, k.w, thick, faded(0xFF000000 | k.color, k.alpha));
+                if (k.lines & F_UNDER) fillRect(s, c, x, y + k.base + 1 + k.size / 12, k.w, thick, faded(k.color, k.alpha));
+                if (k.lines & F_STRIKE) fillRect(s, c, x, y + k.base - k.size * 3 / 10, k.w, thick, faded(k.color, k.alpha));
                 break;
             }
             case I_IMAGE:
