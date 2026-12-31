@@ -1,3 +1,4 @@
+#include <cage.hpp>
 #include <sound.hpp>
 #include <shell.hpp>
 #include <console.hpp>
@@ -455,6 +456,9 @@ void Interrupts::init() {
 extern "C" void isr_timer_handler() {
     const uint32_t before = g_timer_ticks;
     g_timer_ticks = before + g_tickMs;
+#if defined(__x86_64__)
+    if (g_cageClock) g_cageClock->ms = g_timer_ticks;
+#endif
     // Re-arm kernel write-protection once per second (1000 Hz PIT) so a
     // transient ring-0 exploit that clears CR0.WP gets undone automatically.
     if ((g_timer_ticks ^ before) >> 10) {

@@ -132,11 +132,16 @@ Space* spaceNew() {
     pd[0] = own[0]; pd[1] = own[1];
     return s;
 }
+static void letGo(const Space* s, uint64_t e) {
+    uint8_t* p = reinterpret_cast<uint8_t*>(e & ADDR);
+    if (s->secret && refsOf(p) == 1) wipe(p);
+    pageDrop(p);
+}
 static void freeVma(Vma* v) { if (v->file) g_fs.drop(v->file); kfree(v); }
 void spaceDrop(Space* s) {
     if (--s->refs) return;
     spaceSync(s, 0, USER_TOP);
-    eachPage(s, USER_LOW, USER_TOP, [](uint64_t& e, uint64_t) { pageDrop(reinterpret_cast<uint8_t*>(e & ADDR)); });
+    eachPage(s, USER_LOW, USER_TOP, [&](uint64_t& e, uint64_t) { letGo(s, e); });
     for (int i = 0; i < 256; i++) if (s->pml4[i] & P) {
         uint64_t* below = reinterpret_cast<uint64_t*>(s->pml4[i] & ADDR);
         for (int k = 0; k < 512; k++) if (below[k] & P) {
@@ -245,9 +250,22 @@ void spaceUnmap(Space* s, uint64_t from, uint64_t to) {
     if (!cutAt(s, from) || !cutAt(s, to)) return;
     spaceSync(s, from, to);
     int n = 0;
-    eachPage(s, from, to, [&](uint64_t& e, uint64_t at) { pageDrop(reinterpret_cast<uint8_t*>(e & ADDR)); e = 0; s->pages--; if (++n < 64) flushOne(at); });
+    eachPage(s, from, to, [&](uint64_t& e, uint64_t at) { letGo(s, e); e = 0; s->pages--; if (++n < 64) flushOne(at); });
     if (n >= 64) flushAll();
     for (Vma** at = &s->vmas; *at && (*at)->from < to;) { Vma* v = *at; if (v->from >= from) { *at = v->next; freeVma(v); } else at = &v->next; }
+}
+void spaceEmpty(Space* s, uint64_t from, uint64_t to) {
+    eachPage(s, from, to, [&](uint64_t& e, uint64_t) { letGo(s, e); e = 0; s->pages--; });
+    flushAll();
+}
+bool spaceShow(Space* s, uint64_t at, uint8_t* page) {
+    if (spaceMap(s, at, PAGE, PROT_READ, true, false, nullptr, 0) < 0) return false;
+    uint64_t* e = entryOf(s, at, true);
+    if (!e) return false;
+    refsOf(page)++;
+    *e = reinterpret_cast<uint64_t>(page) | P | US | NX;
+    s->pages++;
+    return true;
 }
 static uint64_t roomBelow(Space* s, uint64_t size) { // the highest free place
     const uint64_t top = 0x7FFF00000000ull;

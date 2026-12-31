@@ -92,8 +92,15 @@ static void split(Block* b, size_t size) {
     hang(rest);
 }
 
+#if defined(CAGE) // in the browser's own program (src/cage) memory comes when it is first touched
+bool cageRoom(size_t size);
+void cageGiveBack(uintptr_t from, uintptr_t to);
+#endif
 static void* take(bool high, size_t size) {
     if (size > g_stats.total) return nullptr;
+#if defined(CAGE)
+    if (!cageRoom(size)) return nullptr;
+#endif
     size = (size + 15) & ~static_cast<size_t>(15);
     if (size == 0) size = 16;
     auto& f = g_free[high];
@@ -137,8 +144,14 @@ void kfree(void* p) {
     g_stats.blocks--;
     Block* n = nextOf(b);
     if (n && !n->used) { unhang(n); joinNext(b); }
+#if defined(CAGE)
+    const size_t big = b->size;
+#endif
     if (b->prev && !b->prev->used) { b = b->prev; unhang(b); joinNext(b); }
     hang(b);
+#if defined(CAGE)
+    if (big >= 2u << 20) cageGiveBack(reinterpret_cast<uintptr_t>(links(b) + 1), reinterpret_cast<uintptr_t>(payload(b)) + b->size);
+#endif
 }
 
 void* krealloc(void* p, size_t size) {

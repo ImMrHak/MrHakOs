@@ -20,6 +20,7 @@ struct IpAddr {
     bool operator==(const IpAddr& o) const { for (int i = 0; i < 16; i++) if (b[i] != o.b[i]) return false; return true; }
     bool operator!=(const IpAddr& o) const { return !(*this == o); }
 };
+bool netOnline();                                   // this computer has an address
 IpAddr ipFrom4(uint32_t ip);
 bool parseIpAddr(const char* text, IpAddr* out);    // either family
 bool parseIpv6(const char* text, IpAddr* out);
@@ -98,7 +99,11 @@ struct TcpConn {
     uint32_t read(uint8_t* out, uint32_t needed, uint32_t timeoutMs);
     // Whatever is there, up to cap, waiting for at least one byte.
     uint32_t readSome(uint8_t* out, uint32_t cap, uint32_t timeoutMs);
+#if defined(CAGE)
+    bool alive() const;             // src/cage: asks the kernel
+#else
     bool alive() const { return established && !reset && !finished; }
+#endif
     bool ended() const { return finished && !reset; }   // the peer closed normally
     void close();                   // frees it; safe on null via closeTcp()
 

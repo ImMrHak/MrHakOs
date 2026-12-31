@@ -22,44 +22,10 @@ static uint32_t rd32(const uint8_t* p) { return (static_cast<uint32_t>(rd16(p)) 
 // ---------------------------------------------------------------------------
 // Addresses
 // ---------------------------------------------------------------------------
-IpAddr ipFrom4(uint32_t ip) {
-    IpAddr a;
-    memset(&a, 0, sizeof(a));
-    a.b[10] = a.b[11] = 0xFF;
-    wr32(a.b + 12, ip);
-    return a;
-}
 static const IpAddr NONE = {{0}};
 static const IpAddr ALL_NODES = {{0xFF, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}};
 static const IpAddr ALL_ROUTERS = {{0xFF, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}};
 
-bool parseIpv6(const char* text, IpAddr* out) { return parseIpv6Bytes(text, out->b); }
-bool parseIpAddr(const char* t, IpAddr* out) {
-    uint32_t four;
-    if (parseIpv4(t, &four)) { *out = ipFrom4(four); return true; }
-    return parseIpv6(t, out);
-}
-const char* ipText(const IpAddr& ip) {
-    static char text[8][42];
-    static int turn = 0;
-    if (ip.v4()) return ipText(ip.ip4());
-    char* t = text[turn = (turn + 1) & 7];
-    int best = -1, bestLen = 1;
-    for (int i = 0; i < 8; i++) {
-        int j = i;
-        while (j < 8 && rd16(ip.b + 2 * j) == 0) j++;
-        if (j - i > bestLen) { best = i; bestLen = j - i; }
-        if (j > i) i = j;
-    }
-    uint32_t at = 0;
-    t[0] = '\0';
-    for (int i = 0; i < 8; i++) {
-        if (i == best) { formatText(t + at, 42 - at, "::"); at += 2; i += bestLen - 1; continue; }
-        formatText(t + at, 42 - at, i && i != best + bestLen ? ":%x" : "%x", rd16(ip.b + 2 * i));
-        at += static_cast<uint32_t>(strlen(t + at));
-    }
-    return t;
-}
 bool ipIsLocal(const IpAddr& ip) {
     const NetworkInfo& i = g_net->getInfo();
     if (ip.v4()) return (ip.ip4() >> 24) == 127 || (i.ipAddress && ip.ip4() == i.ipAddress);

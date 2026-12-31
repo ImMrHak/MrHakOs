@@ -25,8 +25,11 @@ struct Space {
     Vma* vmas;
     uint64_t brk0, brk;
     uint64_t pages;         // in use
+    bool secret;            // pages are overwritten before others get them
 };
 
+bool spaceShow(Space* s, uint64_t at, uint8_t* page); // a page of the kernel (pageNew) that the program can read
+void spaceEmpty(Space* s, uint64_t from, uint64_t to); // the mapping stays, its pages go
 uint8_t* pageNew(bool zero);
 void pageDrop(uint8_t* p);
 

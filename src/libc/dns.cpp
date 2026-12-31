@@ -553,6 +553,7 @@ static bool fromHosts(const char* host, IpAddr* ip, int family) {
     return hit;
 }
 
+bool netOnline() { return g_net->getInfo().ipAddress || haveIp6(); }
 bool haveIp6(bool global) {
     for (const Ip6Address& a : g_net->getInfo().ip6)
         if (a.prefix && !a.tentative && (global ? a.ip.global6() : !a.ip.linkLocal()) && !g_net->getInfo().router6.none()) return true;

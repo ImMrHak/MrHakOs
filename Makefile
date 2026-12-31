@@ -180,6 +180,7 @@ OBJS := \
 	$(BUILD_DIR)/ntp.o \
 	$(BUILD_DIR)/task.o \
 	$(BUILD_DIR)/inet.o \
+	$(BUILD_DIR)/address.o \
 	$(BUILD_DIR)/users.o \
 	$(BUILD_DIR)/fence.o \
 	$(BUILD_DIR)/usb.o \
@@ -246,27 +247,12 @@ X64_OBJS := \
 	$(BUILD_DIR)/nettools64.o \
 	$(BUILD_DIR)/procfs64.o \
 	$(BUILD_DIR)/coreutils64.o \
-	$(BUILD_DIR)/browser64.o \
 	$(BUILD_DIR)/onion64.o \
 	$(BUILD_DIR)/ed2551964.o \
-	$(BUILD_DIR)/dom64.o \
-	$(BUILD_DIR)/js_parse64.o \
-	$(BUILD_DIR)/js_compile64.o \
-	$(BUILD_DIR)/js_vm64.o \
-	$(BUILD_DIR)/js_num64.o \
-	$(BUILD_DIR)/js_lib64.o \
-	$(BUILD_DIR)/js_regex64.o \
-	$(BUILD_DIR)/js_text64.o \
-	$(BUILD_DIR)/js_async64.o \
-	$(BUILD_DIR)/js_data64.o \
-	$(BUILD_DIR)/wasm64.o \
 	$(BUILD_DIR)/color64.o \
 	$(BUILD_DIR)/html64.o \
-	$(BUILD_DIR)/css64.o \
-	$(BUILD_DIR)/layout64.o \
 	$(BUILD_DIR)/paint64.o \
 	$(BUILD_DIR)/image64.o \
-	$(BUILD_DIR)/svg64.o \
 	$(BUILD_DIR)/pdf64.o \
 	$(BUILD_DIR)/reader64.o \
 	$(BUILD_DIR)/jukebox64.o \
@@ -290,7 +276,6 @@ X64_OBJS := \
 	$(BUILD_DIR)/pkg64.o \
 	$(BUILD_DIR)/play64.o \
 	$(BUILD_DIR)/webp64.o \
-	$(BUILD_DIR)/privacy64.o \
 	$(BUILD_DIR)/shell64.o \
 	$(BUILD_DIR)/roots64.o \
 	$(BUILD_DIR)/revocation64.o \
@@ -298,6 +283,7 @@ X64_OBJS := \
 	$(BUILD_DIR)/ntp64.o \
 	$(BUILD_DIR)/task64.o \
 	$(BUILD_DIR)/inet64.o \
+	$(BUILD_DIR)/address64.o \
 	$(BUILD_DIR)/users64.o \
 	$(BUILD_DIR)/fence64.o \
 	$(BUILD_DIR)/usb64.o \
@@ -316,6 +302,10 @@ X64_OBJS := \
 	$(BUILD_DIR)/mt792264.o \
 	$(BUILD_DIR)/iwlwifi64.o \
 	$(BUILD_DIR)/unlzma64.o \
+	$(BUILD_DIR)/svg64.o \
+	$(BUILD_DIR)/css64.o \
+	$(BUILD_DIR)/js_num64.o \
+	$(BUILD_DIR)/cage64.o \
 	$(BUILD_DIR)/wireless64.o \
 	$(BUILD_DIR)/wireless_ath9k64.o \
 	$(BUILD_DIR)/wireless_rtlwifi64.o \
@@ -332,9 +322,9 @@ HEADERS := $(wildcard $(SRC_DIR)/libc/include/*.hpp) $(wildcard $(SRC_DIR)/libc/
 COMMON_CXXFLAGS := -ffreestanding -fwrapv -Os -nostdlib -fno-exceptions -fno-rtti -fcheck-new -Wall -Wextra -Wno-unused-const-variable $(INCLUDES)
 CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
-X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
+X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -ffunction-sections -fdata-sections -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := fence jukebox reader shot stick aml power keep settings touch touch_i2c gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := address cage fence jukebox reader shot stick aml power keep settings touch touch_i2c gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point, motion.cpp mixes many pixels at once; nothing else may use those registers.
@@ -364,12 +354,39 @@ $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 
 # What reads data from strangers checks its stack before it returns: see fault.cpp.
-WARY := tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick
+WARY := address cage tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick
 $(WARY:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 $(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 
+# The browser of the 64-bit system is a program of its own in the unprivileged mode (src/cage): the same sources
+# as in the 32-bit kernel, built to lie anywhere, and joined to one piece that cage.cpp carries.
+CAGE_DIR := $(BUILD_DIR)/cage
+CAGE_FILE := $(CAGE_DIR)/browser.pack
+CAGE_NAMES := program browser html css layout dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data wasm svg image webp h264 aac color paint tune player privacy web tls x509 revocation aead crypto pubkey address tor_verify text string heap
+CAGE_OBJS := $(CAGE_NAMES:%=$(CAGE_DIR)/%.o)
+CAGE_CXXFLAGS := -target x86_64-elf -D__x86_64__ -DCAGE $(COMMON_CXXFLAGS) -fPIE -fvisibility=hidden -ffunction-sections -fdata-sections -fno-math-errno -Wno-new-returns-null -fno-asynchronous-unwind-tables -fstack-protector-strong -mstack-protector-guard=global
+$(filter-out $(patsubst %,$(CAGE_DIR)/%.o,css layout js_vm js_text js_regex wasm paint image webp h264 aac color string heap),$(CAGE_OBJS)): CAGE_CXXFLAGS += -Oz
+$(patsubst %,$(CAGE_DIR)/%.o,css layout js_vm js_text js_regex wasm paint image webp h264 aac color string heap): CAGE_CXXFLAGS += -O2
+$(CAGE_DIR)/program.o $(CAGE_DIR)/string.o: CAGE_CXXFLAGS += -fno-stack-protector
+$(BUILD_DIR)/cage64.o: X64_CXXFLAGS += -DCAGE_FILE='"$(CAGE_FILE)"'
+$(BUILD_DIR)/cage64.o: $(CAGE_FILE)
+$(CAGE_OBJS): $(HEADERS) Makefile $(wildcard $(SRC_DIR)/libc/*.inc) $(wildcard $(SRC_DIR)/libc/js_*.hpp)
+$(CAGE_DIR)/dom.o: $(BUILD_DIR)/dom/ready
+$(CAGE_DIR)/%.o: $(SRC_DIR)/libc/%.cpp
+	@mkdir -p $(CAGE_DIR)
+	@echo "=> Compiling C++ (browser): $<"
+	@$(X64_CXX) $(CAGE_CXXFLAGS) -c $< -o $@
+$(CAGE_DIR)/%.o: $(SRC_DIR)/cage/%.cpp
+	@mkdir -p $(CAGE_DIR)
+	@echo "=> Compiling C++ (browser): $<"
+	@$(X64_CXX) $(CAGE_CXXFLAGS) -c $< -o $@
+$(CAGE_DIR)/browser.elf: $(CAGE_OBJS) $(SRC_DIR)/cage/program.ld
+	@$(X64_LD) -pie --no-dynamic-linker --gc-sections -z norelro -T $(SRC_DIR)/cage/program.ld -o $@ $(CAGE_OBJS)
+$(CAGE_FILE): $(CAGE_DIR)/browser.elf scripts/pack_cage.py scripts/pack_kernel.py
+	@python3 scripts/pack_cage.py $< $@
+
 LDFLAGS  := -T $(SRC_DIR)/kernel/linker.ld -nostdlib
-X64_LDFLAGS := -T $(SRC_DIR)/kernel/linker64.ld -nostdlib
+X64_LDFLAGS := --gc-sections -T $(SRC_DIR)/kernel/linker64.ld -nostdlib
 
 # Prerequisite-only rule (no recipe): merges $(HEADERS) into every object's
 # prerequisites so any header edit forces a recompile. Prevents stale objects.

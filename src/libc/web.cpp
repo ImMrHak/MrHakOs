@@ -167,7 +167,7 @@ static bool connectLink(const WebRequest& q, const WebUrl& u, bool fresh, Link* 
     uint16_t port = q.socksHost ? q.socksPort : u.port;
     IpAddr ips[6];
     const char* why;
-    if (!g_net->getInfo().ipAddress && !haveIp6()) return fail(r, 7, "Network is unreachable");
+    if (!netOnline()) return fail(r, 7, "Network is unreachable");
     int n = dnsLookup(target, ips, 6, &why, q.family);
     if (!n) return fail(r, q.socksHost ? 5 : 6, "Could not resolve %s: %s (%s)", q.socksHost ? "proxy" : "host", target, why);
     if (q.publicOnly) {

@@ -1,5 +1,6 @@
 #include "linux_mem.hpp"
 #include <fence.hpp>
+#include <cage.hpp>
 #include <clock.hpp>
 #include <stick.hpp>
 #include <console.hpp>
@@ -64,6 +65,7 @@ struct Proc {
     Act act[65];
     uint64_t pending;           // signals for whichever thread takes them
     Fence* fence;               // what it may reach; its children share it
+    Cage* cage;                 // the browser: calls of its own instead of those of Linux (cage.cpp)
     bool exiting, zombie, stopped, told, waitsVfork, held; // told: the parent knows that it stopped
     int status;                 // as wait() gives it
     int stopSignal;
@@ -510,7 +512,7 @@ static int procFile(Thread* t, const char* path, Buffer* out) {
     if (!strcmp(s, "root")) { out->append("/"); return 2; }
     if (startsWith(s, "fd/")) {
         uint32_t n = 0;
-        File* f = parseNumber(s + 3, &n) && n < static_cast<uint32_t>(FDS) ? p->files->at[n] : nullptr;
+        File* f = parseNumber(s + 3, &n) && p->files && n < static_cast<uint32_t>(FDS) ? p->files->at[n] : nullptr;
         if (!f) return 0;
         if (f->node) { g_fs.pathOf(f->node, line); out->append(line); } else out->append(f->kind == K_TTY ? "/dev/tty" : f->kind == K_NULL ? "/dev/null" : "pipe:[1]");
         return 2;
@@ -966,13 +968,15 @@ static void threadEnd() {
     }
     for (Thread** at = &p->threads; *at; at = &(*at)->next) if (*at == t) { *at = t->next; break; }
     p->usedMs += taskMillis(task);
+    if (p->cage && p->space) cageThreadGone(p->cage, p->space);
     if (!p->threads) {
+        if (p->cage) cageGone(p->cage);
         Space* s = p->space;
         Files* f = p->files;
         useSpace(t, nullptr);
         p->files = nullptr;
         spaceDrop(s);
-        dropFiles(f);
+        if (f) dropFiles(f);
         p->cwd->users--;
         for (Proc* c = g_procs; c; c = c->next) if (c->parent == p) c->parent = nullptr;
         p->zombie = true;
@@ -993,6 +997,7 @@ static void sweepProcs() { for (Proc* p = g_procs; p;) { Proc* n = p->next; if (
 
 static void threadBegin(void* arg) {
     Thread* t = static_cast<Thread*>(arg);
+    if (t->proc->cage) { cageTake(t->proc->cage); if (t->proc->exiting) threadEnd(); }
     asm volatile("cli");
     asm volatile("fxrstor (%0)" : : "r"(t->fp));
     linuxReturn(&t->start);
@@ -1787,6 +1792,14 @@ extern "C" void linuxSyscall(Regs* r) {
     Thread* t = me();
     asm volatile("fxsave (%0)" : : "r"(t->fp) : "memory");
     g_fs.cwdNode = t->proc->cwd;
+    if (t->proc->cage) {
+        const bool last = r->ax == CAGE_END;
+        r->ax = static_cast<uint64_t>(cageCall(t->proc->cage, t->proc->space, r));
+        if (last) threadEnd();
+        beforeReturn(t, r, -1);
+        asm volatile("fxrstor (%0)" : : "r"(t->fp));
+        return;
+    }
     int64_t number = static_cast<int64_t>(r->ax);
     int64_t v = call(t, r);
     if (number == 15 || (number == 59 && !v) || (number == 322 && !v)) number = -1; else r->ax = static_cast<uint64_t>(v);
@@ -1829,6 +1842,63 @@ extern "C" void linuxFault(Regs* r) {
     beforeReturn(t, r, -1);
     asm volatile("fxrstor (%0)" : : "r"(t->fp));
     asm volatile("cli");
+}
+
+// ---------------------------------------------------------------------------
+// For cage.cpp
+// ---------------------------------------------------------------------------
+bool cageEnding() { return me()->proc->exiting; }
+void cageSelf(uint64_t fs) { me()->fs = fs; linuxSwitched(taskCurrent()); }
+void cageExit(int status) {
+    Proc* p = me()->proc;
+    endAll(p, status << 8);
+    for (Thread* t = p->threads; t; t = t->next) if (t->task) t->task->killed = true; // whatever it waits for ends
+}
+static Regs cageRegs(uint64_t entry, uint64_t stack, uint64_t arg, uint64_t low) {
+    Regs r;
+    memset(&r, 0, sizeof(r));
+    r.ip = entry; r.sp = (stack & ~15ull) - 8; r.di = arg; r.si = low;
+    r.cs = linuxUserCs; r.ss = linuxUserSs; r.flags = 0x202;
+    return r;
+}
+bool cageThread(uint64_t entry, uint64_t stack, uint64_t arg, uint64_t low, uint64_t fs) {
+    Thread* t = newThread(me()->proc, cageRegs(entry, stack, arg, low), nullptr);
+    if (t) t->fs = fs;
+    return t != nullptr;
+}
+int cageRun(Cage* cage, Space* s, uint64_t entry, uint64_t stack, uint64_t arg, uint64_t more, const char* name) {
+    setup();
+    Proc* p = newProc();
+    if (!p) return -1;
+    p->space = s;
+    p->cage = cage;
+    p->cwd = g_fs.cwd();
+    p->cwd->users++;
+    copyText(p->name, sizeof(p->name), name);
+    copyText(p->path, sizeof(p->path), name);
+    Thread* t = newThread(p, cageRegs(entry, stack, arg, more), nullptr);
+    if (!t) { p->cwd->users--; kfree(p); return -1; }
+    p->id = p->group = p->session = t->id;
+    p->held = true;
+    p->next = g_procs; g_procs = p;
+    Console* c = console();
+    Task* mine = taskCurrent();
+    const bool front = c->foreground == mine;
+    if (front) c->foreground = t->task;
+    uint32_t since = 0;
+    while (!p->zombie) {
+        if (mine->killed || c->closing || p->exiting) { // it sees that itself, unless it hangs
+            if (!since) since = timerMillis() | 1;
+            for (Thread* k = p->threads; k && p->exiting; k = k->next) if (k->task) k->task->killed = true;
+            if (static_cast<int32_t>(timerMillis() - since) > (mine->killed ? 300 : 2500)) sendTo(p, nullptr, SIGKILL);
+        }
+        cpuRelax();
+    }
+    if (front) c->foreground = mine;
+    const int status = p->status;
+    forget(p);
+    sweepProcs();
+    return status;
 }
 
 // ---------------------------------------------------------------------------

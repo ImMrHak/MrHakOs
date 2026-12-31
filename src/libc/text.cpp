@@ -233,3 +233,13 @@ extern "C" int64_t __moddi3(int64_t n, int64_t d) {
     return static_cast<int64_t>(n < 0 ? 0 - r : r);
 }
 #endif
+
+void humanSize(char* t, uint32_t cap, uint64_t n) {
+    static const char UNITS[] = "KMGT";
+    if (n < 1024) { formatText(t, cap, "%u", static_cast<uint32_t>(n)); return; }
+    int u = 0;
+    uint64_t tenths = n * 10 / 1024;
+    while (tenths >= 10240 && u < 3) { tenths /= 1024; u++; }
+    if (tenths < 100) formatText(t, cap, "%u.%u%c", static_cast<uint32_t>(tenths / 10), static_cast<uint32_t>(tenths % 10), UNITS[u]);
+    else formatText(t, cap, "%u%c", static_cast<uint32_t>((tenths + 9) / 10), UNITS[u]);
+}

@@ -64,6 +64,7 @@ encrypted on the stick or disk you started from.
 | 💽 **Install and update** | Puts itself on a hard disk, only the system and nothing of yours. `mrhak update` gets a signed new version; the old one stays whole until the new one is written and checked. |
 | ✨ **Movement** | Windows grow, fly to the dock and back, menus and messages slide, dock icons hop. One switch turns it off. |
 | 🔐 **Encrypted storage, if you want it** | Off until you ask for it. Keeps files, settings, Wi-Fi passwords and installed programs with ChaCha20-Poly1305 and a key made from your password by Argon2id. A power failure while saving loses nothing that was saved before. |
+| 🧱 **Browser behind a wall** | Pages, scripts, pictures and encryption run in a closed process of their own. A page that hangs or breaks the browser leaves the rest of the system running. 64-bit only. |
 | 💨 **Runs in memory** | Leaves the disks of your PC alone unless you install it, and writes to your USB sticks only what you put there. Without the storage your files are gone after switching off, and history and cookies always are: memory is overwritten with random data first. |
 
 ## How it works
@@ -228,7 +229,7 @@ More in the [user guide](docs/USER-GUIDE.md).
 | Languages | Latin, Greek, Cyrillic, Arabic, Hebrew and Tifinagh letters. No Chinese, Japanese or Korean, and no emoji yet |
 | Programs for Linux | 64-bit system only. The tools above are tested; many others should run. No programs with windows of their own, none that wait for connections (web servers, `tmux`), and `htop` shows no tasks. They are gone after switching off and need memory: Python 35 MB, GCC 190 MB, Rust about 700 MB |
 | Processor | Uses one core |
-| Isolation | The system itself runs in kernel mode, so a fault in it can reach everything. Programs for Linux run in user mode with memory of their own, and are kept out of your other files, sticks and passwords until you open them with `allow`. Shell scripts have all your rights |
+| Isolation | The browser (64-bit system) is a closed process of its own: whoever takes it over through a website still cannot reach your files, other programs or the kernel's memory, nor get around Tor. Only its window, the network, your bookmarks and new files in Downloads are open to it. Programs for Linux have memory of their own too, and are kept out of your other files, sticks and passwords until you open them with `allow`. Everything else, such as the desktop, drivers, and the PDF, picture and film viewers, runs in kernel mode, where a fault can reach everything. On the 32-bit system the browser does too. Shell scripts have all your rights |
 
 ## Documentation
 

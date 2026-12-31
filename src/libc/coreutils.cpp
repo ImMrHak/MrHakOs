@@ -77,16 +77,6 @@ static bool nextLine(const Buffer& b, size_t* at, const char** line, uint32_t* l
 }
 static void outLine(const char* line, uint32_t len) { outBytes(line, len); outBytes("\n", 1); }
 
-void humanSize(char* t, uint32_t cap, uint64_t n) {
-    static const char UNITS[] = "KMGT";
-    if (n < 1024) { formatText(t, cap, "%u", static_cast<uint32_t>(n)); return; }
-    int u = 0;
-    uint64_t tenths = n * 10 / 1024;
-    while (tenths >= 10240 && u < 3) { tenths /= 1024; u++; }
-    if (tenths < 100) formatText(t, cap, "%u.%u%c", static_cast<uint32_t>(tenths / 10), static_cast<uint32_t>(tenths % 10), UNITS[u]);
-    else formatText(t, cap, "%u%c", static_cast<uint32_t>((tenths + 9) / 10), UNITS[u]);
-}
-
 // ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------

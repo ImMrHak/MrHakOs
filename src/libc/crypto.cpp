@@ -217,6 +217,7 @@ void sha1(const uint8_t* data, uint32_t len, uint8_t out[20]) {
     Sha1Ctx ctx; sha1_init(&ctx); sha1_update(&ctx, data, len); sha1_final(&ctx, out);
 }
 
+#if !defined(CAGE) // the browser asks the kernel
 // ===========================================================================
 // RNG: RDRAND (when present) + RDTSC, folded through a SHA-256 hash DRBG.
 // ===========================================================================
@@ -282,6 +283,8 @@ void rng_bytes(uint8_t* out, uint32_t len) {
         sha256_final(&u, g_drbg);
     }
 }
+
+#endif
 
 // ===========================================================================
 // Curve25519 / X25519 — adapted from the public-domain TweetNaCl. Uses only

@@ -175,7 +175,7 @@ This needs a pad that tells where the fingers are: Synaptics and Elan pads at th
 
 **The shell supports** quotes, `$VAR`, `${VAR:-default}`, `$?`, `$(...)`, `*` and `?`, `|`, `>`, `>>`, `<`, `2>`, `2>&1`, `&&`, `||`, `;`, `&`, `if`, `case`, `for`, `while`, functions, `( )`, `{ }`, aliases and script files. Ctrl+Z stops a command; `jobs`, `fg`, `bg`, `kill` and `wait` control it.
 
-**Users.** You start as `user`; `sudo COMMAND` runs one command as root. File permissions and root-only commands are enforced by the commands themselves. The system itself runs in kernel mode, so this protects against mistakes, not against a bug in the system.
+**Users.** You start as `user`; `sudo COMMAND` runs one command as root. File permissions and root-only commands are enforced by the commands themselves. The system itself runs in kernel mode, so this protects against mistakes, not against a bug in the system. The browser of the 64-bit system is apart: it runs in a [closed process](#what-the-browser-may-reach).
 
 ## Programming, and other programs for Linux
 
@@ -411,6 +411,17 @@ Press **F12** or **Ctrl+Shift+I**, or click `</>` beside the address.
 
 The panel lies over the page, so the page sees no change of its size, and it gets none of the keys or clicks that go
 to the panel. Code that you run yourself in the console can of course be noticed.
+
+### What the browser may reach
+
+On the 64-bit system each browser tab is a process of its own, in memory of its own. If a website breaks into the browser, it is still stuck there. The system lets a tab do only this:
+
+- draw its own window, read the keys and clicks meant for it, and play sound
+- use the network. A tab with Tor can use nothing else: turning Tor off starts a new, empty tab and closes the old one
+- read and change your bookmarks, list the names in Downloads, and put new files there. It cannot open, change or replace what is there already
+- open a tab or a download, take the whole screen, or get what you copied, but only right after you press a key or click
+
+A page that hangs stops only its own tab; close it and it is gone. When a tab closes, all of its memory is overwritten. A tab without Tor can still reach devices in your own network, such as your router. On the 32-bit system the browser runs inside the system, without this wall.
 
 ### Phone or USB adapter
 

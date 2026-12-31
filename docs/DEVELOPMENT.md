@@ -183,6 +183,7 @@ MrHakOS/
 │   ├── wait_log.py                 # Lets smoke tests follow the serial log
 │   └── gen_ca_roots.py             # Regenerate the built-in authority list
 └── src/
+    ├── cage/                        # The browser as a program (64-bit): its start, and the kernel functions it expects
     ├── boot/
     │   ├── uefi_loader.cpp          # UEFI loader (BOOTX64.EFI)
     │   ├── unpack.asm, unlzma.cpp   # Unpack the kernel at the start
@@ -221,6 +222,8 @@ MrHakOS/
         ├── code.cpp                 # MrHakEditor
         ├── land.cpp                 # The hills of the background and the boot animation
         ├── browser.cpp              # The browser: window, loading, forms, cookies
+        ├── cage.cpp                 # The wall around the browser: every call it can make, and its start
+        ├── address.cpp              # IPv4 and IPv6 addresses as text
         ├── html.cpp, css.cpp, layout.cpp, paint.cpp  # Its engine
         ├── image.cpp, webp.cpp, svg.cpp, color.cpp  # Pictures
         ├── tune.cpp, mp3_tables.inc # Sound files: MP3, FLAC, WAV, AAC, and the names in them; tables from scripts/make_mp3_tables.py
@@ -412,6 +415,16 @@ The stages of a pipeline run one after the other, each passing its full output t
 
 
 ---
+
+### The wall around the browser (64-bit)
+
+`cage.hpp` lists all calls between the browser and the kernel. The browser and the page engine are built twice: into the 32-bit kernel, and with `-DCAGE` into a program for the unprivileged mode (`bin/cage`). `src/cage/program.cpp` supplies what they expect of a kernel, such as `taskStart`, `TcpConn` or `soundWrite`, made of those calls. TLS and the certificates are on the browser's side; the kernel carries bytes. `scripts/pack_cage.py` makes one packed piece of the program, `cage.cpp` puts it at a random address in a `Space` of its own (`linux_mem.cpp`), and `linux.cpp` runs its threads.
+
+- **Believe nothing.** The program may be in the hands of an attacker. `cage.cpp` checks every number and copies everything with `copyIn` and `copyOut`. A new call needs a reason why it is harmless when anybody can make it at any time.
+- **One thread at a time.** The browser was written for cooperative tasks. `cageTake` and `cageGive` let only one of its threads run its code, and change only in calls that wait. The timer still gives the rest of the system its turns.
+- **Tor cannot be left.** Whether a process uses Tor is settled when it starts.
+- **Memory.** Pages come when they are first touched (`cageRoom` refuses before the PC runs out), and are overwritten when they go (`Space::secret`).
+- The 64-bit kernel is linked with `--gc-sections`, so engine code that only the browser uses is not in it. Vector pictures, PDF, films and pictures opened from Files are still decoded in the kernel.
 
 ### Filesystem
 

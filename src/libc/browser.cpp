@@ -20,6 +20,9 @@
 #include <tormode.hpp>
 #include <ui.hpp>
 #include <web.hpp>
+#if defined(CAGE)
+bool cageSwitch();
+#endif
 
 // The browser. Loading runs in tasks of its own; the task that owns the window
 // only draws and waits for input, so it always answers. Everything a site leaves
@@ -1204,7 +1207,7 @@ static void privacyPage(Browser& b, const Doc* about, Buffer& h) {
     h.append("<h2>Settings</h2><div class=c><p>");
     h.append(on ? "<b>Tor is on.</b> If it cannot connect, nothing is loaded; there is no way around it by accident." : "<b>Tor is off.</b> Sites see your real address, and your provider sees which sites you open.");
     h.append("</p><p>");
-    if (b.tor) h.append("<a class='b g' href='browser:direct'>Turn Tor off for this window</a>"); else if (!on) h.append("<a class=b href='browser:tor'>Turn Tor on</a>");
+    if (b.tor) h.append("<a class='b g' href='browser:direct'>Turn Tor off</a>"); else if (!on) h.append("<a class=b href='browser:tor'>Turn Tor on</a>");
     h.append(b.pictures ? "<a class='b g' href='browser:nopictures'>Do not load pictures</a>" : "<a class='b g' href='browser:pictures'>Load pictures</a>");
     h.append(b.scripts ? "<a class='b g' href='browser:noscripts'>Turn scripts off</a>" : "<a class='b g' href='browser:scripts'>Turn scripts on</a>");
     h.append("<a class=b href='browser:identity'>New identity</a></p><p class=s>A new identity closes all pages, deletes all cookies and uses new circuits. Without scripts there is less to attack and less to measure; pages have to be loaded again to change it.</p></div>");
@@ -1508,6 +1511,9 @@ static void identity(Ui& u) {
     internalPage(u, "home");
 }
 static void useTor(Ui& u, bool on) {
+#if defined(CAGE)
+    if (u.b.tor != on) { if (cageSwitch()) u.quit = true; return; } // this one can never leave Tor: a new browser starts beside it
+#endif
     if (u.b.tor != on) torModeBrowser(on);
     if (on) onionPrepare();
     u.b.tor = g_torOnce = on;
@@ -2318,6 +2324,7 @@ static void placeButtons(Ui& u) {
 }
 static bool in(const Rect& r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
 static void drawBar(Ui& u, Surface& s) {
+    if (!u.barH) return; // a page or film has the whole window
     int U = u.U, size = 15 * U;
     Clip all = {0, 0, u.w, u.barH};
     Doc* d = now(u);
@@ -3377,6 +3384,12 @@ static void textTask(void* arg) {
     kfree(u);
 }
 
+#if defined(CAGE)
+void browserMain(const char* first, bool tor, bool text) { // called by src/cage, on a stack of its own
+    Run r = {first ? copyOf(first) : nullptr, tor, text};
+    (text ? textTask : browserTask)(&r);
+}
+#else
 int cmdBrowser(int argc, char** argv) {
     Run r = {nullptr, true, false};
     int i = 1;
@@ -3413,3 +3426,4 @@ int cmdBrowser(int argc, char** argv) {
     kfree(r.first);
     return bad;
 }
+#endif

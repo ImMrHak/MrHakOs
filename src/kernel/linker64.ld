@@ -10,7 +10,7 @@ SECTIONS {
        must be mapped read-only + executable like the rest of the code. */
     __text_start = .;
     .signature : {
-        *(.signature)
+        KEEP(*(.signature))
     }
 
     .text : ALIGN(8) {
