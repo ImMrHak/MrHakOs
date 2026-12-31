@@ -110,6 +110,9 @@ struct Doc { // one page in the history, with all that belongs to it
     Ask* asks;
     Sock* socks;
     int blocked, cleaned, status, tasks;
+    char stopped[360];          // whom it wanted to reach, each once
+    char name[100];             // the file name the server gives
+    bool asFile;                // the link says it is to be kept, not shown
     int scroll, scrollX;
     uint32_t bytes;
     bool frame;                 // it is inside another page:
@@ -128,6 +131,7 @@ struct Browser {
     int count, at;
     int blocked, cleaned, pages; // since the start
     char plainSite[256];        // http was allowed there
+    char open[512];             // " site site ": there the blocker is off, until this ends
     List<Said> said;            // for the developer tools
     NetLine* net; uint32_t netId; int netCount;
 };
@@ -365,6 +369,32 @@ static void netEnds(Browser& b, uint32_t id, bool ok, const WebResult& r, const 
     }
 }
 
+// ---- The blocker ----
+static bool blockerOff(const Browser& b, const Doc* d) {
+    char key[260];
+    const char* site = d->frame && d->top[0] ? d->top : d->site;
+    if (!*site) return false;
+    formatText(key, sizeof(key), " %s ", site);
+    return findText(b.open, key) != nullptr;
+}
+static void blockerSwitch(Browser& b, const char* site) {
+    char key[260];
+    formatText(key, sizeof(key), " %s ", site);
+    if (char* at = const_cast<char*>(findText(b.open, key))) { size_t n = strlen(site) + 1; memmove(at, at + n, strlen(at + n) + 1); if (!b.open[1]) b.open[0] = '\0'; return; }
+    const size_t n = strlen(b.open);
+    if (n + strlen(key) >= sizeof(b.open)) b.open[0] = '\0';
+    if (!b.open[0]) copyText(b.open, sizeof(b.open), key); else copyText(b.open + n, static_cast<uint32_t>(sizeof(b.open) - n), key + 1);
+}
+static bool stopIt(Browser* b, Doc* d, const char* host, char* why) {
+    d->blocked++;
+    b->blocked++;
+    why[0] = '\0';
+    const size_t n = strlen(d->stopped), k = strlen(host);
+    for (const char* p = d->stopped; (p = findText(p, host)); p++) if ((p == d->stopped || p[-1] == ' ') && p[k] == ' ') return false;
+    if (n + k + 2 < sizeof(d->stopped)) { memcpy(d->stopped + n, host, k); d->stopped[n + k] = ' '; d->stopped[n + k + 1] = '\0'; }
+    return false;
+}
+
 static bool fetchIt(Doc* d, Want want, char* url, WebSession* session, WebResult* r, char* why, uint32_t whyCap, const Ask* a = nullptr, Film* film = nullptr, Sock* line = nullptr) {
     Browser* b = d->owner;
     const char* method = a ? a->method : want == WANT_PAGE && d->postType ? "POST" : "GET";
@@ -387,9 +417,9 @@ static bool fetchIt(Doc* d, Want want, char* url, WebSession* session, WebResult
         siteOf(u->host, site, sizeof(site));
         if (onion && !torModeActive()) { copyText(why, whyCap, "Onion sites exist only inside Tor. Switch Tor on first."); return false; }
         if (want == WANT_PAGE) copyText(d->site, sizeof(d->site), site);
-        if (sameHouse(u->host, d->site) || (d->frame && sameHouse(u->host, d->top))) {}
-        else if (d->frame && want == WANT_PAGE ? strcmp(site, d->top) && isTracker(u->host) : want != WANT_PAGE && strcmp(site, d->site) && strcmp(site, d->top) && isTracker(u->host)) { d->blocked++; b->blocked++; why[0] = '\0'; return false; }
-        if ((want != WANT_PAGE || d->frame) && !d->inside && isInside(u->host)) { d->blocked++; b->blocked++; why[0] = '\0'; return false; }
+        if (sameHouse(u->host, d->site) || (d->frame && sameHouse(u->host, d->top)) || blockerOff(*b, d)) {}
+        else if (d->frame && want == WANT_PAGE ? strcmp(site, d->top) && (isTracker(u->host) || isAdvert(u->host, u->path)) : want != WANT_PAGE && strcmp(site, d->site) && strcmp(site, d->top) && (isTracker(u->host) || isAdvert(u->host, u->path))) return stopIt(b, d, u->host, why);
+        if ((want != WANT_PAGE || d->frame) && !d->inside && isInside(u->host)) return stopIt(b, d, u->host, why);
         if (!u->https && !onion && !(d->allowPlain && strcmp(site, d->site) == 0)) { // never in the clear without being asked to
             char* t = copyOf(url);
             if (!t) return false;
@@ -524,24 +554,44 @@ static bool fetch(Doc* d, Want want, char* url, WebSession* session, WebResult* 
     if (id && d->owner) netEnds(*d->owner, id, ok, *r, why, url);
     return ok;
 }
+// A name for a file that a stranger wrote: only plain letters, and never hidden.
+static void safeName(const char* t, size_t len, char* out, uint32_t cap) {
+    uint32_t n = 0;
+    for (size_t i = 0; i < len && n + 1 < cap; i++) {
+        char c = t[i];
+        if (c == '%' && i + 2 < len) { auto hex = [](char h) { h = lowerChar(h); return h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : -1; }; const int a = hex(t[i + 1]), b = hex(t[i + 2]); if (a >= 0 && b >= 0) { c = static_cast<char>(a << 4 | b); i += 2; } }
+        out[n++] = (c >= '0' && c <= '9') || (lowerChar(c) >= 'a' && lowerChar(c) <= 'z') || c == '-' || c == '_' || (c == '.' && n) ? c : '_';
+    }
+    out[n] = '\0';
+}
+static void givenName(const char* head, char* out, uint32_t cap) { // of Content-Disposition
+    const char* p = findText(head, "filename*=");
+    if (p) { p += 10; const char* q = findText(p, "''"); if (q) p = q + 2; } else if ((p = findText(head, "filename="))) p += 9; else return;
+    if (*p == '"') p++;
+    size_t n = 0;
+    while (p[n] && p[n] != '"' && p[n] != ';') n++;
+    for (size_t i = 0; i < n; i++) if (p[i] == '/' || p[i] == '\\') { p += i + 1; n -= i + 1; i = static_cast<size_t>(-1); }
+    safeName(p, n, out, cap);
+}
 static void loadDoc(Doc* d) {
     WebResult* r = static_cast<WebResult*>(kmallocAny(sizeof(WebResult)));
     if (!r) { copyText(d->problem, sizeof(d->problem), "Not enough memory"); d->state = DOC_FAILED; return; }
     *r = WebResult();
     if (!fetch(d, WANT_PAGE, d->url, nullptr, r, d->problem, sizeof(d->problem))) { if (d->state != DOC_PLAIN) d->state = DOC_FAILED; }
     else {
-        char type[128], disposition[128];
+        char type[128], disposition[400];
         if (!webHeader(r->head, "Content-Type", type, sizeof(type))) type[0] = '\0';
         for (char* p = type; *p; p++) *p = lowerChar(*p);
         const char* body = r->body.text();
         const char* p = body;
         while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
         d->status = r->status;
-        bool attachment = webHeader(r->head, "Content-Disposition", disposition, sizeof(disposition)) && startsWith(disposition, "attachment");
+        const bool told = webHeader(r->head, "Content-Disposition", disposition, sizeof(disposition)), attachment = d->asFile || (told && startsWith(disposition, "attachment"));
+        if (told) givenName(disposition, d->name, sizeof(d->name));
         d->html = !attachment && (startsWith(type, "text/html") || findText(type, "xhtml") || (!type[0] && *p == '<'));
         copyText(d->type, sizeof(d->type), type[0] ? type : d->html ? "text/html" : "application/octet-stream");
         if (char* c = const_cast<char*>(findText(d->type, ";"))) *c = '\0';
-        if (attachment) copyText(d->type, sizeof(d->type), "file");
+        if (attachment && !startsWith(d->type, "application/pdf")) copyText(d->type, sizeof(d->type), "file");
         if (d->html || startsWith(d->type, "text/") || startsWith(d->type, "application/json") || startsWith(d->type, "application/xml")) {
             const char* set = findText(type, "charset=");
             char name[32];
@@ -915,6 +965,7 @@ static void style(Doc* d, Built& b, int width, int zoom, bool* waiting) {
         sheetsIn(p.shadows.at[i]->shadow);
         p.scope = nullptr;
     }
+    if (!d->internal && d->owner && !blockerOff(*d->owner, d)) cssAdd(p, ADVERT_SHEET, strlen(ADVERT_SHEET));
     clearInterruptRequest();
     cssApply(p);
     b.styled = true;
@@ -990,7 +1041,7 @@ static void findBacks(Doc* d, Built& b) { // pictures that the styles ask for; a
     }
 }
 static void setPictures(Built& b) {
-    for (int i = 0; i < b.pictures.n; i++) { const Shown& s = b.pictures.at[i]; if (s.r) s.n->image = s.r->pic; }
+    for (int i = 0; i < b.pictures.n; i++) { const Shown& s = b.pictures.at[i]; if (s.r) { s.n->image = s.r->pic; if (s.r->blocked && s.n->tag == T_IMG && s.n->style) s.n->style->display = D_NONE; } } // no empty frame for what was not fetched
     for (int i = 0; i < b.backs.n; i++) b.backs.at[i].f->pic = b.backs.at[i].r->pic;
 }
 static Picture32* sized(Res* r, int w, int h) { // the picture in this size
@@ -1076,6 +1127,27 @@ static void look(Buffer& h) { // our own pages have the colours of the desktop
         "input[type=text]{flex:1;font-size:17px;padding:10px 14px;border-radius:4px;background:var(--f);color:var(--h);border:1px solid var(--s)}input[type=submit]{font-size:16px;padding:10px 22px;border-radius:4px;background:var(--p);border:1px solid var(--p);color:#fff}</style></head><body><main>");
 }
 
+static void downloads(char (&dir)[280]) { formatText(dir, sizeof(dir), "%s/Downloads", shellGet("HOME")); }
+static void downloadsPage(Buffer& h) {
+    look(h);
+    h.append("<title>Downloads</title><h1>Downloads</h1>");
+    char dir[280];
+    downloads(dir);
+    const int most = 60;
+    PageFile* f = static_cast<PageFile*>(kmallocAny(sizeof(PageFile) * most));
+    const int n = f ? pageFolder(dir, f, most) : 0;
+    h.append(n ? "<p class=s>What is in your Downloads folder, the newest first. Where it came from is not written down.</p><div class=c>" : "<p class=s>Nothing yet. What you save goes to your Downloads folder.</p>");
+    for (int i = 0; i < n; i++) {
+        char size[16];
+        humanSize(size, sizeof(size), f[i].size);
+        const DateTime t = splitTime(clockLocal(f[i].time));
+        h.append("<p><a href=\"browser:open/"); addText(h, f[i].name); h.append("\">"); addText(h, f[i].name);
+        appendFormat(h, "</a> <span class=s>%s%s, %04d-%02d-%02d %02d:%02d</span></p>", size, f[i].size < 1024 ? " bytes" : "", t.year, t.month, t.day, t.hour, t.minute);
+    }
+    if (n) h.append("</div>");
+    h.append("<p><a class='b g' href='browser:folder'>Show in Files</a></p></main>");
+    kfree(f);
+}
 static bool bookmarks(Buffer& b) {
     char path[300];
     formatText(path, sizeof(path), "%s/.bookmarks", shellGet("HOME"));
@@ -1099,13 +1171,13 @@ static void homePage(Buffer& h) {
             char* title = const_cast<char*>(findText(line, " "));
             if (title) *title++ = '\0';
             if (!startsWith(line, "http")) continue;
-            h.append("<p><a href=\""); addText(h, line); h.append("\">"); addText(h, title && *title ? title : line); h.append("</a></p>");
+            h.append("<p><a href=\""); addText(h, line); h.append("\">"); addText(h, title && *title ? title : line); h.append("</a> <a class=s style='float:right' href=\"browser:unmark/"); addText(h, line); h.append("\">Remove</a></p>");
         }
         h.append("</div>");
     }
     m.release();
     h.append("<h2>Good starting points</h2><div class=c><p><a href='https://check.torproject.org/'>Am I using Tor?</a> <span class=s>check.torproject.org</span></p><p><a href='https://en.wikipedia.org/'>Wikipedia</a></p><p><a href='https://lite.cnn.com/'>CNN Lite</a>, <a href='https://text.npr.org/'>NPR Text</a> <span class=s>news without scripts</span></p></div>");
-    h.append("<p class=s><a href='browser:privacy'>What this browser does for your privacy</a></p></main>");
+    h.append("<p class=s><a href='browser:downloads'>Downloads</a> &#183; <a href='browser:privacy'>What this browser does for your privacy</a></p></main>");
 }
 static void privacyPage(Browser& b, const Doc* about, Buffer& h) {
     look(h);
@@ -1124,6 +1196,8 @@ static void privacyPage(Browser& b, const Doc* about, Buffer& h) {
         }
         g_torSite = was;
         appendFormat(h, "<tr><td>Trackers blocked<td>%d<tr><td>Tracking marks removed<td>%d from addresses<tr><td>Cookies<td>%d, only for this site</table>", about->blocked, about->cleaned, b.jar.forSite(about->site));
+        if (about->stopped[0]) { h.append("<p class=s>Not contacted: "); for (const char* q = about->stopped; *q; q++) { if (*q == ' ') { if (q[1]) h.append(", "); } else h.append(q, 1); } h.append("</p>"); }
+        h.append(blockerOff(b, about) ? "<p>The blocker is <b>off</b> for this site until you close the browser. <a class=b href='browser:block'>Turn it on again</a></p>" : "<p><a class='b g' href='browser:block'>Turn the blocker off for this site</a> <span class=s>if something on it does not work</span></p>");
         if (on) h.append("<p><a class='b g' href='browser:circuit'>New circuit for this site</a></p>");
         h.append("</div>");
     }
@@ -1136,7 +1210,7 @@ static void privacyPage(Browser& b, const Doc* about, Buffer& h) {
     h.append("<a class=b href='browser:identity'>New identity</a></p><p class=s>A new identity closes all pages, deletes all cookies and uses new circuits. Without scripts there is less to attack and less to measure; pages have to be loaded again to change it.</p></div>");
     appendFormat(h, "<h2>Always on</h2><div class=c><table>"
         "<tr><td>Scripts<td>%s"
-        "<tr><td>Trackers<td>%d known tracking services are never contacted. %d requests stopped in this window."
+        "<tr><td>Trackers<td>%d known services for advertising and tracking are never contacted, nor others that are plainly made for it, and the gaps they leave are closed. %d requests stopped in this window."
         "<tr><td>Addresses<td>Marks like utm_source and fbclid are removed, and links lead straight to their target. %d so far."
         "<tr><td>Cookies<td>A site can only read its own, and one that is shown inside another gets separate ones there. %d held now, none saved."
         "<tr><td>Sites kept apart<td>Each site has its own Tor circuit, so two sites cannot see that the same person visits them."
@@ -1170,8 +1244,11 @@ static void filePage(const Doc* d, Buffer& h) { // something that is not a page
     char size[16];
     humanSize(size, sizeof(size), d->body.len);
     look(h);
-    h.append("<title>File</title><h1>This is a file</h1><p>"); addText(h, d->url);
-    appendFormat(h, "</p><p>%s, %s</p><p><a class=b href='browser:save'>Save it</a> <a class='b g' href='browser:back'>Go back</a></p><p class=s>It goes to your Downloads folder. Opening files from strangers can give you away even with Tor.</p></main>", size, d->type);
+    char kind[70];
+    if (strcmp(d->type, "file")) formatText(kind, sizeof(kind), ", %s", d->type); else kind[0] = '\0';
+    const bool opens = startsWith(d->type, "application/pdf") || startsWith(d->type, "audio/") || startsWith(d->type, "video/");
+    h.append("<title>File</title><h1>This is a file</h1><p>"); if (d->name[0]) { h.append("<b>"); addText(h, d->name); h.append("</b><br>"); } addText(h, d->url);
+    appendFormat(h, "</p><p>%s%s%s</p><p>%s<a class='b%s' href='browser:save'>Save it</a> <a class='b g' href='browser:back'>Go back</a></p><p class=s>It goes to your Downloads folder. Opening files from strangers can give you away even with Tor.</p></main>", size, d->body.len < 1024 ? " bytes" : "", kind, opens ? "<a class=b href='browser:saveopen'>Save and open</a>" : "", opens ? " g" : "");
 }
 
 // ---------------------------------------------------------------------------
@@ -1194,6 +1271,7 @@ struct Ui {
     TabView* v;
     Built* built;               // of the page shown
     Dom* dom;                   // its scripts; null: none
+    bool marked;                // the page shown is a bookmark
     bool told3, allIn, placed, typed, started; // allIn: pictures and styles are there; placed: laid out, which scripts do not know yet; typed: the field with the focus has changed
     bool moreTo, asked;         // a script wants to leave this page; the user did something here
     uint32_t passMs, askedMs, layMs, hotMs; // layMs: what the last layout took; hotMs: the mouse came to something else
@@ -1281,7 +1359,15 @@ static void turnedAway(Ui& u, const char* url, const char* body) {
 }
 static void stopDoc(Doc* d) { d->stop = true; }
 static void setField(Field& f, const char* t) { copyText(f.text, sizeof(f.text), t); f.len = f.cursor = static_cast<uint16_t>(strlen(f.text)); }
-static void showAddress(Ui& u) { if (u.parent) return; Doc* d = now(u); if (!u.inAddress) setField(u.address, !d || d->internal ? "" : d->url); }
+static bool isMarked(const char* url) {
+    Buffer m;
+    bool found = false;
+    const size_t n = strlen(url);
+    if (bookmarks(m)) for (const char* p = m.text(); *p && !found;) { found = startsWith(p, url) && (p[n] == ' ' || p[n] == '\n' || !p[n]); while (*p && *p != '\n') p++; if (*p) p++; }
+    m.release();
+    return found;
+}
+static void showAddress(Ui& u) { if (u.parent) return; Doc* d = now(u); u.marked = d && !d->internal && isMarked(d->url); if (!u.inAddress) setField(u.address, !d || d->internal ? "" : d->url); }
 
 static Doc* newDoc(Ui& u, const char* url) {
     Doc* d = static_cast<Doc*>(kmallocAny(sizeof(Doc)));
@@ -1312,6 +1398,7 @@ static void addHistory(Ui& u, Doc* d) {
     for (int i = 0; i < b.at - 6; i++) if (b.history[i]->kept && !b.history[i]->tasks && !b.history[i]->internal && b.history[i] != u.shown) dropData(b.history[i]); // loaded again when needed
     u.again = u.dirty = true;
 }
+static const char* pageName(const char* t) { return findText(t, "privacy") ? "privacy" : findText(t, "downloads") ? "downloads" : "home"; }
 static void internalPage(Ui& u, const char* name, bool replace = false) {
     if (u.parent) return;
     Doc* about = now(u);
@@ -1323,7 +1410,7 @@ static void internalPage(Ui& u, const char* name, bool replace = false) {
     d->body.clear();
     d->internal = d->html = d->kept = true;
     d->state = DOC_READY;
-    if (strcmp(name, "privacy") == 0) privacyPage(u.b, about, d->body); else homePage(d->body);
+    if (strcmp(name, "privacy") == 0) privacyPage(u.b, about, d->body); else if (strcmp(name, "downloads") == 0) downloadsPage(d->body); else homePage(d->body);
     if (d != now(u)) addHistory(u, d); else u.again = u.dirty = true;
     showAddress(u);
 }
@@ -1332,6 +1419,7 @@ static void start(Ui& u, Doc* d) {
     d->stop = false;
     d->problem[0] = '\0';
     d->blocked = d->cleaned = 0;
+    d->stopped[0] = '\0';
     d->bytes = 0;
     if (strcmp(d->site, u.b.plainSite) == 0 && d->site[0]) d->allowPlain = true;
     if (u.parent && u.parent->shown && startsWith(u.parent->shown->url, "http:") && startsWith(d->url, "http:")) d->allowPlain = true; // the page around it is no safer
@@ -1340,9 +1428,10 @@ static void start(Ui& u, Doc* d) {
     if (!startTask(d, docTask, "browser-page")) { d->state = DOC_FAILED; copyText(d->problem, sizeof(d->problem), "Not enough memory"); }
     u.dirty = true;
 }
-static void go(Ui& u, const char* url, Buffer* post = nullptr, const char* postType = nullptr) {
+static void go(Ui& u, const char* url, Buffer* post = nullptr, const char* postType = nullptr, bool keep = false) {
     Doc* d = newDoc(u, url);
     if (!d) return;
+    d->asFile = keep;
     if (post) { d->post = *post; *post = Buffer(); d->postType = postType; }
     char host[256];
     urlHost(url, host, sizeof(host));
@@ -1356,7 +1445,7 @@ static void goTyped(Ui& u, const char* t) {
     while (*t == ' ') t++;
     char url[URL_MAX_LEN];
     if (!*t) return;
-    if (startsWith(t, "browser:") || startsWith(t, "about:")) { internalPage(u, findText(t, "privacy") ? "privacy" : "home"); return; }
+    if (startsWith(t, "browser:") || startsWith(t, "about:")) { internalPage(u, pageName(t)); return; }
     bool scheme = findText(t, "://") != nullptr, blank = findText(t, " ") != nullptr, dot = findText(t, ".") || startsWith(t, "localhost") || t[0] == '[';
     if (scheme || (!blank && dot)) {
         char with[URL_MAX_LEN];
@@ -1388,12 +1477,13 @@ static void leave(Ui& u, int by) {
 static void reload(Ui& u, const char* other) { // other: in its place
     Doc* d = now(u);
     if (!d) return;
-    if (d->internal && !other) { internalPage(u, findText(d->url, "privacy") ? "privacy" : "home", true); return; }
+    if (d->internal && !other) { internalPage(u, pageName(d->url), true); return; }
     stopDoc(d);
     Doc* f = newDoc(u, other ? other : d->url); // the old one may still be in use by its tasks
     if (!f) return;
     if (other) { char host[256]; urlHost(other, host, sizeof(host)); siteOf(host, f->site, sizeof(f->site)); }
     else { copyText(f->site, sizeof(f->site), d->site); f->allowPlain = d->allowPlain; f->scroll = d->scroll; }
+    f->asFile = d->asFile && !other;
     if (d->postType && !other) { f->postType = d->postType; f->post.append(d->post.text(), d->post.len); }
     if (u.shown == d) { dropPage(u); setShown(u, nullptr); }
     forget(u.b.history[u.b.at]);
@@ -1412,7 +1502,7 @@ static void identity(Ui& u) {
     torModeForget(u.b.id);
     rng_bytes(reinterpret_cast<uint8_t*>(&u.b.identity), 4);
     u.b.blocked = u.b.cleaned = u.b.pages = 0;
-    u.b.plainSite[0] = '\0';
+    u.b.plainSite[0] = u.b.open[0] = '\0';
     memset(&u.address, 0, sizeof(u.address));
     memset(&u.find, 0, sizeof(u.find));
     internalPage(u, "home");
@@ -1425,40 +1515,55 @@ static void useTor(Ui& u, bool on) {
     tell(u, on ? "Tor is on. This is a new identity." : torModeActive() ? "The whole system uses Tor (command: tor off)" : "Tor is OFF: sites see your real address");
 }
 static void step(Ui& u, int by) { if (!u.dom || u.shown != now(u) || !domBack(*u.dom, by)) leave(u, by); }
-static void addBookmark(Ui& u) {
+static void addBookmark(Ui& u, const char* url = nullptr) { // or takes it away; url: only that
     Doc* d = now(u);
-    if (!d || d->internal) { tell(u, "There is nothing to bookmark here"); return; }
+    if (!d || (d->internal && !url)) { tell(u, "There is nothing to bookmark here"); return; }
+    const bool only = url != nullptr;
+    if (!url) url = d->url;
     char path[300];
     formatText(path, sizeof(path), "%s/.bookmarks", shellGet("HOME"));
     Buffer old, fresh;
     pageRead(path, old);
     bool had = false;
-    size_t n = strlen(d->url);
+    size_t n = strlen(url);
     for (const char* p = old.text(); *p;) {
         size_t k = 0;
         while (p[k] && p[k] != '\n') k++;
-        if (k >= n && memcmp(p, d->url, n) == 0 && (p[n] == ' ' || k == n)) had = true; else { fresh.append(p, k); fresh.append("\n"); }
+        if (k >= n && memcmp(p, url, n) == 0 && (p[n] == ' ' || k == n)) had = true; else { fresh.append(p, k); fresh.append("\n"); }
         p += k + (p[k] ? 1 : 0);
     }
-    if (!had) appendFormat(fresh, "%s %s\n", d->url, d->title);
+    if (!had && !only) appendFormat(fresh, "%s %s\n", d->url, d->title);
     tell(u, pageWrite(path, fresh) ? had ? "Bookmark removed" : "Bookmark added" : "The bookmark could not be saved");
+    if (!d->internal) u.marked = isMarked(d->url);
+    u.dirty = true;
     old.release();
     fresh.release();
 }
-static void saveFile(Ui& u) {
+static void saveFile(Ui& u, bool open = false) {
     Doc* d = now(u);
-    if (!d || !d->kept || d->internal) return;
-    char dir[280], path[420], name[100];
-    formatText(dir, sizeof(dir), "%s/Downloads", shellGet("HOME"));
-    const char *p = findText(d->url, "://"), *last = p ? p + 3 : d->url;
-    for (const char* q = last; *q && *q != '?' && *q != '#'; q++) if (*q == '/' && q[1] && q[1] != '?' && q[1] != '#') last = q + 1;
-    uint32_t n = 0;
-    for (; *last && *last != '?' && *last != '#' && *last != '/' && n < 90; last++) { char c = *last; name[n++] = (c >= '0' && c <= '9') || (lowerChar(c) >= 'a' && lowerChar(c) <= 'z') || c == '-' || c == '_' || (c == '.' && n) ? c : '_'; }
-    name[n] = '\0';
-    formatText(path, sizeof(path), "%s/%s", dir, n ? name : "page.html");
-    char note[160];
-    if (pageSave(dir, path, d->body)) formatText(note, sizeof(note), "Saved: Downloads/%s", n ? name : "page.html"); else copyText(note, sizeof(note), "The file could not be saved");
+    if (!d || !d->kept || d->internal || d->state != DOC_READY) { tell(u, "There is nothing to save here"); return; }
+    char dir[280], path[440], name[100];
+    downloads(dir);
+    if (d->name[0]) copyText(name, sizeof(name), d->name);
+    else {
+        const char *p = findText(d->url, "://"), *last = p ? p + 3 : d->url;
+        for (const char* q = last; *q && *q != '?' && *q != '#'; q++) if (*q == '/' && q[1] && q[1] != '?' && q[1] != '#') last = q + 1;
+        size_t n = 0;
+        while (last[n] && last[n] != '?' && last[n] != '#' && last[n] != '/') n++;
+        safeName(last, n, name, sizeof(name) - 6);
+        if (!name[0]) copyText(name, sizeof(name), "page");
+        if (d->html && !findText(name, ".htm")) copyText(name + strlen(name), 6, ".html");
+    }
+    const char* dot = nullptr;
+    for (const char* q = name + 1; *q; q++) if (*q == '.') dot = q;
+    const int stem = static_cast<int>(dot ? dot - name : static_cast<long>(strlen(name)));
+    formatText(path, sizeof(path), "%s/%s", dir, name);
+    for (int i = 2; i < 1000 && pageThere(path); i++) formatText(path, sizeof(path), "%s/%.*s-%d%s", dir, stem, name, i, dot ? dot : ""); // never over another one
+    char note[200];
+    const bool ok = pageSave(dir, path, d->body);
+    if (ok) formatText(note, sizeof(note), "Saved: Downloads/%s", path + strlen(dir) + 1); else copyText(note, sizeof(note), "The file could not be saved");
     tell(u, note);
+    if (ok && open) deskOpen(path);
 }
 
 // ---- Layout of what is shown ----
@@ -2273,7 +2378,7 @@ static void drawBar(Ui& u, Surface& s) {
     drawBox(s, all, t.x, t.y, t.w, t.h, 4 * U, tor ? over == B_SHIELD ? 0xFF000000 | ui::PICK_HOT : PICKED : over == B_SHIELD ? 0xFF6A7072 : 0xFF5C6468);
     word(s, all, t.x + (t.w - width(label, 14 * U, F_BOLD)) / 2, t.y, t.h, label, 14 * U, 0xFFFFFF, F_BOLD);
     if (u.at[B_IDENTITY].w) mid(B_IDENTITY, "New identity", 14 * U, INK);
-    mid(B_MARK, "\xE2\x98\x86", 19 * U, INK);
+    mid(B_MARK, u.marked ? "\xE2\x98\x85" : "\xE2\x98\x86", 19 * U, u.marked ? ui::ACCENT : INK);
     mid(B_TOOLS, "</>", 13 * U, u.tools ? ui::STRONG : INK);
     if (loads) { // a light runs along the lower edge
         int span = u.w / 5, x = static_cast<int>(timerMillis() / 3 % static_cast<uint32_t>(u.w + span)) - span;
@@ -2704,6 +2809,22 @@ static void action(Ui& u, const char* a) { // links of our own pages
     else if (strcmp(a, "back") == 0) step(u, -1);
     else if (strcmp(a, "reload") == 0) reload(u);
     else if (strcmp(a, "save") == 0) saveFile(u);
+    else if (strcmp(a, "saveopen") == 0) saveFile(u, true);
+    else if (strcmp(a, "downloads") == 0) internalPage(u, "downloads");
+    else if (startsWith(a, "unmark/")) { addBookmark(u, a + 7); internalPage(u, "home", true); }
+    else if (strcmp(a, "folder") == 0 || startsWith(a, "open/")) {
+        char dir[280], path[440];
+        downloads(dir);
+        if (a[0] == 'f') { deskOpen(dir); return; }
+        formatText(path, sizeof(path), "%s/%s", dir, a + 5);
+        if (!findText(a + 5, "/")) deskOpen(path);
+    } else if (strcmp(a, "block") == 0) { // for the site this page is about
+        if (d && d->internal && u.b.at > 0) { step(u, -1); d = now(u); }
+        if (!d || !d->site[0]) return;
+        blockerSwitch(u.b, d->site);
+        tell(u, blockerOff(u.b, d) ? "The blocker is off for this site" : "The blocker is on for this site");
+        reload(u);
+    }
     else if (strcmp(a, "identity") == 0) { identity(u); tell(u, "New identity: nothing from before is left"); }
     else if (strcmp(a, "tor") == 0) useTor(u, true);
     else if (strcmp(a, "direct") == 0) useTor(u, false);
@@ -2725,7 +2846,7 @@ static void action(Ui& u, const char* a) { // links of our own pages
         reload(u);
     }
 }
-static void follow(Ui& u, const char* href, bool aside, const char* target = nullptr) {
+static void follow(Ui& u, const char* href, bool aside, const char* target = nullptr, bool keep = false) {
     Doc* d = now(u);
     if (!d) return;
     bool own = d->internal || d->state != DOC_READY || !d->html;
@@ -2743,7 +2864,7 @@ static void follow(Ui& u, const char* href, bool aside, const char* target = nul
         else {
             Ui& to = *aim(u, target, &aside);
             if (aside) deskBrowser(url, !torModeActive()); // the new tab goes the same way
-            else go(to, url);
+            else go(to, url, nullptr, nullptr, keep);
         }
     }
     kfree(url);
@@ -2825,7 +2946,7 @@ static void activate(Ui& u, Elem* n, bool aside) {
         n = to;
     }
     u.dirty = true;
-    if (n->tag == T_A) { if (!u.dom) setFocus(u, n); follow(u, attrOf(n, "href"), aside, attrOf(n, "target")); return; }
+    if (n->tag == T_A) { if (!u.dom) setFocus(u, n); follow(u, attrOf(n, "href"), aside, attrOf(n, "target"), attrOf(n, "download") != nullptr); return; }
     if (n->tag == T_SUMMARY) { if (n->parent && n->parent->tag == T_DETAILS) { n->parent->open = !n->parent->open; n->parent->wanted = true; n->parent->stale |= C_TREE; u.restyle = true; } return; }
     if (attrOf(n, "disabled")) return;
     if (n->tag == T_SELECT) { setFocus(u, n); openList(u, n); return; }
@@ -2905,6 +3026,8 @@ static void onKey(Ui& u, char key) {
     if (k == KEY_CTRL + 6) { setFocus(u, nullptr); u.inFind = true; u.inAddress = false; u.dirty = true; return; }
     if (k == KEY_CTRL + 4) { addBookmark(u); return; }
     if (k == KEY_CTRL + 14) { action(u, "identity"); return; }
+    if (k == KEY_CTRL + 10) { internalPage(u, "downloads"); return; }
+    if (k == KEY_CTRL + 19) { saveFile(u); return; }
     if (k == KEY_WORD_LEFT && !u.inAddress && !u.focus) { step(u, -1); return; }
     if (k == KEY_WORD_RIGHT && !u.inAddress && !u.focus) { step(u, 1); return; }
     if (k == KEY_BACK || k == KEY_FORWARD) { step(u, k == KEY_BACK ? -1 : 1); return; }

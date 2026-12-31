@@ -1,6 +1,7 @@
 #include <filesystem.hpp>
 #include <clock.hpp>
 #include <stick.hpp>
+#include <pagefile.hpp>
 #include <string.hpp>
 #include <text.hpp>
 
@@ -505,4 +506,22 @@ uint64_t FileSystem::usage(const Node* n) {
 // For the browser (pagefile.hpp).
 bool pageRead(const char* path, Buffer& out) { return !g_fs.read(path, out); }
 bool pageWrite(const char* path, const Buffer& data) { return !g_fs.write(path, data.text(), data.len); }
+bool pageThere(const char* path) { return g_fs.find(path) != nullptr; }
+int pageFolder(const char* dir, PageFile* out, int most) {
+    const Node* n = g_fs.find(dir);
+    int count = 0;
+    if (!n || !n->dir || !FileSystem::may(n, FileSystem::R)) return 0;
+    for (const Node* c = n->child; c; c = c->next) {
+        if (c->dir || c->name[0] == '.' || strlen(c->name) >= sizeof(out->name)) continue;
+        int at = count;
+        while (at && out[at - 1].time < c->mtime) at--;
+        if (at >= most) continue;
+        if (count < most) count++;
+        for (int i = count - 1; i > at; i--) out[i] = out[i - 1];
+        copyText(out[at].name, sizeof(out->name), c->name);
+        out[at].size = fileSize(c);
+        out[at].time = c->mtime;
+    }
+    return count;
+}
 bool pageSave(const char* dir, const char* path, const Buffer& data) { g_fs.mkdir(dir, true); return pageWrite(path, data); }

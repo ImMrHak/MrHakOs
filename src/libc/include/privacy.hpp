@@ -12,7 +12,9 @@ static const uint32_t URL_MAX_LEN = 16384;
 // kept apart per site: circuits, cookies, permissions.
 void siteOf(const char* host, char* out, uint32_t cap);
 bool sameHouse(const char* host, const char* site); // both belong to one company
-bool isTracker(const char* host);           // advertising and analytics
+bool isTracker(const char* host);
+bool isAdvert(const char* host, const char* path);      // of another site: names and paths that only advertising and counting use
+extern const char ADVERT_SHEET[];                       // hides the places that wait for it           // advertising and analytics
 int trackerCount();
 
 // Resolve an address found on a page. Encodes what must be encoded, turns

@@ -223,7 +223,8 @@ static char controlKey(char c) {
         case 5: return KEY_END;           // ^E
         case 8: return '\b';
         case 9: return '\t';
-        case 10: case 13: return '\n';
+        case 10: if (g_front->web) return static_cast<char>(KEY_CTRL + c); return '\n'; // ^J: a new line in a terminal, the downloads in the browser
+        case 13: return '\n';
         default: return static_cast<char>(KEY_CTRL + c);
     }
 }

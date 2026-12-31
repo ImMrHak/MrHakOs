@@ -25,6 +25,7 @@ void deskSay(const char* text);     // a short notice in the corner; kept in the
 void deskPaste(bool lines);                  // what was copied goes to the program that asks, as if it was typed
 TabView* deskView();                    // the picture of this tab, made on first use; null = no desktop
 void deskViewEnd();
+void deskOpen(const char* path); // a file or folder with the window that shows such ones
 void deskBrowser(const char* url, bool direct = false); // a new tab in the browser window; direct: without Tor
 bool deskWebTab();                  // this program runs in such a tab
 extern char* g_browserStart;        // what a new browser opens first; it frees it

@@ -1547,6 +1547,8 @@ char* g_browserStart = nullptr;
 static struct { char* url; bool direct, on; } g_wanted; // a program asks for a browser tab
 static char g_editWanted[1024];         // or for the editor, with this file
 bool deskEdit(const char* path) { if (!V || !V->graphical() || g_editWanted[0]) return false; copyText(g_editWanted, sizeof(g_editWanted), path); return true; }
+static char g_openWanted[1024];
+void deskOpen(const char* path) { if (!g_openWanted[0]) copyText(g_openWanted, sizeof(g_openWanted), path); }
 void deskBrowser(const char* url, bool direct) {
     if (console() != &g_deskKeys) {
         // A new shell takes over the variables of the task that starts it, so
@@ -1595,6 +1597,7 @@ static int tabsNow() { return g_front_ == WEB ? WEB : TERM; } // where the keys 
 static void wantedTab() {
     static uint32_t since = 0;
     if (g_editWanted[0] && !g_locked) { openCode(g_editWanted); g_editWanted[0] = '\0'; }
+    if (g_openWanted[0] && !g_locked) { fileOpen(g_openWanted); g_openWanted[0] = '\0'; }
     if (!g_wanted.on || g_locked) return;
     if (!since) since = timerMillis() | 1;
     if (g_browserStart && timerMillis() - since < 2000) return; // the one before has not read its address yet

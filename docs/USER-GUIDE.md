@@ -340,7 +340,7 @@ browser -d example.com            # without Tor
 browser text example.com          # print a page in the terminal
 ```
 
-Keys: Ctrl+L address, Ctrl+F find, Ctrl+R reload, Ctrl+D bookmark, Ctrl+N new identity, Ctrl+Q close, Ctrl+V paste, Tab to the next link or field, Ctrl and `+`/`-` size, middle click opens a new tab.
+Keys: Ctrl+L address, Ctrl+F find, Ctrl+R reload, Ctrl+D bookmark (again: remove it), Ctrl+S save the page or file, Ctrl+J downloads, Ctrl+N new identity, Ctrl+Q close, Ctrl+V paste, Tab to the next link or field, Ctrl and `+`/`-` size, middle click opens a new tab.
 
 What it does for your privacy:
 
@@ -349,7 +349,9 @@ What it does for your privacy:
 - **Sound** only after you clicked or typed something in the page
 - Public pages may not reach your own network, and what scripts store is gone on closing
 - **HTTPS first**: an unencrypted page opens only if you agree
-- **Trackers** from a built-in list are never contacted, and marks such as `utm_source` are cut from addresses
+- **Advertising and trackers** from a built-in list are never contacted, nor other addresses that are plainly made for it, and the gaps they leave are closed. The **Tor**/**Direct** button lists who was not contacted. If a site does not work, switch the blocker off for it there; that lasts until you close the browser
+- **Downloads** never start by themselves: a file gets a page with *Save it*, and for PDF, music and films *Save and open*. The name is made safe and never replaces another file
+- Marks such as `utm_source` are cut from addresses
 - **Cookies** only for the site you are on. Cookies and history live in memory and are overwritten on closing; bookmarks and downloads are files in memory
 - Sites get no referrer, and the same description as Tor Browser on Windows
 - **New identity** forgets everything and changes all circuits

@@ -50,6 +50,13 @@ static const char TRACKERS[] = " doubleclick.net googlesyndication.com googletag
     "eloqua.com en25.com klaviyo.com mailchimp.com list-manage.com sail-horizon.com permutive.com permutive.app optimizely.com abtasty.com vwo.com visualwebsiteoptimizer.com dynamicyield.com qualtrics.com foresee.com usabilla.com "
     "trustarc.com onetrust.com cookielaw.org cookiebot.com quantummetric.com bouncex.net cdnwidget.com wunderkind.co attentivemobile.com zergnet.com revcontent.com mgid.com propellerads.com popads.net exoclick.com trafficjunky.net juicyads.com "
     "adsterra.com yandex-metrica.ru mc.yandex.ru an.yandex.ru top-fwz1.mail.ru hm.baidu.com cnzz.com addthis.com addtoany.com sharethis.com disqus.com gravatar.com bugsnag.com sentry.io sentry-cdn.com datadoghq-browser-agent.com "
+    "a-ads.com ad-delivery.net ad.gt adblade.com adcash.com adform.com adhigh.net adition.com adkernel.com admixer.net adtelligent.com adthrive.com advertserve.com adventori.com adzerk.net aniview.com aps.amazon.com atdmt.com bidr.io "
+    "bidtellect.com brightcom.com buysellads.com buysellads.net carbonads.com carbonads.net clickadu.com clicktale.net clickcease.com connextra.com contextweb.com conversantmedia.com deepintent.com districtm.io dotomi.com emxdgt.com "
+    "e-planning.net ezoic.net fastclick.net getclicky.com googleoptimize.com gemius.pl hilltopads.net hadronid.net improvedigital.com infolinks.com ingage.tech inmobi.net ioam.de iubenda.com kargo.com ligatus.com live.rezync.com "
+    "loopme.me ltmsphrcl.net mediavine.com mfadsrvr.com monetate.net narrativ.com nativo.com netmng.com nexac.com onaudience.com onesignal.net onetag-sys.com onetag.com openxcdn.net optable.co outbrainimg.com pippio.com plista.com "
+    "postrelease.com pubmine.com pubnation.com pubx.ai rfihub.com richaudience.com rtbhouse.com rtbhouse.net rtmark.net seedtag.com semasio.net servedbyadbutler.com sitescout.com smaato.net smilewanted.com sonobi.com strossle.com "
+    "summerhamster.com tribalfusion.com triplelift.com trafficstars.com tsyndicate.com unrulymedia.com viglink.com skimresources.com skimlinks.com w55c.net webgains.com webtrends.com weborama.fr xiti.com aticdn.net at-o.net "
+    "youborafds01.com nice264.com zeotap.com zedo.com zqtk.net posthog.com plausible.io rudderlabs.com snowplowanalytics.com pendo.io userpilot.io "
     "browser-intake-datadoghq.com cxense.com piano.io tinypass.com sumo.com privy.com yotpo.com tealiumiq.com tiqcdn.com ensighten.com signal.co ipredictive.com stackadapt.com adgrx.com undertone.com connatix.com primis.tech ";
 int trackerCount() { int n = 0; for (const char* p = TRACKERS; *p; p++) n += *p == ' ' && p[1]; return n; }
 // Some companies spread one site over several names: on their own pages those are not trackers.
@@ -76,6 +83,25 @@ bool isTracker(const char* host) {
     }
     return false;
 }
+
+bool isAdvert(const char* host, const char* path) {
+    // the first part of the name, with a number or not: ads.example.com, pixel2.example.com
+    static const char NAMES[] = " ad ads adserver adservice adserv adsrv adimg banner banners pixel pixels tracker tracking track metrics smetrics metric analytics telemetry beacon beacons stats counter ";
+    size_t n = 0;
+    while (host[n] && host[n] != '.' && !(host[n] >= '0' && host[n] <= '9')) n++;
+    const char* rest = host + n;
+    while (*rest >= '0' && *rest <= '9') rest++;
+    if (n && *rest == '.' && findText(rest + 1, ".") && listed(NAMES, host, n)) return true;
+    static const char* const PATHS[] = {"/pagead/", "/adsbygoogle", "/gtag/js", "/gtm.js", "/fbevents.js", "/prebid", "/adserver/", "/doubleclick/", "/securepubads", "/matomo.js", "/piwik.js", "/hotjar-", "/ad-manager/", "/adsystem/", "/show_ads"};
+    size_t end = 0;
+    while (path[end] && path[end] != '?' && path[end] != '#') end++;
+    for (const char* p : PATHS) { const char* at = findText(path, p); if (at && at < path + end) return true; }
+    return false;
+}
+const char ADVERT_SHEET[] =
+    "ins.adsbygoogle,[id^='google_ads_'],[id^='div-gpt-ad'],[id^='taboola-'],.trc_related_container,.OUTBRAIN,.ob-widget,[data-ad-slot],[data-ad-unit],[data-google-query-id],[data-freestar-ad],"
+    ".ad-slot,.ad-banner,.ad-container,.ad-wrapper,.ad-placeholder,.ad-unit,.advertisement,.adsbox,.dfp-ad,.gpt-ad,.google-ad,.banner-ad,.sticky-ad,#carbonads,"
+    "iframe[src*='doubleclick.net'],iframe[src*='googlesyndication'],iframe[src*='amazon-adsystem'],iframe[id^='google_ads']{display:none!important}";
 
 // ---------------------------------------------------------------------------
 // Addresses

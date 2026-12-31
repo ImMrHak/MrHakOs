@@ -51,7 +51,7 @@ encrypted on the stick or disk you started from.
 | 🌐 **Its own web browser** | HTML, CSS, JavaScript, pictures, pages inside pages, Arabic and Hebrew from right to left, and MP4 video with sound. No code from any other browser. |
 | 🔧 **Developer tools** | Press F12: console, elements with their styles, network, storage and source. They lie over the page and tell it nothing: no change of size, no key, no click. |
 | 🧅 **Tor built in** | Its own Tor client with `.onion` sites and a new IP address whenever you want. If Tor fails, nothing goes out directly. |
-| 🛡️ **Privacy by default** | Trackers are blocked, cookies stay with their site, HTTPS comes first and DNS is encrypted. |
+| 🛡️ **Privacy by default** | Advertising and trackers are blocked, cookies stay with their site, HTTPS comes first and DNS is encrypted. |
 | 📶 **Wi-Fi and cable** | Drivers for Intel and MediaTek Wi-Fi, Realtek and Intel network cards, and Android phones over USB. |
 | 🔐 **Checked connections** | TLS 1.3 and 1.2 with full certificate and revocation checks, and a clock set from servers that prove who they are. |
 | ⌨️ **A shell you already know** | Over 100 commands, pipes, scripts, variables, background jobs, users and `sudo`, with completion and colours while you type. |
