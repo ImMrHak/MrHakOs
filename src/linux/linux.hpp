@@ -32,6 +32,7 @@ bool linuxFind(const char* name, char* out, uint32_t cap); // look for a program
 
 #if defined(__x86_64__)
 void linuxSwitched(Task* t);            // t has the processor now
+void linuxPrepare();                    // the way into programs and back
 void faultStackFor(uint64_t top);       // fault.cpp
 extern uint16_t linuxKernelCode;
 extern "C" uint64_t linuxStack;

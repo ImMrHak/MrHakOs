@@ -12,6 +12,7 @@ Start, memory, tasks and interrupts, and the few helpers that everything uses. T
 | `memory.cpp` | Page tables: code cannot be changed, data cannot run (W^X) |
 | `heap_setup.cpp`, `heap.cpp` | Finds the memory of the PC, and gives it out: `kmalloc`, `kmallocAny`, `kfree`, `Buffer` |
 | `task.cpp` | Tasks: starting, switching, waiting |
+| `cores.cpp`, `wake64.asm` | The other cores of the processor: wakes them and lets programs calculate there |
 | `interrupts.cpp`, `isr.asm`, `isr64.asm` | Interrupts, the clock, PS/2 keyboard and mouse |
 | `fault.cpp` | When the processor refuses something: ends the task that made the mistake, not the system |
 | `cpu.cpp` | Name and speed of the processor |

@@ -1,3 +1,4 @@
+#include <cores.hpp>
 #include <clock.hpp>
 #include <console.hpp>
 #include <cpu.hpp>
@@ -311,7 +312,7 @@ static int cmdUname(int argc, char** argv) {
     return 0;
 }
 static int cmdArch(int, char**) { out("%s\n", machine()); return 0; }
-static int cmdNproc(int, char**) { out("1\n"); return 0; } // all of the system runs on one
+static int cmdNproc(int, char**) { out("%d\n", coresReady() + 1); return 0; }
 static int cmdWhoami(int, char**) { out("%s\n", userName(g_cred.uid)); return 0; }
 static int cmdId(int argc, char** argv) {
     int i = 1;

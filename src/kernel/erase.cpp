@@ -1,4 +1,5 @@
 #include <erase.hpp>
+#include <cores.hpp>
 #include <acpi.hpp>
 #include <crypto.hpp>
 #include <draw.hpp>
@@ -172,6 +173,7 @@ static void lastPicture(Room& r) {
 }
 void eraseMemory(bool off) {
     asm volatile("cli" ::: "memory");
+    coresStop();
     Room& r = g_room.at;
     r.off = off;
     lastPicture(r);

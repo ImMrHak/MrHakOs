@@ -1,3 +1,4 @@
+#include <cores.hpp>
 #include <clock.hpp>
 #include <crypto.hpp>
 #include <filesystem.hpp>
@@ -19,7 +20,7 @@ static void procMeminfo(Buffer& b) {
 }
 static void procCpuinfo(Buffer& b) {
     const SystemSpoofProfile& p = getSpoofProfile();
-    appendFormat(b, "processor\t: 0\nvendor_id\t: %s\nmodel name\t: %s\ncpu family\t: %u\nmodel\t\t: %u\nstepping\t: %u\ncpu MHz\t\t: %u\nnote\t\t: identity randomized at boot\n", p.cpuVendor, p.cpuBrand, p.cpuFamily, p.cpuModel, p.cpuStepping, p.cpuFreqMHz);
+    for (int i = 0; i <= coresReady(); i++) appendFormat(b, "processor\t: %d\nvendor_id\t: %s\nmodel name\t: %s\ncpu family\t: %u\nmodel\t\t: %u\nstepping\t: %u\ncpu MHz\t\t: %u\nnote\t\t: identity randomized at boot\n\n", i, p.cpuVendor, p.cpuBrand, p.cpuFamily, p.cpuModel, p.cpuStepping, p.cpuFreqMHz);
 }
 static void procNetDev(Buffer& b) {
     const NetworkInfo& i = g_net->getInfo();
@@ -49,8 +50,10 @@ static void devLogRead(Buffer& b) {
 static void procStat(Buffer& b) { // in hundredths of a second
     uint32_t all = timerMillis() / 10, busy = 0;
     for (Task* t = taskFirst(); t; t = t->next) if (t->user) busy += taskMillis(t) / 10;
-    if (busy > all) busy = all;
-    for (int i = 0; i < 2; i++) appendFormat(b, "cpu%s %u 0 0 %u 0 0 0 0 0 0\n", i ? "0" : " ", busy, all - busy);
+    const uint32_t n = static_cast<uint32_t>(coresReady()) + 1;
+    if (busy > all * n) busy = all * n;
+    appendFormat(b, "cpu  %u 0 0 %u 0 0 0 0 0 0\n", busy, all * n - busy);
+    for (uint32_t i = 0; i < n; i++) appendFormat(b, "cpu%u %u 0 0 %u 0 0 0 0 0 0\n", i, busy / n, all - busy / n);
     appendFormat(b, "btime %u\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n", static_cast<uint32_t>(clockUnixTime()) - timerMillis() / 1000);
 }
 static void procLoad(Buffer& b) { b.append("0.00 0.00 0.00 1/1 1\n"); }

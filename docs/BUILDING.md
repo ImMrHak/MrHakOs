@@ -66,7 +66,7 @@ More about starting it: [User guide](USER-GUIDE.md#real-hardware--grub-boot).
 - **The log.** `sys log` in the system, or the serial port: `make run64-net` shows it in the terminal. Write to it with `Serial::writeString`.
 - **A crash** names an address. `llvm-addr2line -f -e bin/kernel64.elf ADDRESS` says which function that is.
 - **Something stutters.** `sys busy` lists the longest times in which one task let no other run.
-- **The start stops.** Words for the boot line leave parts out: `mrhakos.nousb`, `mrhakos.nonet`, `mrhakos.nosound`, `mrhakos.nogpu`, `mrhakos.nopad`, `mrhakos.nokeep`, `mrhakos.noacpi`, `mrhakos.nofb` (text only).
+- **The start stops.** Words for the boot line leave parts out: `mrhakos.nousb`, `mrhakos.nonet`, `mrhakos.nosound`, `mrhakos.nogpu`, `mrhakos.nopad`, `mrhakos.nokeep`, `mrhakos.noacpi`, `mrhakos.onecore`, `mrhakos.nofb` (text only).
 - **QEMU's monitor** (Ctrl+Alt+2): `info registers`, `info mem`, `x /10i $rip`.
 - **GDB:** start QEMU with `-s -S`, then `gdb bin/kernel64.elf -ex 'target remote :1234'`.
 - **Parsers** are best tested as a normal program with `-fsanitize=address,undefined` and damaged input. See `tests/bluetooth/keys.sh` for how to take one file out of the kernel.

@@ -36,7 +36,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - Windows, menus and messages move softly; a click ends a movement at once, and **Settings → Appearance → Animations** turns all of it off
 - A sound at the start and a short one when switching off or restarting, worked out while they play (`play chime` and `play goodbye` play them again); no sound when muted
 - Task manager, as a window and as `top` in the terminal: processor, memory and network graphs, and the tasks, which you can end
-- Asks the processor for its highest speed (Intel Speed Shift and SpeedStep, AMD CPPC and P-states) and uses all memory; runs on one core
+- Asks the processor for its highest speed (Intel Speed Shift and SpeedStep, AMD CPPC and P-states) and uses all memory; the 64-bit system lets programs, browser tabs and decoders calculate on all cores, up to 16
 
 ### Browser
 - Own web browser, written from nothing: HTML, CSS, layout, letters, JavaScript, video, and PNG, JPEG, GIF, WebP and SVG pictures. No code from another browser
@@ -213,7 +213,7 @@ cargo new demo && cd demo && cargo run
 - An installed program comes before a command of the system with the same name, such as `nano`. Commands that control the system stay its own.
 - With `tor on`, programs reach the internet through Tor or not at all. Names are looked up by the system, encrypted or through Tor.
 - Not possible: programs with windows of their own, programs that wait for connections (web servers, `tmux`), UDP other than name lookups, debuggers, and hard links (you get a copy). `htop` shows no tasks: use the task manager.
-- Programs run in user mode, each with memory of its own, and on one processor core.
+- Programs run in user mode, each with memory of its own, and their threads on all cores of the processor.
 - `/etc/pkg.conf` can name another Alpine mirror in its first line.
 
 ### What a program may reach

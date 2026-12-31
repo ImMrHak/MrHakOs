@@ -1,4 +1,5 @@
 #include "linux_mem.hpp"
+#include <cores.hpp>
 #include <fence.hpp>
 #include <cage.hpp>
 #include <clock.hpp>
@@ -125,6 +126,7 @@ static void setup() { // once
     wrmsr(0xC0000082, reinterpret_cast<uint64_t>(linuxEntry));
     wrmsr(0xC0000084, 0x47700);                                         // cleared on entry: IF, DF, TF, NT, AC
 }
+void linuxPrepare() { setup(); }
 void linuxSwitched(Task* t) {
     Thread* th = static_cast<Thread*>(t->linux);
     if (!th) return;
@@ -1733,7 +1735,7 @@ static int64_t call(Thread* t, Regs* r) {
         case 202: return futex(t, a, static_cast<int>(b), static_cast<uint32_t>(c), d, e, static_cast<uint32_t>(f));
         case 218: t->clearAt = a; return t->id;
         case 273: case 203: return 0;
-        case 204: { uint64_t one = 1; return b < 8 ? -EINVAL : copyOut(s, c, &one, 8) ? 8 : -EFAULT; }
+        case 204: { uint64_t all = (2ull << coresReady()) - 1; return b < 8 ? -EINVAL : copyOut(s, c, &all, 8) ? 8 : -EFAULT; }
         case 309: { uint32_t zero = 0; if (a) copyOut(s, a, &zero, 4); if (b) copyOut(s, b, &zero, 4); return 0; }
         case 24: taskYield(); return 0;
         case 140: return 20;
@@ -1806,6 +1808,24 @@ extern "C" void linuxSyscall(Regs* r) {
     beforeReturn(t, r, number);
     asm volatile("fxrstor (%0)" : : "r"(t->fp));
 }
+static void faulted(Regs* r, uint64_t at);
+// A program that computes goes on on another core, while this one does the rest. The task
+// waits for it and then does what it came back for. False: no core is free.
+static bool elsewhere(Thread* t, Regs* r) {
+    if (!coresReady() || !t->proc->space) return false;
+    Core* c = coreRun(r, t->fp, t->fs, t->gs, reinterpret_cast<uint64_t>(t->proc->space->pml4));
+    if (!c) { coresTurn(); return false; }
+    while (!coreDone(c)) {
+        if (relax() || t->proc->stopped) coreRecall(c);
+        coreCount(c);
+    }
+    const uint64_t at = coreEnd(c, r);
+    asm volatile("fxrstor (%0)" : : "r"(t->fp));
+    if (r->kind == 128) linuxSyscall(r);
+    else if (r->kind < 32 && r->kind != 2) faulted(r, at);
+    else { taskSlice(); beforeReturn(t, r, -1); asm volatile("fxrstor (%0)" : : "r"(t->fp)); }
+    return true;
+}
 extern "C" void linuxTick(Regs* r) { // the timer interrupted a program
     Thread* t = me();
     if (!t) return;
@@ -1816,16 +1836,20 @@ extern "C" void linuxTick(Regs* r) { // the timer interrupted a program
     asm volatile("sti");
     termTick();
     pollKeyboard();
+    if (elsewhere(t, r)) return;        // the way back turns interrupts off
     taskSlice();
     beforeReturn(t, r, -1);
     asm volatile("fxrstor (%0)" : : "r"(t->fp));
     asm volatile("cli");
 }
 extern "C" void linuxFault(Regs* r) {
-    Thread* t = me();
     uint64_t at;
     asm volatile("mov %%cr2, %0" : "=r"(at));
     asm volatile("sti");
+    faulted(r, at);
+}
+static void faulted(Regs* r, uint64_t at) {
+    Thread* t = me();
     int want = r->error & 16 ? PROT_EXEC : r->error & 2 ? PROT_WRITE : PROT_READ;
     if (r->kind == 14 && spaceFault(t->proc->space, at, want)) { asm volatile("cli"); return; }
     asm volatile("fxsave (%0)" : : "r"(t->fp) : "memory");

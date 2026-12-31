@@ -24,4 +24,5 @@ void powerSleep();                      // soon; comes back at once
 void powerWake();                       // somebody pressed a key
 bool powerResting();                    // the computer sleeps: draw nothing, take no keys
 bool powerNap();                        // instead of HLT while it sleeps, deeper; false: use HLT
+bool powerDeep(uint32_t* hint);         // for MWAIT, if the processor knows deeper sleep than HLT
 int cmdPower(int argc, char** argv);

@@ -269,6 +269,7 @@ static bool closedNow() { return g_lid && amlNumber(amlAsk(g_lid, "_LID"), 1) ==
 bool powerResting() { return g_resting; }
 void powerSleep() { g_wantSleep = true; }
 void powerWake() { if (!g_lidShut) g_wake = true; }
+bool powerDeep(uint32_t* hint) { *hint = g_hint; return g_deep; }
 bool powerNap() {
     if (!g_resting || !g_deep) return false;
     static uint32_t line[16] __attribute__((aligned(64)));

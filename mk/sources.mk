@@ -20,7 +20,7 @@ ONLY_32 := idt browser privacy css layout dom wasm js_parse js_compile js_vm js_
 
 # entry comes first: the boot sector looks for the signature at the start.
 OBJS := $(patsubst %,$(BUILD_DIR)/%.o,entry isr $(filter-out $(NOT_KERNEL) $(CAGE_ONLY) $(ONLY_64),$(ALL_NAMES)))
-X64_OBJS := $(patsubst %,$(BUILD_DIR)/%64.o,entry isr $(filter-out $(NOT_KERNEL) $(CAGE_ONLY) $(ONLY_32),$(ALL_NAMES)))
+X64_OBJS := $(patsubst %,$(BUILD_DIR)/%64.o,entry isr wake $(filter-out $(NOT_KERNEL) $(CAGE_ONLY) $(ONLY_32),$(ALL_NAMES)))
 
 # ---- Flags for all ----
 INCLUDES := $(SRC_DIRS:%=-I%)

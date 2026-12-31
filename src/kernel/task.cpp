@@ -102,7 +102,9 @@ size_t taskStackLeft() {
     return g_current->stack ? static_cast<size_t>(&here - g_current->stack) : 96u << 10;
 }
 
+static void sweep();
 Task* taskStart(void (*entry)(void*), void* arg, const char* name, size_t STACK) {
+    sweep();                                // where there is always work, nobody else gets to it
     if (!g_boot.locals) {
         g_boot.locals = static_cast<uint8_t*>(kmalloc(g_localBytes));
         if (!g_boot.locals) return nullptr;

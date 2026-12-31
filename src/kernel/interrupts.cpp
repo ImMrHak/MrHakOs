@@ -6,6 +6,7 @@
 #include <task.hpp>
 #include <usb.hpp>
 #include <interrupts.hpp>
+#include <cores.hpp>
 #include <power.hpp>
 #include <acpi.hpp>
 #include <cpu.hpp>
@@ -100,6 +101,10 @@ const char scancode_to_ascii_shifted[128] = {
 // ISR symbols provided by assembly stubs
 extern "C" void isr_timer();
 extern "C" void isr_keyboard();
+#if defined(__x86_64__)
+extern "C" void isr_core();
+extern "C" void isr_stray();
+#endif
 
 // Handlers array and APIs (shared interface)
 typedef void (*handler_t)(void);
@@ -447,6 +452,8 @@ void Interrupts::init() {
     for (int i = 0; i < 32; i++) if (void* at = faultEntry(i)) { setIDTEntry64(i, at, 0x8E); if (own) idt64[i].ist = 1; }
     setIDTEntry64(0x20, (void*)isr_timer, 0x8E);
     setIDTEntry64(0x21, (void*)isr_keyboard, 0x8E);
+    setIDTEntry64(WAKE_VECTOR, (void*)isr_core, 0x8E);
+    setIDTEntry64(0xFF, (void*)isr_stray, 0x8E);
 #else
     for (int i = 0; i < 32; i++) if (void* at = faultEntry(i)) setIDTEntry32(i, (uint32_t)at, 0x8E);
     setIDTEntry32(0x20, (uint32_t)isr_timer, 0x8E);

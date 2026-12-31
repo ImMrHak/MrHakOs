@@ -1,4 +1,5 @@
 #include "linux_mem.hpp"
+#include <cores.hpp>
 #include <heap.hpp>
 #include <string.hpp>
 
@@ -75,6 +76,9 @@ void pageDrop(uint8_t* p) {
 // ---------------------------------------------------------------------------
 // Page tables
 // ---------------------------------------------------------------------------
+// Threads of this program on other cores (cores.cpp) come back before pages are taken from it or
+// lose a right. They forget its page tables on the way.
+static void alone(const Space* s) { if (coresReady()) coresLeave(reinterpret_cast<uint64_t>(s->pml4)); }
 static inline void flushOne(uint64_t at) { asm volatile("invlpg (%0)" : : "r"(at) : "memory"); }
 static inline void flushAll() { uint64_t v; asm volatile("mov %%cr3, %0\nmov %0, %%cr3" : "=r"(v) : : "memory"); }
 
@@ -145,6 +149,7 @@ static void letGo(const Space* s, uint64_t e) {
 static void freeVma(Vma* v) { if (v->file) g_fs.drop(v->file); kfree(v); }
 void spaceDrop(Space* s) {
     if (--s->refs) return;
+    alone(s);
     spaceSync(s, 0, USER_TOP);
     eachPage(s, USER_LOW, USER_TOP, [&](uint64_t& e, uint64_t) { letGo(s, e); });
     for (int i = 0; i < 256; i++) if (s->pml4[i] & P) {
@@ -179,10 +184,12 @@ bool spaceFault(Space* s, uint64_t at, int want) {
         size_t n = 0;
         if (v->file && pos < v->file->data.len) { n = v->file->data.len - pos; if (n > PAGE) n = PAGE; memcpy(p, v->file->data.data + pos, n); }
         if (!n) wipe(p); else if (n < PAGE) memset(p + n, 0, PAGE - n);
+        asm volatile("" : : : "memory");    // first the content, then the way to it
         *e = reinterpret_cast<uint64_t>(p) | P | US | (v->prot & PROT_WRITE ? RW : 0) | (v->prot & PROT_EXEC ? 0 : NX);
         s->pages++;
         return true;
     }
+    alone(s);
     if (want & PROT_WRITE && !(*e & RW)) { // shared after a fork until now
         uint8_t* p = reinterpret_cast<uint8_t*>(*e & ADDR);
         if (refsOf(p) > 1 && !v->shared) {
@@ -204,6 +211,7 @@ Space* spaceFork(Space* s) {
     Space* n = spaceNew();
     if (!n) return nullptr;
     n->brk0 = s->brk0; n->brk = s->brk;
+    alone(s);
     bool ok = true;
     Vma** end = &n->vmas;
     for (Vma* v = s->vmas; v && ok; v = v->next) {
@@ -253,6 +261,7 @@ static void joinAll(Space* s, uint64_t near) { // neighbours of the same kind be
 }
 void spaceUnmap(Space* s, uint64_t from, uint64_t to) {
     if (!cutAt(s, from) || !cutAt(s, to)) return;
+    alone(s);
     spaceSync(s, from, to);
     int n = 0;
     eachPage(s, from, to, [&](uint64_t& e, uint64_t at) { if (!(e & LENT)) s->pages--; letGo(s, e); e = 0; if (++n < 64) flushOne(at); });
@@ -260,6 +269,7 @@ void spaceUnmap(Space* s, uint64_t from, uint64_t to) {
     for (Vma** at = &s->vmas; *at && (*at)->from < to;) { Vma* v = *at; if (v->from >= from) { *at = v->next; freeVma(v); } else at = &v->next; }
 }
 void spaceEmpty(Space* s, uint64_t from, uint64_t to) {
+    alone(s);
     eachPage(s, from, to, [&](uint64_t& e, uint64_t) { if (!(e & LENT)) s->pages--; letGo(s, e); e = 0; });
     flushAll();
 }
@@ -333,6 +343,7 @@ int spaceProtect(Space* s, uint64_t from, uint64_t to, int prot) {
     for (Vma* v = s->vmas; v && v->from < to; v = v->next) { if (v->from < from) continue; if (v->from != at) return -12; v->prot = static_cast<uint8_t>(prot); at = v->to; }
     if (at < to) return -12;
     int n = 0;
+    alone(s);
     eachPage(s, from, to, [&](uint64_t& e, uint64_t a) {
         e &= ~(RW | US);
         e |= NX;
@@ -362,6 +373,7 @@ int64_t spaceMove(Space* s, uint64_t at, uint64_t old, uint64_t size, bool mayMo
     like.from = to; like.to = to + size;
     if (!insert(s, like)) return -12;
     bool ok = true;
+    alone(s);
     eachPage(s, at, at + (old < size ? old : size), [&](uint64_t& e, uint64_t a) { uint64_t* t = entryOf(s, to + (a - at), true); if (!t) { ok = false; return; } *t = e; e = 0; });
     flushAll();
     spaceUnmap(s, at, at + old);
@@ -370,6 +382,7 @@ int64_t spaceMove(Space* s, uint64_t at, uint64_t old, uint64_t size, bool mayMo
 void spaceSync(Space* s, uint64_t from, uint64_t to) {
     for (Vma* v = s->vmas; v && v->from < to; v = v->next) {
         if (!v->shared || !v->file || v->to <= from) continue;
+        alone(s);
         Node* f = v->file;
         uint64_t a = v->from > from ? v->from : from, b = v->to < to ? v->to : to;
         eachPage(s, a, b, [&](uint64_t& e, uint64_t at) {

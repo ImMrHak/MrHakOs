@@ -71,6 +71,25 @@ void cpuFullSpeed() {
     Serial::writeString("\n");
 }
 
+void cpuSameSpeed(bool first) {
+    // Registers that each core has for itself; only those that the first one could write.
+    static const uint32_t REGS[] = {0x774, 0x199, 0xC00102B3, 0xC0010062};
+    static uint32_t value[4];
+    static bool use[4];
+    if (first && (cpuIsVirtual() || strcmp(g_control, "highest"))) return;
+    const bool intel = cpuid(0).b == 0x756E6547;
+    for (int i = 0; i < 4; i++) {
+        uint32_t low, high;
+        if (first) {
+            use[i] = intel ? i == ((cpuid(6).a >> 7 & 1) ? 0 : 1) : i == ((cpuid(0x80000008).b >> 27 & 1) ? 2 : 3);
+            if (use[i]) use[i] = msrRead(REGS[i], &value[i], &high);
+        } else if (use[i]) {
+            low = value[i];
+            if (i == 0 && msrRead(0x771, &low, &high)) low = (low >> 24 & 255) | (low & 255) << 8; // cores may differ in what they can do
+            msrWrite(REGS[i], low, 0);
+        }
+    }
+}
 uint32_t cpuSpeedMhz() {
     static uint32_t lastA = 0, lastM = 0, shown = 0;
     uint32_t base = taskCyclesPerMs() / 1000, a, m, high;       // the time stamp counter runs at the nominal speed

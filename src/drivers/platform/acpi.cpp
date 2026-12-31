@@ -179,6 +179,72 @@ static void writeApic(uint32_t reg, uint32_t v) {
 bool cpuTimerSlow(uint32_t ms) { if (g_apic) writeApic(0x380, g_perMs * ms); return g_apic; }
 void cpuTimerDone() { if (g_apic) writeApic(0xB0, 0); }
 
+static uint32_t g_first = 0;
+static bool apicOn() {
+    uint32_t a = 1, b, c, d, lo, hi;
+    asm volatile("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+    if (!(d & 1u << 9)) return false;
+    asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x1B));
+    if (hi || !(lo & 1u << 11)) return false;
+    g_x2 = lo & 1u << 10;
+    g_apicBase = lo & 0xFFFFF000u;
+    return true;
+}
+bool apicReady() {
+    if (!g_apic) {
+        if (!apicOn()) return false;
+        if (!(readApic(0xF0) & 1u << 8)) {      // off: the old interrupt controller passes through it from now on
+            writeApic(0xF0, 0x1FF);
+            writeApic(0x350, 0x700);
+            writeApic(0x360, 0x400);
+        }
+    }
+    g_first = g_x2 ? readApic(0x20) : readApic(0x20) >> 24;
+    return true;
+}
+void apicForCore() {
+    uint32_t lo, hi;
+    asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x1B));
+    if (g_x2 && !(lo & 1u << 10)) asm volatile("wrmsr" : : "c"(0x1B), "a"(lo | 3u << 10), "d"(hi));
+    writeApic(0x80, 0);
+    writeApic(0x350, 1u << 16);                 // the old controller belongs to the first core
+    writeApic(0x360, 1u << 16);
+    writeApic(0xF0, 0x1FF);
+}
+uint32_t apicFirst() { return g_first; }
+void apicServed() { writeApic(0xB0, 0); }
+void apicSend(uint32_t id, uint32_t command) {
+    uintptr_t flags;
+    asm volatile("pushf\n pop %0\n cli" : "=r"(flags) : : "memory");
+    if (g_x2) asm volatile("mfence\n wrmsr" : : "c"(0x830), "a"(command | 0x4000), "d"(id) : "memory");
+    else {
+        for (int i = 0; i < 1000000 && readApic(0x300) & 1u << 12; i++) asm volatile("pause"); // the one before is still on its way
+        writeApic(0x310, id << 24);
+        writeApic(0x300, command | 0x4000);
+    }
+    if (flags & 0x200) asm volatile("sti");
+}
+int acpiCores(uint32_t* ids, int most) {
+    int n = 0;
+    if (g_list) for (uint32_t i = 36, step = g_listWide ? 8 : 4; i + step <= get32(g_list + 4); i += step) {
+        const uint8_t* t = at(g_listWide ? get64(g_list + i) : get32(g_list + i));
+        if (!t || memcmp(t, "APIC", 4)) continue;
+        const uint32_t size = get32(t + 4);
+        for (uint32_t k = 44; k + 2 <= size && t[k + 1] >= 2 && k + t[k + 1] <= size && n < most; k += t[k + 1]) {
+            uint32_t id;
+            if (t[k] == 0 && t[k + 1] >= 8 && t[k + 4] & 1) id = t[k + 3];
+            else if (t[k] == 9 && t[k + 1] >= 16 && t[k + 8] & 1) id = get32(t + k + 4);
+            else continue;
+            if (id >= 255 && !g_x2) continue;
+            bool known = false;
+            for (int j = 0; j < n; j++) known = known || ids[j] == id;
+            if (!known) ids[n++] = id;
+        }
+        break;
+    }
+    return n;
+}
+
 // Wait about 20 ms by a clock that needs no interrupts.
 static bool wait20ms() {
     uint16_t port = g_fadt ? static_cast<uint16_t>(get32(g_fadt + 76)) : 0;

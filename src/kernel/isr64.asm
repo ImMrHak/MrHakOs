@@ -2,6 +2,9 @@
 
 global isr_timer
 global isr_keyboard
+global isr_core
+global isr_stray
+extern coresWoke
 extern isr_timer_handler
 extern isr_keyboard_handler
 extern linuxTick
@@ -80,6 +83,23 @@ isr_timer:
     call linuxTick
     mov rdi, rsp
     jmp linuxReturn
+
+; Another core has something for us (cores.cpp).
+isr_core:
+    PUSH_REGS
+    test byte [rsp + 18 * 8], 3
+    jnz .program
+    call coresWoke
+    POP_REGS
+    iretq
+.program:
+    FROM_PROGRAM
+    call coresWoke
+    mov rdi, rsp
+    jmp linuxReturn
+
+isr_stray:
+    iretq
 
 isr_keyboard:
     PUSH_REGS

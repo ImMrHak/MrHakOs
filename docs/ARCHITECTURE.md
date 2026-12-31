@@ -70,7 +70,7 @@ The 64-bit kernel has to end below `0x4F0000`, and its beginning, up to `__low_e
 The kernel works with **cooperative tasks**: one runs until it waits. That makes the code simple, because nothing changes under its hands between two calls that wait, and needs a
 rule: *whoever computes for long has to let the others in.* The details, and the three times when the timer steps in, are in [`src/kernel`](../src/kernel/README.md#tasks-and-the-timer).
 
-Only one core of the processor is used.
+The kernel itself runs on one core of the processor. The others (64-bit only) do one thing: a program that calculates for longer than a tick of the clock goes on there, until it needs the kernel (`src/kernel/cores.cpp`). So no two cores are ever inside the kernel, and the kernel needs no locks between them. Each tab of the browser and each decoder is such a program.
 
 ## Security
 

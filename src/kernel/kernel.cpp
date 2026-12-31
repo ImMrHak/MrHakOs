@@ -1,4 +1,5 @@
 // MrHakOS Kernel in C++
+#include <cores.hpp>
 #include <touch.hpp>
 #include <install.hpp>
 #include <keep.hpp>
@@ -166,6 +167,8 @@ extern "C" void kernel_main(unsigned int mb_magic, unsigned int mb_info_addr) {
     g_keepNever = have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.nokeep");
     g_powerNever = have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.noacpi");
     powerStart();
+    g_coresNever = have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.onecore");
+    coresStart();
     stickStart();
     taskStart([](void*) { keepLook(); }, nullptr, "storage", 256u << 10);
     deskPrepare(&vga);

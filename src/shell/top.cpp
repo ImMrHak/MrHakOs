@@ -1,3 +1,4 @@
+#include <cores.hpp>
 #include <top.hpp>
 #include <console.hpp>
 #include <cpu.hpp>
@@ -29,7 +30,11 @@ void sampleSystem() {
         t->share = static_cast<uint16_t>(share > 1000 ? 1000 : share);
         t->seenCycles = t->cycles;
     }
-    uint64_t rest = (idle - lastIdle) / span;
+    // Of all cores together: what the others did counts as well.
+    static uint64_t lastWorked = 0;
+    const uint64_t cores = static_cast<uint64_t>(coresReady()) + 1, worked = coresWorked(), others = (worked - lastWorked) / span;
+    lastWorked = worked;
+    uint64_t rest = ((idle - lastIdle) / span + (others > (cores - 1) * 1000 ? 0 : (cores - 1) * 1000 - others)) / cores;
     const NetworkInfo& n = g_net->getInfo();
     HeapStats h = heapStats();
     History& k = g_load;

@@ -24,7 +24,6 @@ How: [open an issue](https://github.com/ImMrHak/MrHakOs/issues/new) with the mod
 
 - [ ] Wi-Fi: Realtek and Atheros (there are [drafts](../src/drivers/wifi/README.md)), Intel BE200
 - [ ] Bluetooth: devices without Low Energy, headphones, Intel AX210 and newer
-- [ ] More than one core of the processor
 - [ ] The deep sleep of laptops (S3)
 
 ## Browser
@@ -36,7 +35,6 @@ How: [open an issue](https://github.com/ImMrHak/MrHakOs/issues/new) with the mod
 ## System
 
 - [ ] Listening sockets for programs, all tasks in `/proc`
-- [ ] Shorter pauses while starting
 - [ ] Tor: ask several directory servers for the key of the first relay at once. One after the other can take a minute when some are slow (`torFetchNtorKey`)
 - [ ] JPEG 2000 and JBIG2 in PDF documents
 - [ ] Separate the network cards from the protocols: `network.hpp` holds both

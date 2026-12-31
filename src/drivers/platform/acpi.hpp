@@ -27,6 +27,13 @@ void acpiReset(const AcpiPlan& plan);    // returns if there is no reset registe
 // the 1000 interrupts a second instead. False if that did not work either.
 bool cpuTimerStart();
 bool cpuTimerSlow(uint32_t ms);  // an interrupt every so many milliseconds; false: this timer is not in use
+// The local APIC of each core: how they wake each other (cores.cpp).
+int acpiCores(uint32_t* ids, int most); // the processors that may be used, by the number of their APIC
+bool apicReady();                       // the first core can send and receive; false: do without
+void apicForCore();                     // the same for the core that calls this
+uint32_t apicFirst();
+void apicSend(uint32_t id, uint32_t command); // the low half of the interrupt command register
+void apicServed();                      // end of such an interrupt
 void cpuTimerDone();            // end of its interrupt; does nothing if it is not in use
 
 #endif
