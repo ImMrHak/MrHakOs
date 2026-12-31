@@ -10,6 +10,7 @@
 | `tests/scans/scans.sh [FILE.jp2...]` | pictures from scanners: JBIG2 pages it makes itself, and JPEG 2000 files you give it, whole and damaged | clang, python3 |
 | `tests/browser/cookies.sh` | dates, deleting and sharing of cookies | clang |
 | `tests/fonts/letters.sh EAST.ttf EMOJI.ttf` | the reader of fonts with thousands of damaged ones | clang, the two fonts |
+| `tests/hardware/devices.py IMAGE` | five network cards, an SD card and a USB headset, simulated | KVM, mtools |
 | `tests/cores/threads.sh IMAGE 4` | a program with many threads on several cores | KVM, a C compiler |
 | `tests/touchpad/gestures.sh` | taps, double taps, holding and dragging with simulated fingers | clang |
 | `tests/touchpad/run.sh` | the touchpad driver against a model of the hardware | clang, iasl |
