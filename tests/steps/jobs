@@ -1,0 +1,16 @@
+# Several things at once.
+sleep 1 & echo started; wait; echo waited
+? ^started$
+? ^waited$
+for i in 1 2 3; do (sleep 1; echo done $i) & done; wait
+? ^done 1$
+? ^done 3$
+sleep 30 & sleep 0.2; kill %1; sleep 0.2; jobs; echo empty
+! Running
+? ^empty$
+@ 60
+(seq 1 300000 | sort -r | head -n 1) & (seq 1 300000 | sort -n | tail -n 1) & wait
+? ^99999$
+? ^300000$
+sys busy
+! rror

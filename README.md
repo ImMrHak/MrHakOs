@@ -11,12 +11,12 @@ Starts from a USB stick or a hard disk. Runs in memory and forgets everything wh
 
 [![Version 14.2](https://img.shields.io/badge/version-14.2-2563eb)](https://github.com/ImMrHak/MrHakOs/releases/latest)
 [![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c)](LICENSE)
-[![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
+[![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](src/README.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
 [![Boot: UEFI and BIOS](https://img.shields.io/badge/boot-UEFI%20%7C%20BIOS-0f766e)](#put-it-on-a-usb-stick)
 [![Tor built in](https://img.shields.io/badge/Tor-built%20in-7D4698?logo=torproject&logoColor=white)](docs/USER-GUIDE.md#native-tor)
 
-**[Quick start](#quick-start)** · **[Releases](https://github.com/ImMrHak/MrHakOs/releases)** · **[User guide](docs/USER-GUIDE.md)** · **[Development guide](docs/DEVELOPMENT.md)** · **[Report a bug](https://github.com/ImMrHak/MrHakOs/issues/new)**
+**[Quick start](#quick-start)** · **[Releases](https://github.com/ImMrHak/MrHakOs/releases)** · **[User guide](docs/USER-GUIDE.md)** · **[Learn from it](docs/LEARNING.md)** · **[Contribute](CONTRIBUTING.md)** · **[Report a bug](https://github.com/ImMrHak/MrHakOs/issues/new)**
 
 <img src="docs/images/desktop.png" alt="The MrHakOS desktop with folders, a text file and the right-click menu" width="900">
 
@@ -108,7 +108,7 @@ flowchart LR
 
 - Linux with NASM, Clang and LLD, Python 3 and QEMU. For the USB stick also GRUB, mtools and dosfstools.
   `make doctor` tells you what's missing; other systems are in the
-  [development guide](docs/DEVELOPMENT.md#prerequisites--installation).
+  [building guide](docs/BUILDING.md#tools).
 
 ## Quick start
 
@@ -234,14 +234,18 @@ More in the [user guide](docs/USER-GUIDE.md).
 | Languages | Latin, Greek, Cyrillic, Arabic, Hebrew and Tifinagh letters. No Chinese, Japanese or Korean, and no emoji yet |
 | Programs for Linux | 64-bit system only. The tools above are tested; many others should run. No programs with windows of their own, none that wait for connections (web servers, `tmux`), and `htop` shows no tasks. They are gone after switching off and need memory: Python 35 MB, GCC 190 MB, Rust about 700 MB |
 | Processor | Uses one core |
-| Isolation | The browser (64-bit system) is a closed process of its own: whoever takes it over through a website still cannot reach your files, other programs or the kernel's memory, nor get around Tor. Only its window, the network, your bookmarks and new files in Downloads are open to it. Programs for Linux have memory of their own too, and are kept out of your other files, sticks and passwords until you open them with `allow`. Everything else, such as the desktop, drivers, and the PDF, picture and film viewers, runs in kernel mode, where a fault can reach everything. On the 32-bit system the browser does too. Shell scripts have all your rights |
+| Isolation | The browser (64-bit system) is a closed process of its own: whoever takes it over through a website still cannot reach your files, other programs or the kernel's memory, nor get around Tor. Only its window, the network, your bookmarks and new files in Downloads are open to it. Programs for Linux have memory of their own too, and are kept out of your other files, sticks and passwords until you open them with `allow`. PDF documents, pictures, music and films from Files are opened in closed processes, too. Everything else, such as the desktop and the drivers, runs in kernel mode, where a fault can reach everything. On the 32-bit system the browser and those files do too. Shell scripts have all your rights |
 
 ## Documentation
 
 | | |
 |---|---|
 | **[User guide](docs/USER-GUIDE.md)** | Commands, desktop keys, settings, programming, browser, Wi-Fi, Tor, certificates, starting on real hardware |
-| **[Development guide](docs/DEVELOPMENT.md)** | Building, boot process, memory layout, tests, debugging, roadmap |
+| **[Architecture](docs/ARCHITECTURE.md)** | How the system works, on one page |
+| **[Learning](docs/LEARNING.md)** | A tour through the code in eleven stops, with exercises |
+| **[Building](docs/BUILDING.md)** | Tools, targets, debugging |
+| **[Contributing](CONTRIBUTING.md)** | How to help, where things go, the rules |
+| **[Roadmap](docs/ROADMAP.md)** | What is missing, and what is easy to begin with |
 
 <details>
 <summary><b>Project layout</b></summary>
@@ -249,13 +253,14 @@ More in the [user guide](docs/USER-GUIDE.md).
 
 | Folder | What's in it |
 |---|---|
-| `src/boot` | BIOS boot loaders, UEFI loader and unpacker |
-| `src/kernel` | kernel entry, start-up and memory layout |
-| `src/libc` | everything else: drivers, network, Tor, TLS, desktop, shell and browser |
-| `src/libc/dom` | the part of the browser that is written in JavaScript |
-| `scripts` | USB stick writer, packing of updates, test helpers and font tools |
-| `firmware` | files that Wi-Fi cards need from their makers |
-| `docs` | the guides and pictures |
+| [`src`](src/README.md) | the system: one folder for each topic, each with a README |
+| [`docs`](docs/README.md) | the guides |
+| [`tests`](tests/README.md) | tests, and simulated devices |
+| `mk` | the parts of the Makefile |
+| `scripts` | `build`: packing, sticks, updates; `generate`: tables and fonts; and the USB stick writer |
+| `firmware` | files that Wi-Fi and Bluetooth cards need from their makers |
+| `secureboot` | shim, which Secure Boot trusts |
+| `licenses` | of what others made: see [THIRD-PARTY.md](THIRD-PARTY.md) |
 
 </details>
 
@@ -265,7 +270,7 @@ Issues and pull requests are welcome.
 
 - **Found a bug or have an idea?** [Open an issue](https://github.com/ImMrHak/MrHakOs/issues/new). For hardware
   problems, add your PC's model and a photo of `sys log | tail -n 30`.
-- **Sending code?** Keep changes small, run `make smoke`, and don't copy code from other projects. The [license](LICENSE) says
+- **Sending code?** [CONTRIBUTING.md](CONTRIBUTING.md) says how, and [docs/LEARNING.md](docs/LEARNING.md) helps you find your way. The [license](LICENSE) says
   what happens with code you send.
 - **Tried it on a real PC?** Tell us what worked, even if everything did. That helps a lot.
 

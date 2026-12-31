@@ -1,0 +1,21 @@
+# Files and the commands that work on them.
+mkdir -p a/b; echo one > a/b/x; echo two >> a/b/x; cat -n a/b/x
+? 1\s+one
+? 2\s+two
+cp a/b/x y; mv y z; cmp a/b/x z && echo the same
+? ^the same$
+grep -c o z; sed s/one/1/ z; wc -l < z
+? ^2$
+? ^1$
+find a -name x
+? ^a/b/x$
+seq 1 100000 | sha256sum
+? ^b2bc7d3f8b652d2ec96865b68ad8f80e22cca174abe1aed7889e242a747d590f
+printf 'c\na\nb\n' | sort -r | tr '\n' ' '; echo
+? ^c b a
+rm -r a; ls a; echo $?
+? [Nn]o such
+cat /etc/shadow
+? [Dd]enied
+sudo head -c 5 /etc/shadow; echo
+? ^root:

@@ -1,0 +1,15 @@
+# Needs the internet: names, HTTPS with its checks, and what has to be refused.
+dns example.com
+? \d+\.\d+\.\d+\.\d+
+@ 60
+curl -s https://example.com | grep -c "<title>"
+? ^1$
+@ 60
+curl -s -o /dev/null https://expired.badssl.com; echo "status $?"
+! ^status 0$
+@ 60
+curl -s -o /dev/null https://wrong.host.badssl.com; echo "status $?"
+! ^status 0$
+@ 60
+browser -d text https://example.com
+? Example Domain

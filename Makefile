@@ -13,14 +13,14 @@
 include mk/config.mk
 include mk/sources.mk
 
-.PHONY: help all ide wifi-firmware usb-image secureboot-key release-iso all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
+.PHONY: help all ide test check-docs wifi-firmware usb-image secureboot-key release-iso all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
 
 help:
 	@echo "Build and try"
 	@echo "  make run64            build the 64-bit system and start it in a window (run64-net: with network)"
 	@echo "  make run32            the same for 32-bit"
 	@echo "  make all64 all32      only build: bin/mrhakos64.img, bin/mrhakos.img"
-	@echo "  make smoke            quick test of both; more tests are in tests/"
+	@echo "  make test             start both and check what commands answer (tests/README.md)"
 	@echo ""
 	@echo "For a real PC"
 	@echo "  make wifi-firmware    once: copy the files for Wi-Fi and Bluetooth cards from this Linux"

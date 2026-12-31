@@ -137,3 +137,10 @@ smoke64-net: all64
 	@grep -aq 'bytes from 10.0.2.2: icmp_seq=' $(BUILD_DIR)/serial64-net.log
 	@grep -aq 'hello-tcp-from-mrhakos64' $(BUILD_DIR)/tcp64-received.log
 	@echo "=> Wrote $(BUILD_DIR)/smoke64-net.ppm and $(BUILD_DIR)/serial64-net.log"
+
+# The tests in tests/ (see tests/README.md): commands on both systems, and what runs on this computer.
+test: all64 all32
+	@python3 tests/run.py
+	@sh tests/bluetooth/keys.sh
+check-docs:
+	@python3 tests/check_docs.py

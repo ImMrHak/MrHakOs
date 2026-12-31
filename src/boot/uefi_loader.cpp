@@ -1,5 +1,5 @@
 // MrHakOS UEFI loader: \EFI\BOOT\GRUBX64.EFI, the name that shim (BOOTX64.EFI) starts. Shim is
-// signed by Microsoft and checks our signature on this file (docs/DEVELOPMENT.md, Secure Boot).
+// signed by Microsoft and checks our signature on this file (README.md, Secure Boot).
 // Without a key to sign with, this file is BOOTX64.EFI itself.
 //
 // Starts the 64-bit kernel without a menu, in the screen's own resolution. The

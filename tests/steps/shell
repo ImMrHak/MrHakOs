@@ -1,0 +1,20 @@
+# The language of the shell: variables, conditions, loops, functions, quoting.
+x=5; echo "$x" '$x' "\$x"
+? ^5 \$x \$x$
+echo $((2+3*4)) $(( (1<<10) % 7 ))
+? ^14 2$
+y=file.tar.gz; echo ${y%.gz} ${y##*.} ${#y} ${none:-default}
+? ^file\.tar gz 11 default$
+if [ 2 -gt 1 ]; then echo bigger; else echo smaller; fi
+? ^bigger$
+i=0; while [ $i -lt 3 ]; do i=$((i+1)); echo -n "$i "; done; echo
+? ^1 2 3
+f() { echo "got $1 of $#"; return 3; }; f a b; echo "status $?"
+? ^got a of 2$
+? ^status 3$
+case hello.txt in *.c) echo code;; *.txt) echo text;; esac
+? ^text$
+for i in b c a; do echo $i; done | sort | tr a-z A-Z | head -n 1
+? ^A$
+nosuchcommand; echo $?
+? ^127$

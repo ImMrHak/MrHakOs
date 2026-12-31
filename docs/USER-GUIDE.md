@@ -1,6 +1,6 @@
 # MrHakOS user guide
 
-Everything you can do with MrHakOS, and what it can't do yet. To build or change it, see [DEVELOPMENT.md](DEVELOPMENT.md); for a short overview, the [README](../README.md).
+Everything you can do with MrHakOS, and what it can't do yet. To build or change it, see [the other guides](README.md); for a short overview, the [README](../README.md).
 
 - [Features Overview](#features-overview)
 - [Terminal Commands Reference](#terminal-commands-reference)
