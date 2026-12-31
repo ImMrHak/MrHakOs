@@ -142,7 +142,7 @@ static int sysIdentity(int argc, char** argv) {
     outLabel("Lifetime"); out("%s\n", getSpoofMode() == SPOOF_MODE_PERMANENT ? "permanent (stored on the disk)" : "new at every start");
     char now[18];
     spoofFormatMac(g_net->getInfo().mac, now, sizeof(now)); // what is really on the wire or in the air
-    outLabel("Network card"); if (!g_net->getInfo().rtl8139Present || !strcmp(now, mac)) out("%s (what the network sees)\n", mac); else out("%s is what the network sees now, not %s\n", now, mac);
+    outLabel("Network card"); if (!g_net->getInfo().ready || !strcmp(now, mac)) out("%s (what the network sees)\n", mac); else out("%s is what the network sees now, not %s\n", now, mac);
     outLabel("Computer"); out("%s %s, serial %s\n", p.manufacturer, p.product, p.serial);
     outLabel("UUID"); out("%s\n", p.uuid);
     outLabel("Firmware"); out("%s %s (%s)\n", p.biosVendor, p.biosVersion, p.biosDate);
@@ -212,7 +212,7 @@ static int cmdSys(int argc, char** argv) {
     showMemory(true);
     outLabel("Screen");
     if (g_screen->graphical()) out("%u × %u, %d × %d letters\n", g_screen->pixelWidth(), g_screen->pixelHeight(), g_termCols, g_termRows); else out("text mode, %d × %d letters\n", g_termCols, g_termRows);
-    outLabel("Network"); out("%s\n", i.ipAddress ? ipText(i.ipAddress) : i.rtl8139Present ? "not connected" : "no supported card");
+    outLabel("Network"); out("%s\n", i.ipAddress ? ipText(i.ipAddress) : i.ready ? "not connected" : "no supported card");
     outLabel("Wireless");
     if (!g_wireless.detected()) out("none\n");
     else out("%s%s\n", g_wireless.device(0)->name, g_wireless.isConnected() ? ", connected" : g_wireless.device(0)->hasDriver ? ", ready" : ", no driver");
@@ -229,7 +229,7 @@ void termGreeting() {
     if (g_screen->graphical()) out(", %u × %u", g_screen->pixelWidth(), g_screen->pixelHeight());
     out("\033[0m\n");
     if (i.ipAddress) out("Network connected (%s).", ipText(i.ipAddress));
-    else if (i.rtl8139Present) out("Network is starting.");
+    else if (i.ready) out("Network is starting.");
     else out("No network yet: see `net`.");
     out(" `help` shows what you can do, `tor on` hides your address.\n");
     Buffer b;

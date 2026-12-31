@@ -148,7 +148,7 @@ bool Network::sendIp(const IpAddr& from, const IpAddr& to, uint8_t protocol, con
     uint8_t mac[6], packet[1514];
     bool v4 = to.v4();
     uint32_t head = v4 ? 20 : 40, len = aLen + bLen;
-    if (!info.rtl8139Present || head + len > 1500 || !resolveNeighbor(nextHop(to), mac)) return false;
+    if (!info.ready || head + len > 1500 || !resolveNeighbor(nextHop(to), mac)) return false;
     memset(packet, 0, head);
     if (v4) {
         packet[0] = 0x45;
@@ -374,7 +374,7 @@ void Network::sendRouterSolicit() {
 }
 
 void Network::startIp6() {
-    if (info.ip6[0].prefix || !info.rtl8139Present) return;
+    if (info.ip6[0].prefix || !info.ready) return;
     IpAddr a = NONE;
     a.b[0] = 0xFE; a.b[1] = 0x80;
     addIp6(a, 64, 0xFFFFFFFFu, 0xFFFFFFFFu);
@@ -855,11 +855,11 @@ void TcpConn::close() {
 void Network::service() {
     static uint32_t linkMs = 0, offerMs = 0;
     // A phone on USB helps out when the cable carries nothing.
-    if (offered && !port && !info.wifi && !(info.rtl8139Present && info.linkUp) && timerMillis() - offerMs > 500 && !polling) {
+    if (offered && !port && !info.wifi && !(info.ready && info.linkUp) && timerMillis() - offerMs > 500 && !polling) {
         offerMs = timerMillis();
         if (!refreshLink()) { Serial::writeString("[net] using the USB network device\n"); moveTo(nullptr, offered); }
     }
-    if (!info.rtl8139Present) return;
+    if (!info.ready) return;
     poll();
     if (polling) return;
     if (timerMillis() - linkMs > 500) {
@@ -901,7 +901,7 @@ static uint32_t defaultNetmaskForIp(uint32_t ip) {
 }
 
 bool Network::sendDhcpMessage(uint8_t messageType, uint32_t requestedIp, uint32_t serverIp) {
-    if (!info.rtl8139Present) return false;
+    if (!info.ready) return false;
     uint8_t dhcp[300];
     memset(dhcp, 0, sizeof(dhcp));
     dhcp[0] = 1; // BOOTREQUEST
@@ -1004,7 +1004,7 @@ void Network::handleDhcpResponse(const uint8_t* data, uint16_t length) {
 }
 
 bool Network::startDhcp() {
-    if (!info.rtl8139Present) return false;
+    if (!info.ready) return false;
     dhcpOfferSeen = false;
     dhcpAckSeen = false;
     dhcpOfferedIp = 0;
@@ -1067,7 +1067,7 @@ void Network::tickDhcp() {
 }
 
 bool Network::configureStatic(uint32_t ip, uint32_t netmask, uint32_t gateway, uint32_t dns) {
-    if (!info.rtl8139Present || ip == 0 || netmask == 0) return false;
+    if (!info.ready || ip == 0 || netmask == 0) return false;
     dhcpState = 0;
     dhcpOfferSeen = false;
     dhcpAckSeen = false;

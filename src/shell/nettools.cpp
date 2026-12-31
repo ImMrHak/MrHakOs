@@ -34,7 +34,7 @@ static bool runDhcp() {
 // Starts by itself after boot. A command that comes too early waits here.
 bool netReady(const char* command) {
     const NetworkInfo& i = g_net->getInfo();
-    if (!i.rtl8139Present || !i.rxEnabled) { err("%s: no network: this computer has no supported network card. Connect a phone with USB tethering, or see `wifi`.\n", command); return false; }
+    if (!i.ready || !i.rxEnabled) { err("%s: no network: this computer has no supported network card. Connect a phone with USB tethering, or see `wifi`.\n", command); return false; }
     bool asked = false;
     for (uint32_t t = timerMillis(); !interruptRequested();) {
         netTick();
@@ -118,7 +118,7 @@ static void showDnsServers() {
 static int netStatus(int, char**) {
     const NetworkInfo& i = g_net->getInfo();
     char mac[18], in[16], sent[16];
-    if (!i.rtl8139Present) {
+    if (!i.ready) {
         outLabel("Connection"); out("no supported network card\n");
         outLabel("Try"); out("`wifi`, or connect a phone with USB tethering switched on\n");
         return 1;
@@ -165,7 +165,7 @@ static int netNeighbors(int, char**) {
 }
 static int netUp(int, char**) {
     if (torBlocks("net")) return 1; // the restart would cut the circuit
-    if (!g_net->getInfo().rtl8139Present) return netReady("net") ? 0 : 1;
+    if (!g_net->getInfo().ready) return netReady("net") ? 0 : 1;
     if (!runDhcp()) { if (!interruptRequested()) err("net: nothing on this network gives out addresses\n"); return 1; }
     const NetworkInfo& i = g_net->getInfo();
     out("Connected: %s/%u, router %s, DNS %s\n", ipText(i.ipAddress), prefixOf(i.netmask), ipText(i.gatewayIp), ipText(i.dnsIp));

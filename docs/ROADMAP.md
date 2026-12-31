@@ -35,7 +35,6 @@ How: [open an issue](https://github.com/ImMrHak/MrHakOs/issues/new) with the mod
 
 ## System
 
-- [ ] Separate the network cards from the protocols: `network.hpp` holds both
 - [ ] Split the largest files (`desktop.cpp`, `browser.cpp`, `shell.cpp`)
 - [ ] More tests in `tests/steps`. **Easy**
 

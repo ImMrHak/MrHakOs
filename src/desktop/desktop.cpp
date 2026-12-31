@@ -156,7 +156,7 @@ static void readStatus(Status& s) {
         formatText(s.clock, sizeof(s.clock), "%.3s %d %.3s  %02d:%02d", WEEKDAYS[t.weekday], t.day, MONTHS[t.month - 1], t.hour, t.minute);
     }
     const NetworkInfo& i = g_net->getInfo();
-    s.link = !i.rtl8139Present || !(i.linkUp || i.wifi || i.usb) ? L_NONE : i.wifi ? L_WIFI : i.usb ? L_PHONE : L_CABLE;
+    s.link = !i.ready || !(i.linkUp || i.wifi || i.usb) ? L_NONE : i.wifi ? L_WIFI : i.usb ? L_PHONE : L_CABLE;
     const char* name = s.link == L_NONE ? "Offline" : !i.ipAddress ? "Connecting" : s.link == L_PHONE ? "USB" : s.link == L_CABLE ? "Online" : "Wi-Fi";
     if (s.link == L_WIFI && i.ipAddress) for (uint8_t k = 0; k < g_wireless.apCount(); k++) if (g_wireless.ap(k)->connected) name = g_wireless.ap(k)->ssid;
     copyText(s.net, sizeof(s.net), name);

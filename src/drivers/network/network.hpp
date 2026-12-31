@@ -36,16 +36,13 @@ struct Ip6Address {
 };
 
 struct NetworkInfo {
-    bool pciPresent;
-    bool rtl8139Present;    // any supported Ethernet card, or a Wi-Fi link
+    bool ready;    // any supported Ethernet card, or a Wi-Fi link
     bool wifi, usb;         // what the network runs over; neither: a cable
     const char* name() const { return wifi ? "wlan0" : usb ? "usb0" : "eth0"; }
     bool linkUp;
     bool rxEnabled;
     char nicName[32];
     uint8_t mac[6];
-    uint32_t ioBase;
-    uint8_t irqLine;
     uint32_t ipAddress;
     uint32_t gatewayIp;
     uint32_t dnsIp;            // first of dnsServers
@@ -219,10 +216,6 @@ public:
 
 private:
     NetworkInfo info;
-    PciDeviceInfo pciDevice;
-    uint16_t rxOffset;
-    uint8_t txIndex;
-    uint8_t nicKind;
     bool polling;
     uint32_t changes;
     uint16_t nextIpId;
@@ -256,19 +249,8 @@ private:
     uint8_t solicits;
 
     void clearInfo();
-    void initRtl8139(const PciDeviceInfo& device);
-    void initRtl8169(const PciDeviceInfo& device);
-    void realtekRings();
-    void initRtl8125(const PciDeviceInfo& device);
-    void initE1000(const PciDeviceInfo& device);
     bool sendFrame(const uint8_t* destMac, uint16_t etherType, const uint8_t* payload, uint16_t payloadLen);
-    bool sendFrameRtl8139(const uint8_t* destMac, uint16_t etherType, const uint8_t* payload, uint16_t payloadLen);
-    bool sendFrameRtl8169(const uint8_t* destMac, uint16_t etherType, const uint8_t* payload, uint16_t payloadLen);
-    bool sendFrameE1000(const uint8_t* destMac, uint16_t etherType, const uint8_t* payload, uint16_t payloadLen);
     void receive();
-    void pollRtl8139();
-    void pollRtl8169();
-    void pollE1000();
 
     void handleFrame(const uint8_t* frame, uint16_t length);
     void handleArp(const uint8_t* payload, uint16_t length);

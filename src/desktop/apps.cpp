@@ -216,10 +216,10 @@ static void network() {
     heading("Network");
     const NetworkInfo& i = g_net->getInfo();
     char t[64];
-    fact("State", !i.rtl8139Present ? "No network" : !i.ipAddress ? "Not connected" : i.wifi ? "Connected by Wi-Fi" : i.usb ? "Connected through a phone" : "Connected by cable");
+    fact("State", !i.ready ? "No network" : !i.ipAddress ? "Not connected" : i.wifi ? "Connected by Wi-Fi" : i.usb ? "Connected through a phone" : "Connected by cable");
     if (i.ipAddress) fact("Address", ipText(i.ipAddress));
     g_net->formatMac(t, sizeof(t));
-    if (i.rtl8139Present) fact("Card address (made up)", t);
+    if (i.ready) fact("Card address (made up)", t);
     if (button("Wi-Fi", "Choose a network and type its password", "Show networks")) showAir();
     if (toggle("Encrypted name lookups", "Nobody on the way sees which sites you ask for", dnsEncrypted())) dnsSetEncrypted(!dnsEncrypted());
 }

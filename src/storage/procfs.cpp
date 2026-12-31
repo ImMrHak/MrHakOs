@@ -25,7 +25,7 @@ static void procCpuinfo(Buffer& b) {
 static void procNetDev(Buffer& b) {
     const NetworkInfo& i = g_net->getInfo();
     b.append("Inter-|   Receive          |  Transmit\n face |bytes    packets    |bytes    packets\n");
-    if (i.rtl8139Present) appendFormat(b, " %5s: %8llu %7u    %8llu %7u\n", i.name(), static_cast<unsigned long long>(i.rxBytes), i.rxPackets, static_cast<unsigned long long>(i.txBytes), i.txPackets);
+    if (i.ready) appendFormat(b, " %5s: %8llu %7u    %8llu %7u\n", i.name(), static_cast<unsigned long long>(i.rxBytes), i.rxPackets, static_cast<unsigned long long>(i.txBytes), i.txPackets);
 }
 static void procMounts(Buffer& b) { b.append("tmpfs / tmpfs rw 0 0\nproc /proc proc ro 0 0\n"); }
 static void devZero(Buffer& b) { static const char zero[4096] = {}; for (int i = 0; i < 16; i++) b.append(zero, sizeof(zero)); }
