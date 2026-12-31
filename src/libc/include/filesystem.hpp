@@ -12,10 +12,13 @@
 // all code still runs inside the kernel, so they are no defence against a bug.
 struct Cred { uint16_t uid, gid; bool sudoer; };
 extern Cred g_cred;
+struct Fence;              // what a program may reach: fence.hpp
+extern Fence* g_fence;
 struct AsRoot { // for the system's own reads of protected files
     Cred saved;
-    AsRoot() : saved(g_cred) { g_cred = {0, 0, true}; }
-    ~AsRoot() { g_cred = saved; }
+    Fence* fence;
+    AsRoot() : saved(g_cred), fence(g_fence) { g_cred = {0, 0, true}; g_fence = nullptr; }
+    ~AsRoot() { g_cred = saved; g_fence = fence; }
 };
 
 struct Node {

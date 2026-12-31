@@ -236,7 +236,7 @@ static bool cutAt(Space* s, uint64_t at) { // no mapping crosses this address af
 static void joinAll(Space* s, uint64_t near) { // neighbours of the same kind become one
     for (Vma* v = s->vmas; v && v->from <= near; ) {
         Vma* n = v->next;
-        if (n && n->from == v->to && n->prot == v->prot && n->shared == v->shared && n->file == v->file && (!v->file || n->off == v->off + (v->to - v->from))) {
+        if (n && n->from == v->to && n->prot == v->prot && n->shared == v->shared && n->fixed == v->fixed && n->file == v->file && (!v->file || n->off == v->off + (v->to - v->from))) {
             v->to = n->to; v->next = n->next; freeVma(n);
         } else v = n;
     }
@@ -268,7 +268,7 @@ static bool insert(Space* s, const Vma& what) {
     *at = v;
     return true;
 }
-int64_t spaceMap(Space* s, uint64_t at, uint64_t size, int prot, bool fixed, bool shared, Node* file, uint64_t off) {
+int64_t spaceMap(Space* s, uint64_t at, uint64_t size, int prot, bool fixed, bool shared, Node* file, uint64_t off, bool readOnly) {
     size = (size + PAGE - 1) & ~(PAGE - 1);
     if (!size || size > 1ull << 45) return size ? -12 : -22;
     if (fixed) {
@@ -279,7 +279,7 @@ int64_t spaceMap(Space* s, uint64_t at, uint64_t size, int prot, bool fixed, boo
         if (at < USER_LOW || at + size > USER_TOP || !isFree(s, at, at + size)) at = roomBelow(s, size);
         if (!at) return -12;
     }
-    if (!insert(s, {at, at + size, static_cast<uint8_t>(prot), shared, file, off, nullptr})) return -12;
+    if (!insert(s, {at, at + size, static_cast<uint8_t>(prot), shared, readOnly, file, off, nullptr})) return -12;
     if (shared && !file && prot) for (uint64_t p = at; p < at + size; p += PAGE) if (!spaceFault(s, p, 0)) return -12; // a fork must find it there
     joinAll(s, at + size);
     return static_cast<int64_t>(at);
@@ -288,6 +288,7 @@ int spaceProtect(Space* s, uint64_t from, uint64_t to, int prot) {
     if (from < USER_LOW || to > USER_TOP || to < from) return -12;
     if (!cutAt(s, from) || !cutAt(s, to)) return -12;
     uint64_t at = from;
+    if (prot & PROT_WRITE) for (Vma* v = s->vmas; v && v->from < to; v = v->next) if (v->from >= from && v->fixed) return -13;
     for (Vma* v = s->vmas; v && v->from < to; v = v->next) { if (v->from < from) continue; if (v->from != at) return -12; v->prot = static_cast<uint8_t>(prot); at = v->to; }
     if (at < to) return -12;
     int n = 0;

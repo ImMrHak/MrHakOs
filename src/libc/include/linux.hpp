@@ -21,7 +21,8 @@ struct Buffer;
 struct Node;
 bool linuxProgram(const Node* n);       // an ELF file
 // Run one and wait for its end; the exit status, or -1 and *why. env: NAME=value, null at the end.
-int linuxRun(const char* path, int argc, char** argv, char** env, const char** why);
+// as: what the user started, if path is only its interpreter; its rules count.
+int linuxRun(const char* path, int argc, char** argv, char** env, const char* as, const char** why);
 struct Task;
 // False for all threads of a program but one, which stands for it: memory and share of the processor are those of the whole program.
 bool linuxTask(const Task* t, uint32_t* kb, uint32_t* share);

@@ -14,6 +14,7 @@ struct Vma { // a piece of memory with one kind of content
     uint64_t from, to;
     uint8_t prot;
     bool shared;            // with forked programs, or written back to the file
+    bool fixed;             // shared, and the file was opened for reading only: it never becomes writable
     Node* file;             // null: starts as zeros
     uint64_t off;
     Vma* next;              // by address
@@ -33,7 +34,7 @@ Space* spaceNew();
 Space* spaceFork(Space* s);                 // null: out of memory
 void spaceDrop(Space* s);
 bool spaceFault(Space* s, uint64_t at, int want); // want: PROT_ bits; false: the program may not do that
-int64_t spaceMap(Space* s, uint64_t at, uint64_t size, int prot, bool fixed, bool shared, Node* file, uint64_t off); // address or -errno
+int64_t spaceMap(Space* s, uint64_t at, uint64_t size, int prot, bool fixed, bool shared, Node* file, uint64_t off, bool readOnly = false); // address or -errno
 void spaceUnmap(Space* s, uint64_t from, uint64_t to);
 int spaceProtect(Space* s, uint64_t from, uint64_t to, int prot);
 int64_t spaceMove(Space* s, uint64_t at, uint64_t old, uint64_t size, bool mayMove, uint64_t fixed);

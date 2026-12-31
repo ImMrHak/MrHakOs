@@ -1,4 +1,5 @@
 #include "linux_mem.hpp"
+#include <fence.hpp>
 #include <clock.hpp>
 #include <stick.hpp>
 #include <console.hpp>
@@ -62,6 +63,7 @@ struct Proc {
     int umask;
     Act act[65];
     uint64_t pending;           // signals for whichever thread takes them
+    Fence* fence;               // what it may reach; its children share it
     bool exiting, zombie, stopped, told, waitsVfork, held; // told: the parent knows that it stopped
     int status;                 // as wait() gives it
     int stopSignal;
@@ -174,7 +176,9 @@ static bool relax() {
     alarms();
     return t->proc->exiting || taskCurrent()->killed || due(t);
 }
-static int sendGroup(int group, int s) { int n = 0; for (Proc* p = g_procs; p; p = p->next) if (p->group == group && !p->zombie) { sendTo(p, nullptr, s); n++; } return n; }
+// Programs reach those that came from the same start, not all others of the user.
+static bool reaches(const Proc* from, const Proc* to) { return !from || from->fence == to->fence || from->fence->all; }
+static int sendGroup(int group, int s, const Proc* from = nullptr) { int n = 0; for (Proc* p = g_procs; p; p = p->next) if (p->group == group && !p->zombie && reaches(from, p)) { sendTo(p, nullptr, s); n++; } return n; }
 
 static void fpFresh(Thread* t) { memset(t->fp, 0, 512); t->fp[0] = 0x7F; t->fp[1] = 3; uint32_t m = 0x1F80; memcpy(t->fp + 24, &m, 4); }
 
@@ -332,10 +336,14 @@ static bool ttyReady(Tty* t) {
     }
     return true;
 }
+// Only what runs in front gets the keys. Others wait until they are fetched to the front, or they
+// would hear the passwords that are typed for the shell.
+static bool ttyMine() { const Task* front = me()->proc->fence->runner; return front && console()->foreground == front; }
 static int64_t ttyRead(char* to, size_t n, bool wait) {
     Tty* t = tty();
+    while (!ttyMine()) { if (!wait) return -EAGAIN; if (relax()) return -RESTART; }
     uint32_t from = timerMillis();
-    while (!ttyReady(t)) {
+    while (!ttyMine() || !ttyReady(t)) {
         if (!wait) return -EAGAIN;
         if (!(t->local & ICANON) && !t->cc[6] && timerMillis() - from >= t->cc[5] * 100u) return 0;
         if (relax()) return -RESTART;
@@ -387,6 +395,7 @@ static void sockFree(Sock* s) {
 static bool sockLeaks(const Sock* s) { return s->tcp && torModeActive() && !ipIsLocal(s->peer); } // it was opened before Tor was switched on
 static int64_t sockConnect(Sock* s, const IpAddr& to, uint16_t port) {
     if (s->tcp || s->tor) return -106;
+    if (g_fence && g_fence->offline) { g_fence->wanted = true; return -ENETUNREACH; }
     s->peer = to; s->port = port;
     IpAddr from;
     if (!s->stream) { s->on = true; return torModeActive() || g_net->sourceFor(to, &from) ? 0 : -ENETUNREACH; }
@@ -405,6 +414,7 @@ static int64_t sockConnect(Sock* s, const IpAddr& to, uint16_t port) {
 }
 static int64_t sockAsk(Sock* s, const uint8_t* d, size_t n) { // one DNS question
     if (n < 17 || n > 512) return -EINVAL;
+    if (g_fence && g_fence->offline) { g_fence->wanted = true; return -ENETUNREACH; }
     uint8_t h[32];
     sha256(d, static_cast<uint32_t>(n), h);
     for (auto& k : s->asked) if (!memcmp(k, h, 24)) return static_cast<int64_t>(n); // the same one, to another server
@@ -582,7 +592,11 @@ static int64_t openPath(Thread* t, const char* path, int flags, int mode, int de
     return putFile(files, f, close);
 }
 
+// Was it opened for this? The rights were checked then, for just that. O_PATH opens for neither.
+static bool canRead(const File* f) { return !(f->flags & 0x200000) && (f->flags & 3) != 1; }
+static bool canWrite(const File* f) { return !(f->flags & 0x200000) && (f->flags & 3) != 0; }
 static int64_t readFile(File* f, char* to, size_t n, int64_t at) { // at: -1 = where it stands
+    if ((f->kind == K_NODE || f->kind == K_SNAP) && !canRead(f)) return -EBADF;
     bool wait = !(f->flags & 04000);
     uint64_t pos = at < 0 ? f->pos : static_cast<uint64_t>(at);
     const Buffer* b = nullptr;
@@ -635,7 +649,7 @@ static int64_t writeFile(File* f, const char* d, size_t n, int64_t at) {
     bool wait = !(f->flags & 04000);
     switch (f->kind) {
         case K_NODE: {
-            if ((f->flags & 3) == 0) return -EBADF;
+            if (!canWrite(f)) return -EBADF;
             Buffer& b = f->node->data;
             uint64_t pos = at >= 0 ? static_cast<uint64_t>(at) : f->flags & 02000 ? b.len : f->pos;
             FileSystem::changed(f->node);
@@ -647,7 +661,7 @@ static int64_t writeFile(File* f, const char* d, size_t n, int64_t at) {
             if (at < 0) f->pos = pos + n;
             return static_cast<int64_t>(n);
         }
-        case K_SNAP: if (f->node && f->node->sink) f->node->sink(d, n); return static_cast<int64_t>(n);
+        case K_SNAP: if (!canWrite(f)) return -EBADF; if (f->node && f->node->sink) f->node->sink(d, n); return static_cast<int64_t>(n);
         case K_TTY: ttyWrite(d, n); return static_cast<int64_t>(n);
         case K_OUT: streamWrite(f->to, d, n); return static_cast<int64_t>(n);
         case K_NULL: case K_ZERO: case K_RANDOM: return static_cast<int64_t>(n);
@@ -701,7 +715,7 @@ static int64_t transfer(Thread* t, File* f, uint64_t at, uint64_t n, int64_t pos
 static uint32_t readyFor(File* f, uint32_t want) { // POLLIN 1, POLLOUT 4, POLLERR 8, POLLHUP 16
     uint32_t r = 0;
     switch (f->kind) {
-        case K_TTY: if (want & 1 && ttyReady(tty())) r |= 1; r |= 4; break;
+        case K_TTY: if (want & 1 && ttyMine() && ttyReady(tty())) r |= 1; r |= 4; break;
         case K_PIPE_R: if (f->pipe->len) r |= 1; if (!f->pipe->writers) r |= 16; break;
         case K_PIPE_W: if (sizeof(f->pipe->data) - f->pipe->len >= 4096) r |= 4; if (!f->pipe->readers) r |= 8; break;
         case K_PAIR: if (f->pipe->len || !f->pipe->writers) r |= 1; if (!f->pipe->writers) r |= 16; if (sizeof(f->back->data) - f->back->len >= 4096) r |= 4; break;
@@ -974,7 +988,7 @@ static void threadEnd() {
     task->state = TASK_DONE;
     for (;;) taskYield();
 }
-static void forget(Proc* p) { for (Proc** at = &g_procs; *at; at = &(*at)->next) if (*at == p) { *at = p->next; break; } kfree(p); }
+static void forget(Proc* p) { for (Proc** at = &g_procs; *at; at = &(*at)->next) if (*at == p) { *at = p->next; break; } fenceDrop(p->fence); kfree(p); }
 static void sweepProcs() { for (Proc* p = g_procs; p;) { Proc* n = p->next; if (p->zombie && !p->parent && !p->held) forget(p); p = n; } }
 
 static void threadBegin(void* arg) {
@@ -1030,6 +1044,7 @@ static int64_t clone(Thread* t, Regs* r, uint64_t flags, uint64_t stack, uint64_
     memcpy(static_cast<void*>(c->files), p->files, sizeof(Files));
     c->files->refs = 1;
     for (File* f : c->files->at) if (f) f->refs++;
+    c->fence = p->fence; c->fence->refs++;
     c->parent = p; c->group = p->group; c->session = p->session; c->umask = p->umask;
     c->cwd = p->cwd; c->cwd->users++;
     memcpy(c->act, p->act, sizeof(c->act));
@@ -1039,7 +1054,7 @@ static int64_t clone(Thread* t, Regs* r, uint64_t flags, uint64_t stack, uint64_
     bool vfork = flags & 0x4000;
     c->waitsVfork = vfork;
     Thread* k = newThread(c, n, t);
-    if (!k) { spaceDrop(c->space); dropFiles(c->files); c->cwd->users--; kfree(c->args); kfree(c); return -EAGAIN; }
+    if (!k) { spaceDrop(c->space); dropFiles(c->files); c->cwd->users--; kfree(c->args); fenceDrop(c->fence); kfree(c); return -EAGAIN; }
     k->altAt = t->altAt; k->altSize = t->altSize;
     if (flags & 0x80000) k->fs = tls;
     c->id = k->id;
@@ -1163,7 +1178,7 @@ static int64_t waitFor(Thread* t, int which, uint64_t statusAt, int options, uin
     }
 }
 static int64_t readDir(Thread* t, File* f, uint64_t at, uint64_t size) {
-    if (!f || f->kind != K_DIR) return f ? -ENOTDIR : -EBADF;
+    if (!f || f->kind != K_DIR || f->flags & 0x200000) return f && f->kind != K_DIR ? -ENOTDIR : -EBADF;
     if (!f->pos) { // all names at once, so that deleting meanwhile does no harm
         f->snap.clear();
         auto add = [&](const char* name, uint32_t ino, int type) {
@@ -1189,7 +1204,7 @@ static int64_t control(Thread* t, File* f, uint64_t what, uint64_t at) { // ioct
     if (!f) return -EBADF;
     Space* s = t->proc->space;
     if (what == 0x5421) { int32_t on; if (!copyIn(s, &on, at, 4)) return -EFAULT; if (on) f->flags |= 04000; else f->flags &= ~04000; return 0; }
-    if (what == 0x541B) { int32_t n = f->kind == K_PIPE_R || f->kind == K_PAIR ? static_cast<int32_t>(f->pipe->len) : f->kind == K_NODE ? static_cast<int32_t>(f->node->data.len - f->pos) : f->kind == K_TTY && ttyReady(tty()) ? 1 : 0; return copyOut(s, at, &n, 4) ? 0 : -EFAULT; }
+    if (what == 0x541B) { int32_t n = f->kind == K_PIPE_R || f->kind == K_PAIR ? static_cast<int32_t>(f->pipe->len) : f->kind == K_NODE ? static_cast<int32_t>(f->node->data.len - f->pos) : f->kind == K_TTY && ttyMine() && ttyReady(tty()) ? 1 : 0; return copyOut(s, at, &n, 4) ? 0 : -EFAULT; }
     if (f->kind != K_TTY) return -ENOTTY;
     Tty* y = tty();
     switch (what) {
@@ -1281,6 +1296,8 @@ static int64_t uTime(Thread* t, Node* n, uint64_t at) { // utimensat
     TimeSpec s[2] = {};
     if (at && !copyIn(t->proc->space, s, at, sizeof(s))) return -EFAULT;
     if (!n) return done(g_fs.missing());
+    if (g_cred.uid && g_cred.uid != n->uid && !FileSystem::may(n, FileSystem::W)) return -EACCES;
+    if (!fenceLets(n, FileSystem::W)) return -EACCES;
     if (!at || s[1].ns == 0x3FFFFFFF) n->mtime = clockUnixTime(); else if (s[1].ns != 0x3FFFFFFE) n->mtime = s[1].s;
     return 0;
 }
@@ -1288,6 +1305,7 @@ static int64_t changeMode(Node* n, uint64_t mode) { return n ? done(g_fs.chmod(n
 static int64_t changeOwner(Node* n, int uid, int gid) {
     if (!n) return done(g_fs.missing());
     if (g_cred.uid && ((uid >= 0 && uid != n->uid) || (gid >= 0 && gid != n->gid))) return -EPERM;
+    if (!fenceLets(n, FileSystem::W)) return -EACCES;
     if (uid >= 0) n->uid = static_cast<uint16_t>(uid);
     if (gid >= 0) n->gid = static_cast<uint16_t>(gid);
     return 0;
@@ -1446,9 +1464,10 @@ static int64_t call(Thread* t, Regs* r) {
         }
         case 9: {
             Node* n = nullptr;
-            if (!(d & 32)) { File* g = fileAt(t, static_cast<uint64_t>(static_cast<int>(e))); if (!g) return -EBADF; if (g->kind == K_ZERO) n = nullptr; else if (g->kind != K_NODE) return -19; else n = g->node; }
+            bool readOnly = false;
+            if (!(d & 32)) { File* g = fileAt(t, static_cast<uint64_t>(static_cast<int>(e))); if (!g) return -EBADF; if (g->kind == K_ZERO) n = nullptr; else if (g->kind != K_NODE) return -19; else n = g->node; if (n && (!canRead(g) || (d & 1 && c & PROT_WRITE && !canWrite(g)))) return -EACCES; readOnly = n && d & 1 && !canWrite(g); }
             if (d & 0x100000 && a && spaceAt(s, a)) return -EEXIST;
-            return spaceMap(s, a, b, static_cast<int>(c & 7), d & 0x100010, d & 1, n, f);
+            return spaceMap(s, a, b, static_cast<int>(c & 7), d & 0x100010, d & 1, n, f, readOnly);
         }
         case 10: return a & (PAGE - 1) ? -EINVAL : spaceProtect(s, a, (a + b + PAGE - 1) & ~(PAGE - 1), static_cast<int>(c & 7));
         case 11: if (a & (PAGE - 1) || !b) return -EINVAL; if (a < USER_LOW || a + b > USER_TOP) return -EINVAL; spaceUnmap(s, a, (a + b + PAGE - 1) & ~(PAGE - 1)); return 0;
@@ -1554,8 +1573,8 @@ static int64_t call(Thread* t, Regs* r) {
             }
         }
         case 73: case 74: case 75: case 162: case 306: case 187: case 221: return 0;
-        case 285: { File* g = fileAt(t, a); if (!g || g->kind != K_NODE) return -EBADF; return b & 1 || c + d <= g->node->data.len || setSize(g->node, c + d) ? 0 : -ENOSPC; }
-        case 77: { File* g = fileAt(t, a); if (!g || g->kind != K_NODE) return -EINVAL; return setSize(g->node, b) ? 0 : -ENOSPC; }
+        case 285: { File* g = fileAt(t, a); if (!g || g->kind != K_NODE || !canWrite(g)) return -EBADF; return b & 1 || c + d <= g->node->data.len || setSize(g->node, c + d) ? 0 : -ENOSPC; }
+        case 77: { File* g = fileAt(t, a); if (!g || g->kind != K_NODE || !canWrite(g)) return -EINVAL; return setSize(g->node, b) ? 0 : -ENOSPC; }
         case 76: { Path q(t, a); if (q.error) return q.error; Node* n = g_fs.find(q.text); if (!n) return done(g_fs.missing()); if (n->dir) return -EISDIR; if (!FileSystem::may(n, FileSystem::W)) return -EACCES; if (stickOnly(n)) { if (b) { if (stickLoad(n)) return -EIO; n = g_fs.find(q.text); if (!n || stickOnly(n)) return -EIO; } else stickFresh(n); } return setSize(n, b) ? 0 : -ENOSPC; }
         case 217: return readDir(t, fileAt(t, a), b, c);
         case 79: { char q[FileSystem::PATH_MAX_LEN]; g_fs.pathOf(p->cwd, q); size_t n = strlen(q) + 1; return n > b ? -ERANGE : copyOut(s, a, q, n) ? static_cast<int64_t>(n) : -EFAULT; }
@@ -1686,15 +1705,16 @@ static int64_t call(Thread* t, Regs* r) {
         case 62: {
             int id = static_cast<int>(a), sig = static_cast<int>(b);
             if (sig < 0 || sig > 64) return -EINVAL;
-            if (id == 0) return sendGroup(p->group, sig) ? 0 : -ESRCH;
-            if (id == -1) { for (Proc* q = g_procs; q; q = q->next) if (q != p) sendTo(q, nullptr, sig); return 0; }
-            if (id < 0) return sendGroup(-id, sig) ? 0 : -ESRCH;
+            if (id == 0) return sendGroup(p->group, sig, p) ? 0 : -ESRCH;
+            if (id == -1) { for (Proc* q = g_procs; q; q = q->next) if (q != p && reaches(p, q)) sendTo(q, nullptr, sig); return 0; }
+            if (id < 0) return sendGroup(-id, sig, p) ? 0 : -ESRCH;
             Proc* q = procOf(id);
             if (!q) return -ESRCH;
+            if (!reaches(p, q)) return -EPERM;
             sendTo(q, nullptr, sig);
             return 0;
         }
-        case 200: case 234: { int id = static_cast<int>(r->ax == 200 ? a : b), sig = static_cast<int>(r->ax == 200 ? b : c); for (Proc* q = g_procs; q; q = q->next) for (Thread* k = q->threads; k; k = k->next) if (k->id == id) { sendTo(q, k, sig); return 0; } return -ESRCH; }
+        case 200: case 234: { int id = static_cast<int>(r->ax == 200 ? a : b), sig = static_cast<int>(r->ax == 200 ? b : c); for (Proc* q = g_procs; q; q = q->next) for (Thread* k = q->threads; k; k = k->next) if (k->id == id) { if (!reaches(p, q)) return -EPERM; sendTo(q, k, sig); return 0; } return -ESRCH; }
         case 63: { char v[6][65] = {}; copyText(v[0], 65, "Linux"); copyText(v[1], 65, "mrhakos"); copyText(v[2], 65, "6.12.0-mrhakos"); copyText(v[3], 65, "MrHakOS " MRHAKOS_VERSION); copyText(v[4], 65, "x86_64"); if (const char* n = shellGet("HOSTNAME")) if (*n) copyText(v[1], 65, n); return copyOut(s, a, v, sizeof(v)) ? 0 : -EFAULT; }
         case 97: case 302: {
             uint64_t which = r->ax == 97 ? a : b, to = r->ax == 97 ? b : d, inf = ~0ull;
@@ -1833,7 +1853,7 @@ bool linuxFind(const char* name, char* out, uint32_t cap) {
     }
     return false;
 }
-int linuxRun(const char* path, int argc, char** argv, char** env, const char** why) {
+int linuxRun(const char* path, int argc, char** argv, char** env, const char* as, const char** why) {
     if (!g_ttys) {
         g_ttys = static_cast<Tty*>(kmalloc(sizeof(Tty) * CONSOLES));
         if (!g_ttys) { *why = "not enough memory"; return -1; }
@@ -1865,12 +1885,17 @@ int linuxRun(const char* path, int argc, char** argv, char** env, const char** w
     if (in) in->from = g_stdin;
     auto outFile = [](const Stream& s) { File* f = newFile(s.discard ? K_NULL : s.buffer ? K_OUT : K_TTY, s.buffer ? 1 : 2); if (f) f->to = s; return f; };
     files->at[0] = in; files->at[1] = outFile(g_stdout); files->at[2] = outFile(g_stderr);
-    Thread* t = newThread(p, r, nullptr);
-    if (!t) { spaceDrop(p->space); dropFiles(files); p->cwd->users--; kfree(p->args); kfree(p); *why = "Cannot allocate memory"; return -1; }
+    p->fence = fenceNew(as, argc, argv);
+    Fence* outer = g_fence;
+    g_fence = p->fence;             // its task begins with it, and all that come from it
+    Thread* t = p->fence ? newThread(p, r, nullptr) : nullptr;
+    g_fence = outer;
+    if (!t) { fenceDrop(p->fence); spaceDrop(p->space); dropFiles(files); p->cwd->users--; kfree(p->args); kfree(p); *why = "Cannot allocate memory"; return -1; }
     p->id = p->group = p->session = t->id;
     p->held = true;                 // keeps it until its status was read
     p->next = g_procs; g_procs = p;
     int id = p->id;
+    p->fence->runner = taskCurrent();
     Tty* y = tty();
     bool front = console()->foreground == taskCurrent();
     if (front) { ttyFresh(y); y->group = y->session = id; }
@@ -1887,6 +1912,8 @@ int linuxRun(const char* path, int argc, char** argv, char** env, const char** w
         cpuRelax();
     }
     int status = p->status;
+    p->fence->runner = nullptr;
+    fenceReport(p->fence, as);
     for (Proc* q = g_procs; q; q = q->next) if (q != p && q->session == id && !q->zombie && front) sendTo(q, nullptr, SIGHUP);
     forget(p);
     sweepProcs();
@@ -1906,5 +1933,5 @@ bool linuxFind(const char*, char*, uint32_t) { return false; }
 bool linuxTask(const Task*, uint32_t*, uint32_t*) { return true; }
 bool linuxSignal(int, int) { return false; }
 const char* linuxEnd(Task*) { return nullptr; }
-int linuxRun(const char*, int, char**, char**, const char** why) { *why = "programs for Linux need the 64-bit system"; return -1; }
+int linuxRun(const char*, int, char**, char**, const char*, const char** why) { *why = "programs for Linux need the 64-bit system"; return -1; }
 #endif

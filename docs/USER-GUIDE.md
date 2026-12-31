@@ -95,6 +95,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 | Programs | `pkg [install\|remove\|search\|list\|update]` |
 | System | `sys [memory\|processor\|devices\|identity\|security\|certificates\|log\|name]` `date [set\|zone\|sync\|source]` `top [list]` `ps` `pgrep` `pkill` `killall` `free` `uptime` `uname` `arch` `lscpu` `nproc` `neofetch` `watch` `cal` `time` `sleep` `clear` `reboot` `shutdown` |
 | Users | `user [list\|add\|remove\|password\|switch]` `whoami` `id` `sudo` `chown` |
+| Rights of programs | `allow [PROGRAM everything\|offline\|online\|PLACE... \| -d PROGRAM]` |
 | Files | `ls` `cd` `pwd` `cat` `mkdir` `rmdir` `rm` `cp` `mv` `touch` `chmod` `stat` `find` `du` `df` `ln` `readlink` `realpath` `tree` `mktemp` `truncate` `split` `edit` `nano` `less` |
 | Text | `echo` `printf` `head` `tail` `wc` `grep` `sed` `sort` `uniq` `cut` `tr` `tac` `rev` `nl` `fold` `paste` `comm` `cmp` `diff` `strings` `shuf` `yes` `factor` `tee` `xargs` `seq` `hash` `base64` `hexdump` |
 
@@ -208,6 +209,34 @@ cargo new demo && cd demo && cargo run
 - Not possible: programs with windows of their own, programs that wait for connections (web servers, `tmux`), UDP other than name lookups, debuggers, and hard links (you get a copy). `htop` shows no tasks: use the task manager.
 - Programs run in user mode, each with memory of its own, and on one processor core.
 - `/etc/pkg.conf` can name another Alpine mirror in its first line.
+
+### What a program may reach
+
+A program from the internet does not get all your files. Open to it are:
+
+- the folder you start it in. In your home folder itself, that is the files lying there, not the folders
+- the files and folders you name on its command line, and the folder the program lies in
+- what it makes itself
+- the files of the system, to read, `/tmp`, and the settings of programs (names in your home folder that begin with a dot)
+- the network
+
+Closed are your other files and folders, USB sticks, the trash, keys and passwords (`.ssh`, `.gnupg`, `.git-credentials` and others) and the known Wi-Fi networks. This also holds with `sudo`. If a program asked for something closed, a line says so when it ends:
+
+```text
+python3 was kept out of /home/user/Documents. Only if you trust it with that: allow python3 /home/user/Documents
+```
+
+| Command | What it does |
+|---|---|
+| `allow` | Show what you opened |
+| `allow git ~/.ssh` | Open a file or folder to a program |
+| `allow python3 everything` | No limits |
+| `allow gcc offline` | No network, for the program and all it starts. `online` takes it back |
+| `allow -d python3` | Back to the usual |
+
+A rule for `python3` holds for every Python script started with `python3 FILE`. A script started by its own name (`./FILE`) has its own rules. The rules are forgotten when you switch off, unless you [keep your files](#keep-your-files).
+
+What this does not stop: a program can send what it may read over the network, and it can change the settings of other programs. **Shell scripts** that the system's own shell runs, and the commands of the system, have all your rights. Read a script before you run it.
 
 ## Settings and task manager
 

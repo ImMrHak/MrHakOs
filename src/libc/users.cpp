@@ -1,3 +1,4 @@
+#include <fence.hpp>
 #include <users.hpp>
 #include <crypto.hpp>
 #include <interrupts.hpp>
@@ -404,6 +405,7 @@ static int cmdUser(int argc, char** argv) {
 const Command USER_COMMANDS[] = {
     {"user", cmdUser, "user [list|add NAME [--admin]|remove NAME [--files]|password [NAME]|switch [NAME]]", "show, add, remove or become a user", G_SYSTEM},
     {"sudo", cmdSudo, "sudo COMMAND [ARG...] | sudo -i", "run a command, or a shell, as administrator (root)", G_SYSTEM},
+    {"allow", cmdAllow, "allow [PROGRAM everything|offline|online|PLACE... | -d PROGRAM]", "what an installed program may reach; -d: back to the usual", G_SYSTEM},
     {"chown", cmdChown, "chown [-R] USER[:GROUP] FILE...", "change the owner of files", G_FILES},
     {nullptr, nullptr, nullptr, nullptr, nullptr},
 };

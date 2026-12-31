@@ -224,11 +224,11 @@ More in the [user guide](docs/USER-GUIDE.md).
 | Battery, lid, brightness | The interpreter for the firmware's programs gives the same answers as Intel's reference on the tables of 150 laptops. On a real laptop none of it has been tried yet. Sleep keeps memory and devices on; the deep sleep of other systems is missing |
 | Sound | Works in virtual machines, not yet confirmed on a real PC |
 | Video | H.264 with AAC. No VP9, AV1 or copy-protected video. YouTube stops after about 40 seconds |
-| Websites | Most sites we tried open: Wikipedia, Reddit, GitHub, Amazon, IMDb, Stack Overflow, Pinterest, TikTok, X, Instagram, Twitch, Kick, TradingView, CoinGecko, Steam, YouTube and others. Small flaws in the layout are common. WebAssembly programs run, charts and drawings on a canvas are shown. Some sites do not work: eBay and the New York Times turn the browser away, WhatsApp and Discord are tested up to their login pages. There is no WebGL. YouTube refuses most Tor addresses |
+| Websites | Most sites we tried open: Wikipedia, Reddit, GitHub, Amazon, IMDb, Stack Overflow, Pinterest, TikTok, Instagram, Twitch, Kick, TradingView, CoinGecko, Steam, YouTube and others. Small flaws in the layout are common. WebAssembly programs run, charts and drawings on a canvas are shown. Some sites do not work: eBay and the New York Times turn the browser away, X says that something went wrong, WhatsApp and Discord are tested up to their login pages. There is no WebGL. YouTube refuses most Tor addresses |
 | Languages | Latin, Greek, Cyrillic, Arabic, Hebrew and Tifinagh letters. No Chinese, Japanese or Korean, and no emoji yet |
 | Programs for Linux | 64-bit system only. The tools above are tested; many others should run. No programs with windows of their own, none that wait for connections (web servers, `tmux`), and `htop` shows no tasks. They are gone after switching off and need memory: Python 35 MB, GCC 190 MB, Rust about 700 MB |
 | Processor | Uses one core |
-| Isolation | The system itself runs in kernel mode, so users and permissions guard against mistakes, not attacks. Programs for Linux run in user mode with memory of their own |
+| Isolation | The system itself runs in kernel mode, so a fault in it can reach everything. Programs for Linux run in user mode with memory of their own, and are kept out of your other files, sticks and passwords until you open them with `allow`. Shell scripts have all your rights |
 
 ## Documentation
 

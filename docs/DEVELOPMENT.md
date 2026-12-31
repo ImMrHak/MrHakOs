@@ -213,6 +213,7 @@ MrHakOS/
         ├── coreutils.cpp            # ls, cat, grep, sed, sort, find, free, ...
         ├── unix.cpp                # ln, tree, diff, ps, uname, neofetch, ...
         ├── apps.cpp                 # Settings and task manager windows
+        ├── fence.cpp               # What an installed program may reach, and `allow`
         ├── linux.cpp, linux_mem.cpp # Runs programs made for Linux: system calls, processes, memory
         ├── pkg.cpp, pkg_key.inc     # Installs Alpine packages; the key they are signed with
         ├── nettools.cpp             # net, dns, ping, traceroute, curl, nc
@@ -403,6 +404,8 @@ The stages of a pipeline run one after the other, each passing its full output t
 - **Threads are tasks.** Each thread is a cooperative task with a 384 KB kernel stack. The timer gives the others a turn while a program computes.
 - **Waiting.** `relax()` waits and says when a signal ends the wait. Futex waiters are known by address and by memory, because a page moves when it is written after `fork`.
 - **Network.** Outgoing TCP only, through `TcpConn`, or `torModeConnect` while Tor is on, with no way around it. Packets to port 53 are answered by the system's own `dnsQuery`.
+- **The fence** (`fence.cpp`). `g_fence`, a value of each task like `g_cred`, holds what a program may reach; all its processes share it. `FileSystem::may()` asks `fenceLets()` first, so every way to a file passes it: a new function of the file system that does not call `may()` has to ask itself. `closedPlace()` knows the closed places by where they lie, which is why their parents cannot be renamed. `AsRoot` lifts the fence for the system's own work. Signals reach only processes behind the same fence, and only the program in front reads keys.
+- **Open files** remember what they were opened for. `canRead()` and `canWrite()` check that, as nothing else does later. A shared mapping of a file opened for reading stays read-only (`Vma::fixed`).
 - **A missing call** returns `ENOSYS` and is named once in the serial log: `[linux] NAME asked for system call N, which is missing`.
 
 `pkg.cpp` reads Alpine's index, checks its RSA signature with the key in `pkg_key.inc`, works out what a package needs, and checks each file against the index. Scripts inside packages are not run; the links of busybox and the list of certificate authorities are taken care of in `pkg.cpp`.

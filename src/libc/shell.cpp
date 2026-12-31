@@ -789,7 +789,7 @@ static int runBuiltin(int argc, char** argv, bool* handled);
 
 // A program for Linux, or a script that names one in its first line.
 static bool isProgram(const Node* n) { return linuxProgram(n) || (n && !n->dir && n->data.len > 2 && n->data.data[0] == '#' && n->data.data[1] == '!'); }
-static int runProgram(const char* path, int argc, char** argv) {
+static int runProgram(const char* path, int argc, char** argv, const char* as = nullptr) {
     Node* n = g_fs.find(path);
     if (!linuxProgram(n)) { // is its interpreter there? The system's own shell stands in for sh
         char line[200];
@@ -818,7 +818,7 @@ static int runProgram(const char* path, int argc, char** argv) {
             if (*a) all.add(a);
             all.add(path);
             for (int i = 1; i < argc; i++) all.add(argv[i]);
-            int status = runProgram(at, all.n, all.v);
+            int status = runProgram(at, all.n, all.v, as ? as : path);
             all.release();
             return status;
         }
@@ -842,7 +842,7 @@ static int runProgram(const char* path, int argc, char** argv) {
     if (!path_) env[k++] = duplicate("PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
     env[k] = nullptr;
     const char* why = nullptr;
-    int status = linuxRun(path, argc, argv, env, &why);
+    int status = linuxRun(path, argc, argv, env, as ? as : path, &why);
     for (int i = 0; i < k; i++) kfree(env[i]);
     kfree(env);
     if (status < 0) { err("sh: %s: %s\n", argv[0], why); return 126; }
@@ -1693,7 +1693,7 @@ void shellLocals() {
     taskLocal(&g_argc, sizeof(g_argc)); taskLocal(&g_argv, sizeof(g_argv));
     taskLocal(&g_job, sizeof(g_job)); taskLocal(&g_sessions, sizeof(g_sessions));
     taskLocal(&g_commandLine, sizeof(g_commandLine)); taskLocal(&g_lastJob, sizeof(g_lastJob));
-    taskLocal(&g_cred, sizeof(g_cred)); taskLocal(&g_fs.cwdNode, sizeof(g_fs.cwdNode));
+    taskLocal(&g_cred, sizeof(g_cred)); taskLocal(&g_fence, sizeof(g_fence)); taskLocal(&g_fs.cwdNode, sizeof(g_fs.cwdNode));
 }
 
 // For the task manager. Null, or why not.

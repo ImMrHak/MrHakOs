@@ -181,6 +181,7 @@ OBJS := \
 	$(BUILD_DIR)/task.o \
 	$(BUILD_DIR)/inet.o \
 	$(BUILD_DIR)/users.o \
+	$(BUILD_DIR)/fence.o \
 	$(BUILD_DIR)/usb.o \
 	$(BUILD_DIR)/rtl8125.o \
 	$(BUILD_DIR)/tormode.o \
@@ -298,6 +299,7 @@ X64_OBJS := \
 	$(BUILD_DIR)/task64.o \
 	$(BUILD_DIR)/inet64.o \
 	$(BUILD_DIR)/users64.o \
+	$(BUILD_DIR)/fence64.o \
 	$(BUILD_DIR)/usb64.o \
 	$(BUILD_DIR)/rtl812564.o \
 	$(BUILD_DIR)/tormode64.o \
@@ -332,7 +334,7 @@ CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := jukebox reader shot stick aml power keep settings touch touch_i2c gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := fence jukebox reader shot stick aml power keep settings touch touch_i2c gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point, motion.cpp mixes many pixels at once; nothing else may use those registers.

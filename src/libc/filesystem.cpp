@@ -1,3 +1,4 @@
+#include <fence.hpp>
 #include <filesystem.hpp>
 #include <clock.hpp>
 #include <stick.hpp>
@@ -21,6 +22,7 @@ static const char* const E_ACCES = "Permission denied";
 static const char* const E_NOSPC = "No space left on device";
 
 bool FileSystem::may(const Node* n, int want) {
+    if (g_fence && !fenceLets(n, want)) return false;
     if (g_cred.uid == 0) return !(want & X) || n->dir || (n->mode & 0111);
     int bits = n->uid == g_cred.uid ? n->mode >> 6 : n->gid == g_cred.gid ? n->mode >> 3 : n->mode;
     return (bits & want) == want;
@@ -166,6 +168,7 @@ Node* FileSystem::addNode(Node* dir, const char* name, bool isDir) {
         n->next = *at;
         *at = n;
         dir->mtime = n->mtime;
+        if (g_fence) fenceMade(dir, name);
     }
     return n;
 }
@@ -211,7 +214,7 @@ bool FileSystem::inUse(const Node* n) {
 const char* FileSystem::mayRemove(const Node* n) const {
     const Node* dir = n->parent;
     if (n == rootNode || n->special || dir->special) return E_PERM;
-    if (!may(dir, W | X)) return E_ACCES;
+    if (!may(dir, W | X) || !fenceMoves(n)) return E_ACCES;
     if ((dir->mode & 01000) && g_cred.uid && g_cred.uid != n->uid && g_cred.uid != dir->uid) return E_PERM;
     return nullptr;
 }
@@ -228,6 +231,7 @@ const char* FileSystem::chown(const char* path, int uid, int gid) {
 }
 const char* FileSystem::chmod(Node* n, uint16_t mode) {
     if (g_cred.uid && g_cred.uid != n->uid) return E_PERM;
+    if (!fenceLets(n, W)) return E_ACCES;
     n->mode = mode;
     changes++;
     n->made = false;
@@ -450,6 +454,7 @@ const char* FileSystem::move(const char* from, const char* to) {
     if (!copy) return E_NOMEM;
     memcpy(copy, name, strlen(name) + 1);
     stickMoved(src);
+    if (g_fence) fenceMade(dir, name);
     if (old) { stickCut(old); unlink(old); destroy(old); }
     unlink(src);
     kfree(src->name);
