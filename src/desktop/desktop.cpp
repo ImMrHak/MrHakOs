@@ -3141,7 +3141,7 @@ static void opening() {
     const int cx = W / 2, cy = H * 2 / 5, first = H / 15, last = root(static_cast<uint32_t>(cx * cx + (H - cy) * (H - cy))) + 2, rim = 3 * U;
     uint32_t start = timerMillis();
     for (int done = 0; done < last;) {
-        int t = static_cast<int>(timerMillis() - start), p = t < 520 ? t : 520, r = first + (last - first) * p / 520 * p / 520;
+        int t = static_cast<int>(timerMillis() - start), p = t < 300 ? t : 300, r = first + (last - first) * p / 300 * p / 300;
         if (keyWaiting() || r > last) r = last;
         if (r <= done) { cpuRelax(); continue; }
         for (int y = cy - r < 0 ? 0 : cy - r; y < H && y <= cy + r; y++) {

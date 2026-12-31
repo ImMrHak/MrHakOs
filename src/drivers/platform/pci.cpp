@@ -9,9 +9,38 @@ static uint32_t pciAddress(uint8_t bus, uint8_t device, uint8_t function, uint8_
            (offset & 0xFC);
 }
 
-uint32_t Pci::readConfig32(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset) {
+static uint32_t ask(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset) {
     outl(0xCF8, pciAddress(bus, device, function, offset));
     return inl(0xCFC);
+}
+
+// Which buses there are. Every question costs time, and a driver that looks for its device asks
+// all 256 buses, though a PC has about ten. So they are found once: bus 0, and what lies behind
+// the bridges on the buses found so far.
+static uint32_t g_buses[8];
+static bool g_known = false;
+static bool there(uint8_t bus) { return g_buses[bus / 32] >> (bus % 32) & 1; }
+static void findBuses() {
+    g_known = true;
+    uint8_t list[256];
+    int count = 0;
+    auto add = [&](uint8_t bus) { if (!there(bus)) { g_buses[bus / 32] |= 1u << (bus % 32); list[count++] = bus; } };
+    add(0);
+    // Large computers have several roots. Something always sits at the first place of each.
+    for (int bus = 1; bus < 256; bus++) if ((ask(static_cast<uint8_t>(bus), 0, 0, 0) & 0xFFFF) != 0xFFFF) add(static_cast<uint8_t>(bus));
+    for (int i = 0; i < count; i++) for (uint8_t d = 0; d < 32; d++) {
+        if ((ask(list[i], d, 0, 0) & 0xFFFF) == 0xFFFF) continue;
+        const uint8_t most = ask(list[i], d, 0, 0x0C) >> 16 & 0x80 ? 8 : 1;
+        for (uint8_t f = 0; f < most; f++) {
+            if (f && (ask(list[i], d, f, 0) & 0xFFFF) == 0xFFFF) continue;
+            if ((ask(list[i], d, f, 0x0C) >> 16 & 0x7F) == 1) if (const uint8_t behind = static_cast<uint8_t>(ask(list[i], d, f, 0x18) >> 8)) add(behind);
+        }
+    }
+}
+
+uint32_t Pci::readConfig32(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset) {
+    if (!g_known) findBuses();
+    return there(bus) ? ask(bus, device, function, offset) : 0xFFFFFFFF;
 }
 
 uint16_t Pci::readConfig16(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset) {

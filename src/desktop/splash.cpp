@@ -20,7 +20,7 @@
 void termSplash(bool on);       // terminal.cpp
 
 static const int STAGES = 6, LETTERS = 16;
-static const int SPREAD_MS = 1500, PEAKS_MS = 350, DRAW_MS = 900, NAME_MS = 1050, LETTER_MS = 45, RISE_MS = 420;
+static const int SPREAD_MS = 700, PEAKS_MS = 100, DRAW_MS = 520, NAME_MS = 420, LETTER_MS = 25, RISE_MS = 260;
 static const uint32_t INK = 0x63BC93, LINES = 0x4E7A67;
 
 static Vga* g_screen = nullptr;
@@ -169,7 +169,7 @@ static void frame(uint32_t now) {
         g_screen->flush();
         return;
     }
-    drawMap(t, end > 200 ? 255 : end * 255 / 200); // at the end all of it lights up
+    drawMap(t, end > 160 ? 255 : end * 255 / 160); // at the end all of it lights up
     drawPeaks(t);
     drawName(t);
     drawLine(t, end > 0);
@@ -198,10 +198,10 @@ void splashEnd(bool keep) {
     Vga* screen = g_screen;
     if (screen) {
         // Long enough to be seen, never in the way: any key goes straight on.
-        uint32_t show = screen->graphical() ? 2600 : 900;
+        uint32_t show = screen->graphical() ? 1150 : 500;
         while (timerMillis() - g_startMs < show && !keyWaiting()) { pollKeyboard(); cpuRelax(); }
         g_endMs = timerMillis() | 1;
-        while (screen->graphical() && timerMillis() - g_endMs < 380 && !keyWaiting()) { pollKeyboard(); cpuRelax(); }
+        while (screen->graphical() && timerMillis() - g_endMs < 220 && !keyWaiting()) { pollKeyboard(); cpuRelax(); }
         g_screen = nullptr;             // from here on the timer leaves it alone
     }
     kfree(g_new); kfree(g_old); kfree(g_map); kfree(g_far); kfree(g_mark);
