@@ -15,6 +15,39 @@ const begun = $.clock(), clock = () => Math.floor(($.clock() - begun) / 16) * 16
 const HOLDS = {}; // opens constructors that pages may not call
 
 Object.defineProperty(Array.prototype, Symbol.unscopables, { configurable: true, value: Object.assign(Object.create(null), Object.fromEntries('at copyWithin entries fill find findIndex findLast findLastIndex flat flatMap includes keys toReversed toSorted toSpliced values'.split(' ').map(k => [k, true]))) });
+// ---- Exact sums ----
+const sumOf = (list, scale) => { // the parts never overlap, so nothing is lost; null: too large on the way
+    let parts = [];
+    for (let x of list) {
+        x *= scale;
+        const next = [];
+        for (let y of parts) {
+            if (Math.abs(x) < Math.abs(y)) [x, y] = [y, x];
+            const high = x + y, low = y - (high - x);
+            if (!Number.isFinite(high)) return null;
+            if (low) next.push(low);
+            x = high;
+        }
+        next.push(x);
+        parts = next;
+    }
+    let n = parts.length - 1, high = n < 0 ? 0 : parts[n], low = 0;
+    while (n > 0) { const x = high, y = parts[--n]; high = x + y; low = y - (high - x); if (low) break; }
+    if (n > 0 && low < 0 === parts[n - 1] < 0 && parts[n - 1]) { const y = low * 2, x = high + y; if (y === x - high) high = x; } // exactly between two numbers: the rest decides
+    return high;
+};
+hide(Math, { sumPrecise(items) {
+    const list = [];
+    let odd = 0, zero = true;
+    for (const x of items) {
+        if (typeof x !== 'number') throw new TypeError('only numbers can be added');
+        if (!Number.isFinite(x)) odd += x; else { list.push(x); if (!Object.is(x, -0)) zero = false; }
+    }
+    if (odd !== 0) return odd;
+    if (zero) return -0;
+    return sumOf(list, 1) ?? sumOf(list, 2 ** -100) * 2 ** 100;
+} });
+
 // ---- Languages ----
 const LIKELY = { ar: 'Arab-EG', bg: 'Cyrl-BG', bn: 'Beng-BD', cs: 'Latn-CZ', da: 'Latn-DK', de: 'Latn-DE', el: 'Grek-GR', en: 'Latn-US', es: 'Latn-ES', fa: 'Arab-IR', fi: 'Latn-FI', fr: 'Latn-FR', he: 'Hebr-IL', hi: 'Deva-IN', hu: 'Latn-HU', id: 'Latn-ID', it: 'Latn-IT', ja: 'Jpan-JP', ko: 'Kore-KR', nb: 'Latn-NO', nl: 'Latn-NL', pa: 'Guru-IN', pl: 'Latn-PL', pt: 'Latn-BR', ro: 'Latn-RO', ru: 'Cyrl-RU', sr: 'Cyrl-RS', sv: 'Latn-SE', ta: 'Taml-IN', th: 'Thai-TH', tr: 'Latn-TR', uk: 'Cyrl-UA', ur: 'Arab-PK', vi: 'Latn-VN', zh: 'Hans-CN' };
 class Locale {

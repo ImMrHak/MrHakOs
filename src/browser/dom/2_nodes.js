@@ -97,7 +97,7 @@ class DOMTokenList {
     remove(...n) { const l = this.#l, r = l.filter(t => !n.some(x => this.#ok(x) === t)); if (r.length !== l.length) this.#put(r); }
     toggle(t, force) { const l = this.#l, i = l.indexOf(this.#ok(t)); if (i >= 0) { if (force) return true; l.splice(i, 1); this.#put(l); return false; } if (force === false) return false; l.push(String(t)); this.#put(l); return true; }
     replace(a, b) { const l = this.#l, i = l.indexOf(String(a)); if (i < 0) return false; l[i] = this.#ok(b); this.#put([...new Set(l)]); return true; }
-    supports() { return true; } toString() { return this.value; }
+    supports(t) { return this.#a !== 'sandbox' || /^allow-(downloads|forms|modals|orientation-lock|pointer-lock|popups|popups-to-escape-sandbox|presentation|same-origin|scripts|top-navigation|top-navigation-by-user-activation|top-navigation-to-custom-protocols)$/i.test(t); } toString() { return this.value; }
     forEach(f, s) { this.#l.forEach((t, i) => f.call(s, t, i, this)); } entries() { return this.#l.entries(); } keys() { return this.#l.keys(); } values() { return this.#l.values(); } [Symbol.iterator]() { return this.#l[Symbol.iterator](); }
 }
 for (let i = 0; i < 24; i++) Object.defineProperty(DOMTokenList.prototype, i, { get() { return this.item(i) ?? undefined; }, configurable: true });
@@ -369,7 +369,7 @@ const emptyFrame = e => once(e, 'win', () => {
     });
     return w;
 });
-element('IFrame', 'iframe', '@src srcdoc name width height allow sandbox loading referrerPolicy frameBorder scrolling marginWidth marginHeight align ?allowFullscreen', { get contentWindow() { if (!this.isConnected) return null; const id = $.frame(this); return id > 0 ? windowOf(id) : emptyFrame(this); }, get contentDocument() { return this.isConnected && $.frame(this) <= 0 ? emptyFrame(this).document : null; } });
+element('IFrame', 'iframe', '@src srcdoc name width height allow loading referrerPolicy frameBorder scrolling marginWidth marginHeight align ?allowFullscreen', { get sandbox() { return once(this, 'sandboxes', () => new DOMTokenList(this, 'sandbox')); }, set sandbox(v) { this.setAttribute('sandbox', v); }, get contentWindow() { if (!this.isConnected) return null; const id = $.frame(this); return id > 0 ? windowOf(id) : emptyFrame(this); }, get contentDocument() { return this.isConnected && $.frame(this) <= 0 ? emptyFrame(this).document : null; } });
 element('Image', 'img', '@src alt srcset sizes useMap ?isMap crossOrigin loading decoding referrerPolicy fetchPriority name align', {
     get currentSrc() { return this.src; }, get complete() { return !this.getAttribute('src') || $.picture(this)[0] !== 1; }, get naturalWidth() { return $.picture(this)[1]; }, get naturalHeight() { return $.picture(this)[2]; },
     get width() { const b = $.box(this); return b ? b[2] : parseInt(this.getAttribute('width')) || $.picture(this)[1]; }, set width(v) { this.setAttribute('width', v); }, get height() { const b = $.box(this); return b ? b[3] : parseInt(this.getAttribute('height')) || $.picture(this)[2]; }, set height(v) { this.setAttribute('height', v); },
