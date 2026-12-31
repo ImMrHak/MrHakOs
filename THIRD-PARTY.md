@@ -5,6 +5,7 @@ The [LICENSE](LICENSE) of MrHakOS does not cover these. They belong to their own
 | What | Where | Terms |
 |---|---|---|
 | Intel Wi-Fi firmware | `firmware/iwlwifi-*`, and in the built images | [Intel](licenses/intel-wifi-firmware.txt) |
+| Intel Bluetooth firmware | only in built images and releases, when `make wifi-firmware` added it (`ibt-*.sfi`) | [Intel](licenses/intel-bluetooth-firmware.txt) |
 | Broadcom Wi-Fi firmware | `firmware/brcmfmac*`, and in the built images | [Broadcom](licenses/broadcom-wifi-firmware.txt) |
 | MediaTek Wi-Fi firmware | only in built images and releases, when `make wifi-firmware` added it | [MediaTek](licenses/mediatek-wifi-firmware.txt) |
 | Adwaita Sans, as drawn letters | `src/libc/font_web.inc`, `font_more.inc` | [SIL Open Font License 1.1](licenses/adwaita-sans.txt) |

@@ -160,7 +160,7 @@ OBJS := \
 	$(BUILD_DIR)/chime.o \
 	$(BUILD_DIR)/motion.o \
 	$(BUILD_DIR)/touch.o \
-	$(BUILD_DIR)/touch_i2c.o $(BUILD_DIR)/touch_acpi.o \
+	$(BUILD_DIR)/touch_i2c.o $(BUILD_DIR)/touch_acpi.o $(BUILD_DIR)/bluetooth.o \
 	$(BUILD_DIR)/gpu.o \
 	$(BUILD_DIR)/land.o \
 	$(BUILD_DIR)/code.o \
@@ -259,7 +259,7 @@ X64_OBJS := \
 	$(BUILD_DIR)/chime64.o \
 	$(BUILD_DIR)/motion64.o \
 	$(BUILD_DIR)/touch64.o \
-	$(BUILD_DIR)/touch_i2c64.o $(BUILD_DIR)/touch_acpi64.o \
+	$(BUILD_DIR)/touch_i2c64.o $(BUILD_DIR)/touch_acpi64.o $(BUILD_DIR)/bluetooth64.o \
 	$(BUILD_DIR)/gpu64.o \
 	$(BUILD_DIR)/land64.o \
 	$(BUILD_DIR)/code64.o \
@@ -316,7 +316,7 @@ CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -ffunction-sections -fdata-sections -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := address cage helper fence jukebox reader shot stick aml power keep settings touch touch_i2c touch_acpi gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := address cage helper fence jukebox reader shot stick aml power keep settings touch touch_i2c touch_acpi bluetooth gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point, motion.cpp mixes many pixels at once; nothing else may use those registers.
@@ -346,7 +346,7 @@ $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 
 # What reads data from strangers checks its stack before it returns: see fault.cpp.
-WARY := address cage helper tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick touch_acpi
+WARY := address cage helper tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick touch_acpi bluetooth
 $(WARY:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 $(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 
@@ -863,7 +863,7 @@ $(BUILD_DIR)/%.o: %.asm
 # The bootstrap embeds the 64-bit kernel via `incbin "bin/kernel64.bin"`, so it
 # must be (re)assembled whenever that flat binary changes and only after it is
 # built. The incbin path is relative to the make working directory (repo root).
-WIFI_FIRMWARE := $(wildcard firmware/WIFI_*.bin firmware/iwlwifi-*-*.ucode firmware/iwlwifi-*.pnvm)
+WIFI_FIRMWARE := $(wildcard firmware/WIFI_*.bin firmware/iwlwifi-*-*.ucode firmware/iwlwifi-*.pnvm firmware/ibt-*.sfi)
 WIFI_FIRMWARE := $(filter-out firmware/iwlwifi-1000-5.ucode,$(WIFI_FIRMWARE))
 $(LONGBOOT_OBJ): $(LONGBOOT_ASM) $(KERNEL64_BIN) $(WIFI_FIRMWARE) scripts/pack_wifi.py
 	@mkdir -p $(BUILD_DIR)
@@ -886,6 +886,7 @@ INTEL_NAMES := 3160-17 7260-17 7265-17 7265D-29 3168-29 8000C-36 8265-36 9000-pu
 	Qu-b0-hr-b0-77 Qu-b0-jf-b0-77 Qu-c0-hr-b0-77 Qu-c0-jf-b0-77 QuZ-a0-hr-b0-77 QuZ-a0-jf-b0-77 \
 	so-a0-gf-a0-77 so-a0-gf4-a0-77 so-a0-hr-b0-77 so-a0-jf-b0-77 ty-a0-gf-a0-77
 WIFI_NAMES := $(addprefix mediatek/,WIFI_MT7922_patch_mcu_1_1_hdr.bin WIFI_RAM_CODE_MT7922_1.bin WIFI_MT7961_patch_mcu_1_2_hdr.bin WIFI_RAM_CODE_MT7961_1.bin) \
+	$(patsubst %,intel/ibt-%.sfi,11-5 12-16 17-0-1 17-16-1 19-0-4 20-0-3 20-1-4) \
 	$(INTEL_NAMES:%=intel/iwlwifi/iwlwifi-%.ucode) $(patsubst %,intel/iwlwifi/iwlwifi-%.pnvm,so-a0-gf-a0 so-a0-gf4-a0 ty-a0-gf-a0)
 wifi-firmware:
 	@mkdir -p firmware; for f in $(WIFI_NAMES); do n=$${f##*/}; p=$(WIFI_FIRMWARE_DIR)/$$f; [ -s firmware/$$n ] && continue; \

@@ -171,6 +171,12 @@ dns gmail.com mx
 
 This needs a pad that tells where the fingers are: Synaptics and Elan pads at the PS/2 port, and precision touchpads on an I2C bus of an Intel or AMD chipset. `sys devices` and Settings, Mouse, say what was found. Any other pad works as a plain mouse. Tapping and the direction of scrolling can be changed in Settings, Mouse. If the pointer does not move any more, choose the safe start in the start menu, or add `mrhakos.nopad` to the `multiboot2` line: then a pad at the PS/2 port stays a plain mouse. `sys log` has lines with `[touch]` that say how far it got.
 
+**Bluetooth keyboards and mice.** Open Settings, Bluetooth, and switch it on. Switch on the pairing mode of the device, press Search, then Pair. For a keyboard a number appears: type it there and press Enter. The device then connects by itself whenever you use it. After switching off it is forgotten, unless you use the [encrypted storage](#keep-your-files). In the terminal: `bluetooth on`, `bluetooth search`, `bluetooth pair NUMBER`, `bluetooth forget NUMBER`.
+
+- Only devices with Bluetooth Low Energy work. Most made since about 2015 have it; headphones and older keyboards don't.
+- The adapter uses a made-up address. It is new at every start until something is paired, and stays the same for paired devices, or they would not know this computer.
+- A Bluetooth keyboard works only once MrHakOS runs and, with the storage, only after you have typed its password. Keep another one at hand for that.
+
 **Keys:** Tab completes, the right arrow takes the grey suggestion, Up/Down walk the history, Ctrl+R searches it, Ctrl and `+` or `-` changes the size of the letters, PgUp/PgDn scroll, Ctrl+C stops a command, Ctrl+L clears.
 
 **The shell supports** quotes, `$VAR`, `${VAR:-default}`, `$?`, `$(...)`, `*` and `?`, `|`, `>`, `>>`, `<`, `2>`, `2>&1`, `&&`, `||`, `;`, `&`, `if`, `case`, `for`, `while`, functions, `( )`, `{ }`, aliases and script files. Ctrl+Z stops a command; `jobs`, `fg`, `bg`, `kill` and `wait` control it.

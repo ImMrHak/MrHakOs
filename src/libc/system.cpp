@@ -20,6 +20,7 @@
 #include <serial.hpp>
 #include <shell.hpp>
 #include <spoof.hpp>
+#include <bluetooth.hpp>
 #include <chime.hpp>
 #include <string.hpp>
 #include <task.hpp>
@@ -374,6 +375,7 @@ const Command SYSTEM_COMMANDS[] = {
     {"notify", cmdNotify, "notify TEXT", "show a notice on the desktop, for example when something long is done", G_SYSTEM},
     {"sys", cmdSys, "sys [memory|processor|devices|graphics|identity [temp|perm|clear]|security|certificates [update]|log|busy|name [NEW]]", "show or change facts about this system", G_SYSTEM},
     {"stick", cmdStick, "stick [eject NAME]", "USB sticks with files, and making them safe to pull out", G_SYSTEM},
+    {"bluetooth", cmdBluetooth, "bluetooth [on|off|search|pair NUMBER|forget NUMBER]", "wireless keyboards and mice (Bluetooth Low Energy)", G_SYSTEM},
     {"power", cmdPower, "power [sleep|light PERCENT]", "battery, lid and brightness of a laptop, and sleeping", G_SYSTEM},
     {"tor", cmdTor, "tor [on|off|new|ip|status|rotate each|MINUTES|off]", "send everything through Tor (`tor help` lists more)", G_NET},
     {"wifi", cmdWifi, "wifi [scan|connect NAME [PASSPHRASE]|disconnect]", "show, find and join wireless networks", G_NET},

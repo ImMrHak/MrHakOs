@@ -1,3 +1,4 @@
+#include <bluetooth.hpp>
 #include <keep.hpp>
 #include <power.hpp>
 #include <chime.hpp>
@@ -157,8 +158,8 @@ static void field(const char* label, int i) {
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-enum Page { S_LOOK, S_SOUND, S_NETWORK, S_PRIVACY, S_MOUSE, S_ENERGY, S_TIME, S_USER, S_PROGRAMS, S_ABOUT, PAGES };
-static const struct { const char* name; Icon icon; } PAGE[PAGES] = {{"Appearance", G_LOOK}, {"Sound", G_SOUND}, {"Network", G_NET}, {"Privacy", G_SHIELD}, {"Mouse", G_MOUSE}, {"Power", G_CELL}, {"Date and time", G_CLOCK}, {"Your account", G_USER}, {"Programs", G_BOX}, {"About", G_INFO}};
+enum Page { S_LOOK, S_SOUND, S_NETWORK, S_NEAR, S_PRIVACY, S_MOUSE, S_ENERGY, S_TIME, S_USER, S_PROGRAMS, S_ABOUT, PAGES };
+static const struct { const char* name; Icon icon; } PAGE[PAGES] = {{"Appearance", G_LOOK}, {"Sound", G_SOUND}, {"Network", G_NET}, {"Bluetooth", G_NEAR}, {"Privacy", G_SHIELD}, {"Mouse", G_MOUSE}, {"Power", G_CELL}, {"Date and time", G_CLOCK}, {"Your account", G_USER}, {"Programs", G_BOX}, {"About", G_INFO}};
 static int g_pageAt = S_LOOK, g_setHeight = 0, g_dragging = 0;
 const char* settingsName(int i) { return i < PAGES ? PAGE[i].name : nullptr; }
 Icon settingsIcon(int i) { return PAGE[i].icon; }
@@ -220,6 +221,34 @@ static void network() {
     if (i.rtl8139Present) fact("Card address (made up)", t);
     if (button("Wi-Fi", "Choose a network and type its password", "Show networks")) showAir();
     if (toggle("Encrypted name lookups", "Nobody on the way sees which sites you ask for", dnsEncrypted())) dnsSetEncrypted(!dnsEncrypted());
+}
+static void bluetooth() {
+    heading("Bluetooth");
+    if (g_bt.state == BtView::NONE) { remark("No Bluetooth adapter was found that this system can drive."); return; }
+    if (toggle("Bluetooth", "For wireless keyboards and mice. Off: the adapter sends nothing", g_btOn)) g_btOn = !g_btOn;
+    if (!g_btOn) return;
+    if (g_bt.state == BtView::BROKEN) { q.y += F / 2; remark(g_bt.problem); return; }
+    if (g_bt.state != BtView::ON) { q.y += F / 2; remark("Starting..."); return; }
+    if (g_bt.passkey <= 999999) {
+        char t[16];
+        formatText(t, sizeof(t), "%03u %03u", g_bt.passkey / 1000, g_bt.passkey % 1000);
+        heading("Type this number on the new keyboard, then Enter");
+        if (draws()) say(q.x, q.y + F * 2, t, STRONG, 1 << 20, LARGE);
+        q.y += F * 3;
+        return;
+    }
+    if (g_bt.mineCount) heading("Your devices");
+    for (int i = 0; i < g_bt.mineCount; i++) { const BtDevice& d = g_bt.mine[i]; if (button(d.name, d.linked ? "Connected" : "Not connected. It comes back when it is used", "Forget", !g_bt.busy)) btForget(d.address); }
+    heading("Add a device");
+    if (button("New keyboard or mouse", "Switch on its pairing mode first", g_bt.searching ? "Searching..." : "Search", !g_bt.searching && !g_bt.busy)) btSearch();
+    for (int i = 0; i < g_bt.seenCount; i++) {
+        const BtDevice& d = g_bt.seen[i];
+        const char* kind = d.keyboard ? "Keyboard" : d.mouse ? "Mouse" : "Keyboard, mouse or similar";
+        if (button(d.name[0] ? d.name : kind, kind, "Pair", !g_bt.busy)) btPair(d.address);
+    }
+    if (g_bt.doing[0]) { q.y += F / 2; remark(g_bt.doing); }
+    q.y += F / 2;
+    remark("Only devices with Bluetooth Low Energy (since about 2012) work, not older ones. Your real Bluetooth address is never sent.");
 }
 static void privacy() {
     heading("Privacy");
@@ -379,7 +408,7 @@ static void settings(const Rect& c) {
         if (y1 <= y0) return;
         V->setClip({was.x, y0, was.w, y1 - y0});
     }
-    static void (*const SHOW[PAGES])() = {look, sounds, network, privacy, mouse, energy, timePage, account, programs, aboutPage};
+    static void (*const SHOW[PAGES])() = {look, sounds, network, bluetooth, privacy, mouse, energy, timePage, account, programs, aboutPage};
     SHOW[g_pageAt]();
     g_setHeight = q.y - top + F;
     int most = g_setHeight - p.h;

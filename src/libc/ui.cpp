@@ -346,6 +346,7 @@ static void drawArt(Art& a, Icon k) {
         case G_AGAIN: flatly(a, [&](int u, int v) { return Hoop{128, 136, 74, t}(u, v) && !(u > 128 && v < 120); }, WHITE); flatly(a, Tri{124, 28, 124, 100, 176, 64}, WHITE); break;
         case G_LIST: for (int i = 0; i < 3; i++) { flatly(a, Stick{96, 68 + i * 60, 212, 68 + i * 60, t}, WHITE); flatly(a, Round{38, 58 + i * 60, 22, 22, 6}, WHITE); } break;
         case G_WHOLE: for (int i = 0; i < 4; i++) { const int x = i & 1 ? 208 : 48, y = i & 2 ? 208 : 48, dx = i & 1 ? -54 : 54, dy = i & 2 ? -54 : 54; flatly(a, Stick{x, y, x + dx, y, t}, WHITE); flatly(a, Stick{x, y, x, y + dy, t}, WHITE); } break;
+        case G_NEAR: flatly(a, Disc{128, 128, 20}, WHITE); for (int r = 58; r <= 98; r += 40) flatly(a, [&](int u, int v) { const int x = u < 128 ? 128 - u : u - 128, y = v < 128 ? 128 - v : v - 128; return Hoop{128, 128, r, t}(u, v) && y < x; }, WHITE); break;
         default: break;
     }
 }

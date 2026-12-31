@@ -54,6 +54,7 @@ encrypted on the stick or disk you started from.
 | 🛡️ **Privacy by default** | Advertising and trackers are blocked, cookies stay with their site, HTTPS comes first and DNS is encrypted. |
 | 📶 **Wi-Fi and cable** | Drivers for Intel and MediaTek Wi-Fi, Realtek and Intel network cards, and Android phones over USB. |
 | 🔐 **Checked connections** | TLS 1.3 and 1.2 with full certificate and revocation checks, and a clock set from servers that prove who they are. |
+| 🖱️ **Bluetooth** | Wireless keyboards and mice, written from the specification. Off until you switch it on, and your real Bluetooth address is never sent. |
 | ⌨️ **A shell you already know** | Over 100 commands, pipes, scripts, variables, background jobs, users and `sudo`, with completion and colours while you type. |
 | 🔊 **Sound** | Intel HD Audio driver, volume keys, and soft system sounds that are worked out while they play. |
 | 🔋 **Laptops** | Battery in the bar with a warning when it is low, brightness, and sleep when the lid is closed. The programs in the firmware run in an interpreter of our own. |
@@ -140,7 +141,7 @@ The quick way: download `mrhakos.iso` from the [latest release](https://github.c
 To build it yourself:
 
 ```bash
-make wifi-firmware                # once: copies the Wi-Fi files from your Linux
+make wifi-firmware                # once: copies the Wi-Fi and Bluetooth files from your Linux
 make usb-image
 lsblk -o NAME,SIZE,MODEL,TRAN     # find your stick
 sudo python3 scripts/write_usb.py /dev/sdX bin/mrhakos-usb.img
@@ -224,6 +225,7 @@ More in the [user guide](docs/USER-GUIDE.md).
 | PDF documents | 262 pages compared with another reader, and thousands of damaged files. JPEG 2000 and JBIG2 pictures (some scans) show as a grey box. Forms are shown but cannot be filled in; no printing |
 | Install on a disk | NVMe, SATA (AHCI) and USB disks, tested in virtual machines only. No eMMC, no old IDE, no disks with 4096-byte sectors, and not next to another system on the same disk |
 | Wi-Fi | Works on a real laptop with an Intel 9560. Other Intel cards and MediaTek MT7921/MT7922 are tested in simulation only |
+| Bluetooth | Keyboards and mice with Low Energy, on USB and laptop adapters. Tested with simulated devices only, among them the start of Intel's adapters (8260 to AX200). No older devices without Low Energy, no headphones, no files; AX210 and newer, MediaTek and some Realtek adapters lack the file of their maker |
 | Touchpad | PS/2 pads, with gestures on those from Synaptics and Elan. I2C precision touchpads with Intel and AMD chipsets. The gestures and the I2C drivers are tested in simulation only |
 | Battery, lid, brightness | The interpreter for the firmware's programs gives the same answers as Intel's reference on the tables of 150 laptops. On a real laptop none of it has been tried yet. Sleep keeps memory and devices on; the deep sleep of other systems is missing |
 | Sound | Works in virtual machines, not yet confirmed on a real PC |

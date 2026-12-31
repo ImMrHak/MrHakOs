@@ -1,6 +1,7 @@
 #include <install.hpp>
 #include <keep.hpp>
 #include <power.hpp>
+#include <bluetooth.hpp>
 #include <stick.hpp>
 #include <desktop.hpp>
 #include <clock.hpp>
@@ -1780,6 +1781,12 @@ bool ui::wallpaperFrom(const char* path) { // fills the screen; what is too much
     return true;
 }
 void ui::lookAgain() {
+    static uint32_t near = 0;
+    uint32_t sum = static_cast<uint32_t>(g_bt.state) + g_bt.passkey * 31 + static_cast<uint32_t>(g_bt.seenCount * 64 + g_bt.mineCount * 1024 + g_bt.searching * 8 + g_bt.busy * 16);
+    for (const char* p = g_bt.doing; *p; p++) sum = sum * 33 + static_cast<uint8_t>(*p);
+    for (int i = 0; i < g_bt.mineCount; i++) sum = sum * 3 + g_bt.mine[i].linked;
+    for (int i = 0; i < g_bt.seenCount; i++) sum = sum * 33 + static_cast<uint8_t>(g_bt.seen[i].name[0]);
+    if (sum != near) { near = sum; for (Win& w : g_wins) if (w.open && w.kind == W_SETTINGS) paint(w.r); }
     static uint32_t sticks = 0;
     if (sticks != g_stickTurn) { sticks = g_stickTurn; for (Win& w : g_wins) if (w.open && w.kind == W_FILES) paint(w.r); }
     if (g_locked || !g_desk) return;

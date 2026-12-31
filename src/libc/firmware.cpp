@@ -181,7 +181,7 @@ static bool unpackTo(Buffer& out, const char* in, uint32_t size) {
 
 bool FirmwareLoader::loadAll(const char* name, Buffer& out) {
     char path[96];
-    formatText(path, sizeof(path), "/lib/firmware/%s/%s", memcmp(name, "iwlwifi", 7) ? "mediatek" : "intel", name);
+    formatText(path, sizeof(path), "/lib/firmware/%s/%s", memcmp(name, "iwlwifi", 7) && memcmp(name, "ibt-", 4) ? "mediatek" : "intel", name);
     if (!g_fs.read(path, out) && out.len) return true;
     out.clear();
     const uint32_t* pointer = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(PACK_POINTER));

@@ -1,3 +1,4 @@
+#include <bluetooth.hpp>
 #include <hid.hpp>
 #include <desktop.hpp>
 #include <drives.hpp>
@@ -129,6 +130,26 @@ struct UsbDisk {
 static UsbDisk g_disks[4];
 static uint8_t* g_netMemory = nullptr;
 
+// A Bluetooth adapter (Core Specification, volume 4 part B): commands go through the control
+// pipe, events come through an interrupt pipe, data through two bulk pipes. bluetooth.cpp makes
+// sense of them. Everything is received in pieces of one packet, as nothing marks the end.
+static const uint32_t BT_PIECES = 16, BT_SENDS = 8, BT_SEND = 1024;
+struct UsbBluetooth {
+    Controller* c;
+    Device* d;                              // null: none
+    uint8_t* room;                          // 3 rings of 1 KiB; events from 4096, data from 8192, to send from 16384; kept for the next one
+    struct { uint8_t target; uint16_t packet; Ring ring; uint32_t size[BT_PIECES], arrived, taken; } in[2];
+    uint8_t out;
+    Ring send;
+    uint32_t sent, done;
+    bool broken;
+    uint8_t box[258];                       // a command for the task of USB, which alone may use control pipes
+    volatile uint32_t boxLen;
+    volatile bool boxGood;
+    BtRadio radio;
+};
+static UsbBluetooth g_blue;
+
 static uint32_t read32(uintptr_t a) { return *reinterpret_cast<volatile uint32_t*>(a); }
 static void write32(uintptr_t a, uint32_t v) { *reinterpret_cast<volatile uint32_t*>(a) = v; }
 static void write64(uintptr_t a, uint32_t v) { write32(a, v); write32(a + 4, 0); } // our memory is below 4 GiB
@@ -168,14 +189,14 @@ static void sendKey(uint8_t code, bool down) {
     if (code & 0x80) keyboardScancode(0xE0);
     keyboardScancode(static_cast<uint8_t>((code & 0x7F) | (down ? 0 : 0x80)));
 }
-static void keyReport(Device* d, const uint8_t* r) {
+void usbKeys(uint8_t* last, const uint8_t* r) {
     if (r[2] == 1) return; // too many keys at once for the keyboard to tell
-    for (int i = 0; i < 8; i++) if ((r[0] ^ d->last[0]) >> i & 1) sendKey(MODIFIERS[i], r[0] >> i & 1);
+    for (int i = 0; i < 8; i++) if ((r[0] ^ last[0]) >> i & 1) sendKey(MODIFIERS[i], r[0] >> i & 1);
     auto has = [](const uint8_t* rep, uint8_t k) { for (int i = 2; i < 8; i++) if (rep[i] == k) return true; return false; };
     auto code = [](uint8_t k) { return k >= 4 && k - 4u < sizeof(USAGE) ? USAGE[k - 4] : static_cast<uint8_t>(0); };
-    for (int i = 2; i < 8; i++) if (d->last[i] && !has(r, d->last[i])) { sendKey(code(d->last[i]), false); if (g_repeatKey == code(d->last[i])) g_repeatKey = 0; }
-    for (int i = 2; i < 8; i++) if (r[i] && !has(d->last, r[i])) { uint8_t k = code(r[i]); sendKey(k, true); g_repeatKey = k; g_repeatAt = timerMillis() + 400; }
-    memcpy(d->last, r, 8);
+    for (int i = 2; i < 8; i++) if (last[i] && !has(r, last[i])) { sendKey(code(last[i]), false); if (g_repeatKey == code(last[i])) g_repeatKey = 0; }
+    for (int i = 2; i < 8; i++) if (r[i] && !has(last, r[i])) { uint8_t k = code(r[i]); sendKey(k, true); g_repeatKey = k; g_repeatAt = timerMillis() + 400; }
+    memcpy(last, r, 8);
 }
 
 // ---------------------------------------------------------------------------
@@ -195,14 +216,14 @@ static void askExtra(Controller* c, Device* d) {
     d->extras.push(low(d->extraReport()), 0, d->extraPacket, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
     ring(c, d->slot, d->extraEp);
 }
-static void extraKeys(Device* d, uint16_t down) {
-    for (int i = 0; i < HID_KEY_COUNT; i++) if ((down ^ d->extra.down) >> i & 1) {
+void usbExtraKeys(HidKeys& k, uint16_t down) {
+    for (int i = 0; i < HID_KEY_COUNT; i++) if ((down ^ k.down) >> i & 1) {
         const uint8_t code = static_cast<uint8_t>(HID_KEYS[i].scancode | 0x80); // the prefix E0
         const bool on = down >> i & 1;
         sendKey(code, on);
         if (on && HID_KEYS[i].again) { g_repeatKey = code; g_repeatAt = timerMillis() + 400; } else if (g_repeatKey == code) g_repeatKey = 0;
     }
-    d->extra.down = down;
+    k.down = down;
 }
 static Device* bySlot(Controller* c, uint32_t slot) {
     for (Device* d : c->devices) if (d && d->slot && d->slot == slot) return d;
@@ -223,10 +244,15 @@ static void takeEvents(Controller* c) {
                 if (code != CC_SUCCESS && code != CC_SHORT) n.broken = true;
                 else if (target == n.out) n.done++;
                 else { n.size[n.arrived % NET_BUFFERS] = NET_SIZE - (e.status & 0xFFFFFF); n.arrived++; }
+            } else if (d && d == g_blue.d && (target == g_blue.out || target == g_blue.in[0].target || target == g_blue.in[1].target)) {
+                UsbBluetooth& b = g_blue;
+                if (code != CC_SUCCESS && code != CC_SHORT) b.broken = true;
+                else if (target == b.out) b.done++;
+                else { auto& p = b.in[target != b.in[0].target]; const uint32_t left = e.status & 0xFFFFFF; p.size[p.arrived++ % BT_PIECES] = left < p.packet ? p.packet - left : 0; }
             } else if (UsbDisk* k = d ? diskOf(d, target) : nullptr) {
                 if (at == k->wait || (code != CC_SUCCESS && code != CC_SHORT)) { k->code = code; k->wait = 0; }
             } else if (d && target == d->keyEp && d->keyEp) {
-                if (code == CC_SUCCESS || code == CC_SHORT) { keyReport(d, d->report()); askReport(c, d); }
+                if (code == CC_SUCCESS || code == CC_SHORT) { usbKeys(d->last, d->report()); askReport(c, d); }
                 else d->keyEp = 0; // unplugged, or broken: the task finds out which
             } else if (d && target == d->mouseEp && d->mouseEp) {
                 if (code == CC_SUCCESS || code == CC_SHORT) {
@@ -236,7 +262,7 @@ static void takeEvents(Controller* c) {
                 } else d->mouseEp = 0;
             } else if (d && target == d->extraEp && d->extraEp) {
                 const uint32_t left = e.status & 0xFFFFFF;
-                if (code == CC_SUCCESS || code == CC_SHORT) { extraKeys(d, hidDown(d->extra, d->extraReport(), left < d->extraPacket ? d->extraPacket - left : 0)); askExtra(c, d); }
+                if (code == CC_SUCCESS || code == CC_SHORT) { usbExtraKeys(d->extra, hidDown(d->extra, d->extraReport(), left < d->extraPacket ? d->extraPacket - left : 0)); askExtra(c, d); }
                 else d->extraEp = 0;
             } else if (at == c->waitFor || (type == EV_TRANSFER && code != CC_SUCCESS && code != CC_SHORT)) {
                 c->resultCode = code;
@@ -322,6 +348,12 @@ static void endpointContext(Controller* c, Device* d, uint32_t id, uint32_t type
 
 static void forget(Controller* c, Device* d) {
     for (UsbDisk& k : g_disks) if (k.d == d) { k.d = nullptr; k.code = 0; k.wait = 0; Serial::writeString("[usb] disk removed\n"); }
+    if (d == g_blue.d) {
+        g_blue.d = nullptr;
+        g_blue.boxLen = 0;
+        btOffer(nullptr);
+        Serial::writeString("[usb] Bluetooth adapter removed\n");
+    }
     if (d == g_usbNet.d) {
         g_usbNet.d = nullptr;
         g_net->offerPort(nullptr);
@@ -330,10 +362,10 @@ static void forget(Controller* c, Device* d) {
     for (Device* k : c->devices) if (k && k->slot && k->parent == d->slot && k != d) forget(c, k);
     if (d->keyboard) {
         uint8_t none[8] = {};
-        keyReport(d, none); // let go of everything that was held
+        usbKeys(d->last, none); // let go of everything that was held
         Serial::writeString("[usb] keyboard removed\n");
     }
-    if (d->extraEp) extraKeys(d, 0);
+    if (d->extraEp) usbExtraKeys(d->extra, 0);
     command(c, CMD_DISABLE_SLOT, d->slot);
     c->contexts[2 * d->slot] = 0;
     d->slot = 0;
@@ -546,6 +578,93 @@ static void startNet(Controller* c, Device* d, const NetPlan& p) {
     g_net->offerPort(&n.port);
 }
 
+static uint8_t* blueRoom(int pipe, uint32_t i) { return g_blue.room + (pipe ? 8192 + i * 512 : 4096 + i * 64); }
+static void blueAsk(int pipe, uint32_t i) {
+    auto& p = g_blue.in[pipe];
+    p.ring.push(low(blueRoom(pipe, i)), 0, p.packet, TRB_NORMAL << 10 | 1 << 5 | 1 << 2);
+    ring(g_blue.c, g_blue.d->slot, p.target);
+}
+static bool blueCommand(const uint8_t* d, uint32_t n) {
+    UsbBluetooth& b = g_blue;
+    if (!b.d || b.broken || !n || n > sizeof(b.box) || b.boxLen) return false;
+    memcpy(b.box, d, n);
+    b.boxGood = false;
+    b.boxLen = n;
+    for (uint32_t t = timerMillis(); b.boxLen && b.d;) { if (timerMillis() - t > 5000) { b.boxLen = 0; return false; } cpuRelax(); }
+    return b.boxGood;
+}
+static bool blueWrite(const uint8_t* d, uint32_t n) {
+    UsbBluetooth& b = g_blue;
+    if (n > BT_SEND) return false;
+    for (uint32_t t = timerMillis(); b.d && !b.broken && b.sent - b.done >= BT_SENDS;) { usbPoll(); if (timerMillis() - t > 2000) return false; cpuRelax(); }
+    if (!b.d || b.broken) return false;
+    uint8_t* to = b.room + 16384 + b.sent++ % BT_SENDS * BT_SEND;
+    memcpy(to, d, n);
+    b.send.push(low(to), 0, n, TRB_NORMAL << 10 | 1 << 5);
+    ring(b.c, b.d->slot, b.out);
+    return true;
+}
+static int blueRead(int pipe, uint8_t* to, int cap) {
+    UsbBluetooth& b = g_blue;
+    usbPoll();
+    if (!b.d || b.broken) return -1;
+    auto& p = b.in[pipe];
+    while (p.taken != p.arrived) {
+        const uint32_t i = p.taken++ % BT_PIECES, n = p.size[i] < static_cast<uint32_t>(cap) ? p.size[i] : static_cast<uint32_t>(cap);
+        memcpy(to, blueRoom(pipe, i), n);
+        blueAsk(pipe, i);
+        if (n) return static_cast<int>(n);
+    }
+    return 0;
+}
+static void blueBox() { // the task of USB passes a command on
+    UsbBluetooth& b = g_blue;
+    const uint32_t n = b.boxLen;
+    if (!n || !b.d) return;
+    memcpy(b.d->buffer(), b.box, n);
+    const bool good = request(b.c, b.d, 0x20, 0, 0, 0, static_cast<uint16_t>(n)) >= 0;
+    b.boxGood = good;
+    b.boxLen = 0;
+}
+static bool startBluetooth(Controller* c, Device* d, const uint8_t* conf, uint32_t len) {
+    UsbBluetooth& b = g_blue;
+    if (b.d) return false;
+    uint32_t ids[3] = {}, packet[3] = {}, every = 1; // events, data from it, data to it
+    bool ours = false;
+    for (uint32_t i = 0; i + 2 <= len && conf[i] >= 2 && i + conf[i] <= len; i += conf[i]) {
+        const uint8_t* p = conf + i;
+        if (p[1] == 4 && p[0] >= 9) { if (ids[0] && ids[1] && ids[2]) break; ours = p[5] == 0xE0 && p[6] == 1 && p[7] == 1 && !p[3]; }
+        if (!ours || p[1] != 5 || p[0] < 7 || !(p[2] & 15)) continue;
+        const bool in = p[2] & 0x80;
+        const int k = (p[3] & 3) == 3 && in ? 0 : (p[3] & 3) == 2 ? in ? 1 : 2 : -1;
+        if (k < 0 || ids[k]) continue;
+        ids[k] = (p[2] & 15u) * 2 + (in ? 1 : 0);
+        packet[k] = usb16(p + 4) & 0x7FF;
+        if (!k) every = p[6] ? p[6] : 1;
+    }
+    if (!ids[0] || !ids[1] || !ids[2] || !packet[0] || packet[0] > 64 || !packet[1] || packet[1] > 512 || !packet[2]) return false;
+    uint32_t interval = 3;
+    if (d->speed >= SPEED_HIGH) interval = every > 16 ? 15 : every - 1; else for (; interval < 10 && (2u << (interval - 3)) <= every; interval++) {}
+    uint8_t* room = b.room ? b.room : pages(6);
+    if (!room) return false;
+    memset(static_cast<void*>(&b), 0, sizeof(b));
+    b.c = c; b.room = room;
+    uint32_t most = 0;
+    for (int k = 0; k < 3; k++) { if (ids[k] > most) most = ids[k]; (k < 2 ? b.in[k].ring : b.send).init(reinterpret_cast<Trb*>(room + k * 1024)); }
+    clearInput(c, d, 1u | 1u << ids[0] | 1u << ids[1] | 1u << ids[2]);
+    slotContext(c, d, most);
+    endpointContext(c, d, ids[0], 7, packet[0], interval, b.in[0].ring);
+    endpointContext(c, d, ids[1], 6, packet[1], 0, b.in[1].ring);
+    endpointContext(c, d, ids[2], 2, packet[2], 0, b.send);
+    if (command(c, CMD_CONFIGURE, d->slot, low(d->page[1])) != CC_SUCCESS) return false;
+    b.d = d;
+    b.out = static_cast<uint8_t>(ids[2]);
+    for (int k = 0; k < 2; k++) { b.in[k].target = static_cast<uint8_t>(ids[k]); b.in[k].packet = static_cast<uint16_t>(packet[k]); for (uint32_t i = 0; i < BT_PIECES; i++) blueAsk(k, i); }
+    b.radio = {blueCommand, blueWrite, blueRead, d->vendor, d->product};
+    btOffer(&b.radio);
+    return true;
+}
+
 static void startHub(Controller* c, Device* d) {
     if (request(c, d, 0xA0, 6, 0x2900, 0, 9) < 0) return;
     uint8_t ports = d->buffer()[2], delay = d->buffer()[5];
@@ -736,7 +855,7 @@ static bool attach(Controller* c, uint8_t rootPort, uint8_t speed, Device* hub, 
     if (request(c, d, 0x00, 9, net.kind ? net.configuration : conf[5], 0, 0) < 0) return true;
     if (net.kind) { startNet(c, d, net); return true; }
     if (d->cls == 9) { if (d->depth < 5 && speed <= SPEED_HIGH) startHub(c, d); }
-    else if (d->cls != 8 || !startDisk(c, d, conf, total)) startInput(c, d, conf, total);
+    else if (!startBluetooth(c, d, conf, total) && (d->cls != 8 || !startDisk(c, d, conf, total))) startInput(c, d, conf, total);
     return true;
 }
 
@@ -885,6 +1004,14 @@ static void usbTask(void*) {
             forget(c, d);
             sleepMs(500);
         }
+        if (g_blue.d && g_blue.broken) {
+            Controller* c = g_blue.c;
+            Device* d = g_blue.d;
+            Device* hub = d->parent ? bySlot(c, d->parent) : nullptr;
+            if (hub) hub->hubUp &= ~(1u << d->parentPort); else c->handled &= ~(1u << d->rootPort);
+            forget(c, d);
+            sleepMs(500);
+        }
         for (UsbDisk& k : g_disks) if (k.d && k.broken) {
             Device* d = k.d;
             Device* hub = d->parent ? bySlot(k.c, d->parent) : nullptr;
@@ -900,7 +1027,7 @@ static void usbTask(void*) {
                 if (want & 4) d->buffer()[0] |= 2;
                 request(g_controllers[i], d, 0x21, 0x09, 0x0200, d->keyFace, 1);
             }
-            sleepMs(30);
+            for (uint32_t t = timerMillis(); timerMillis() - t < 30; cpuRelax()) blueBox();
         }
     }
 }
@@ -913,7 +1040,7 @@ int usbList() {
         out("  Controller %02x:%02x.%u with %u ports\n", c->bus, c->device, c->function, c->ports);
         for (const Device* d : c->devices) {
             if (!d || !d->slot) continue;
-            const char* what = d == g_usbNet.d ? "network" : d->keyboard ? d->mouse ? "keyboard and mouse" : "keyboard" : d->mouse ? "mouse" : d->cls == 9 ? "hub" : diskAt(d) ? "disk" : d->cls == 3 ? "input device" : d->cls == 8 ? "storage (no driver)" : d->cls == 0xE0 ? "wireless (no driver)" : "device (no driver)";
+            const char* what = d == g_usbNet.d ? "network" : d == g_blue.d ? "Bluetooth" : d->keyboard ? d->mouse ? "keyboard and mouse" : "keyboard" : d->mouse ? "mouse" : d->cls == 9 ? "hub" : diskAt(d) ? "disk" : d->cls == 3 ? "input device" : d->cls == 8 ? "storage (no driver)" : d->cls == 0xE0 ? "wireless (no driver)" : "device (no driver)";
             out("    port %-2u %04x:%04x  %s, %sbit/s\n", d->parent ? d->parentPort : d->rootPort, d->vendor, d->product, what, SPEEDS[d->speed < 7 ? d->speed : 0]);
         }
     }
