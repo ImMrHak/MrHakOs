@@ -75,7 +75,7 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 - PCI device scanner
 - **RTL8139** driver (QEMU emulated NIC, 10/100 Mbps)
 - **RTL8111/RTL8168/RTL8169** driver (Realtek Gigabit — real hardware descriptor-ring driver)
-- **RTL8125** 2.5-gigabit driver and **Intel E1000/E1000E** driver
+- **RTL8125** 2.5-gigabit driver and drivers for the wired **Intel** cards: those of laptops and boards since 2002 (E1000, 82566 to I219), of servers (82575 to I354, I210, I211) and with 2.5 gigabits (I225, I226); and for **virtio**, the card of virtual machines
 - **Wi-Fi** drivers for Intel (7260 to AX211) and MediaTek MT7921/MT7922, WPA2 and open networks; see [Wi-Fi](#wi-fi)
 - ARP, IPv4 (static + DHCP at boot), IPv6 (router advertisements), ICMP, UDP, TCP (client), HTTP; many connections at once
 - DNS: A, AAAA, MX, NS, TXT, SOA, CNAME, PTR and more; several servers, retries, TCP for long answers, a cache, `/etc/hosts` and `/etc/resolv.conf`
@@ -555,7 +555,7 @@ net       # should show RTL8169, connected, and an address
 ping 192.168.1.1   # your router
 ```
 
-RTL8125 and Intel E1000/E1000E cards have drivers too. The RTL8125 driver was only tested against a model of the chip.
+RTL8125 and Intel cards have drivers too. The RTL8125 driver was only tested against a model of the chip; of the Intel ones the 82540, 82574 and 82576 were tested in virtual machines, the others follow the same documents and wait for a report from a real PC.
 
 If `net` shows `no supported network card`, there is no driver for the card yet.
 

@@ -1,4 +1,5 @@
 #include <network.hpp>
+#include <cards.hpp>
 #include <heap.hpp>
 #include <memory.hpp>
 #include <rtl8125.hpp>
@@ -17,10 +18,6 @@ static const uint16_t RTL8168_DEVICE = 0x8168;
 static const uint16_t RTL8169_DEVICE = 0x8169;
 static const uint16_t RTL8161_DEVICE = 0x8161;
 static const uint16_t INTEL_VENDOR = 0x8086;
-static const uint16_t INTEL_82540EM = 0x100E; // QEMU e1000, many 8254x-style parts
-static const uint16_t INTEL_82545EM = 0x100F;
-static const uint16_t INTEL_82541PI = 0x107C;
-static const uint16_t INTEL_82574L  = 0x10D3;
 static const char* HEX = "0123456789ABCDEF";
 
 static const uint32_t DEFAULT_IP      = 0u;
@@ -45,6 +42,8 @@ static const uint8_t NIC_NONE = 0;
 static const uint8_t NIC_RTL8139 = 1;
 static const uint8_t NIC_RTL8169 = 2;
 static const uint8_t NIC_E1000 = 3;
+static const uint8_t NIC_CARD = 4;      // one with a file of its own: cards.hpp
+static WiredCard* g_card = nullptr;
 static const uint32_t RTL_DESC_OWN = 0x80000000u;
 static const uint32_t RTL_DESC_EOR = 0x40000000u;
 static const uint32_t RTL_DESC_FS  = 0x20000000u;
@@ -167,6 +166,17 @@ void Network::clearInfo() {
     nicKind = NIC_NONE;
 }
 
+static bool findCard(PciDeviceInfo* out) { // of Intel, or that of a virtual machine
+    for (int bus = 0; bus < 256; bus++) for (uint8_t dev = 0; dev < 32; dev++) for (uint8_t f = 0; f < 8; f++) {
+        const uint8_t b = static_cast<uint8_t>(bus);
+        const uint32_t id = Pci::readConfig32(b, dev, f, 0);
+        if ((id & 0xFFFF) == 0xFFFF) { if (!f) break; continue; }
+        const uint16_t vendor = static_cast<uint16_t>(id), device = static_cast<uint16_t>(id >> 16);
+        if (Pci::readConfig16(b, dev, f, 0x0A) == 0x0200 && ((vendor == INTEL_VENDOR && intelKind(device)) || (vendor == 0x1AF4 && (device == 0x1000 || device == 0x1041)))) { Pci::fillDeviceInfo(b, dev, f, out); return true; }
+        if (!f && !(Pci::readConfig8(b, dev, 0, 0x0E) & 0x80)) break;
+    }
+    return false;
+}
 void Network::init() {
     Serial::writeString("[net] init start\n");
     clearInfo();
@@ -194,13 +204,19 @@ void Network::init() {
         initRtl8125(device);
         return;
     }
-    if (Pci::findDevice(INTEL_VENDOR, INTEL_82540EM, &device) ||
-        Pci::findDevice(INTEL_VENDOR, INTEL_82545EM, &device) ||
-        Pci::findDevice(INTEL_VENDOR, INTEL_82541PI, &device) ||
-        Pci::findDevice(INTEL_VENDOR, INTEL_82574L, &device)) {
+    if (findCard(&device)) {
         info.pciPresent = true;
         pciDevice = device;
-        initE1000(device);
+        if (device.vendorId == INTEL_VENDOR && intelKind(device.deviceId) == 1) { initE1000(device); return; }
+        g_card = device.vendorId == INTEL_VENDOR ? intelStart(device) : virtioStart(device);
+        if (!g_card) return;
+        nicKind = NIC_CARD;
+        info.irqLine = device.irqLine;
+        copyText(info.nicName, sizeof(info.nicName), g_card->port.name);
+        memcpy(info.mac, g_card->port.mac, 6);
+        info.rtl8139Present = info.rxEnabled = true;
+        refreshLink();
+        Serial::writeString("[net] "); Serial::writeString(info.nicName); Serial::writeString(" started\n");
         return;
     }
 
@@ -375,6 +391,7 @@ bool Network::refreshLink() {
     if (WifiLink* link = wifiLinkActive()) info.linkUp = !link->wasLost();
     else if (port) info.linkUp = true;
     else if (nicKind == NIC_RTL8139) info.linkUp = (inb(static_cast<uint16_t>(info.ioBase + 0x58)) & 4) == 0;
+    else if (nicKind == NIC_CARD) info.linkUp = g_card->linked();
     else if (nicKind == NIC_E1000) info.linkUp = (e1000Read32(8) & 2) != 0;
     else if (rtlIs8125) { uint32_t mbit; info.linkUp = rtl8125Link(rtl8169RegBase, &mbit); }
     else info.linkUp = (rtl8169Read8(0x6C) & 2) != 0;
@@ -484,7 +501,7 @@ void Network::initE1000(const PciDeviceInfo& device) {
     e1000RegBase = 0;
     for (int b = 0; b < 6 && e1000RegBase == 0; b++) {
         if (bars[b] != 0 && bars[b] != 0xffffffffu && (bars[b] & 0x1) == 0) {
-            e1000RegBase = static_cast<uintptr_t>(bars[b] & 0xFFFFFFF0u);
+            e1000RegBase = b ? static_cast<uintptr_t>(bars[b] & 0xFFFFFFF0u) : mapDevice(static_cast<uint64_t>((bars[0] & 6) == 4 ? bars[1] : 0) << 32 | (bars[0] & ~15u), 0x20000);
             e1000UseIo = false;
         }
     }
@@ -546,6 +563,7 @@ void Network::initE1000(const PciDeviceInfo& device) {
     e1000Write32(0x3808, E1000_TX_DESC_COUNT * sizeof(E1000TxDesc));
     e1000Write32(0x3810, 0);
     e1000Write32(0x3818, 0);
+    e1000Write32(0x5008, e1000Read32(0x5008) & ~0x8000u); // RFCTL: the simple kind of receive entries
     e1000Write32(0x0410, 0x0060200Au); // TIPG: conservative inter-packet gap
     e1000Write32(0x0400, 0x010400FAu); // TCTL: enable TX, pad short packets, sane CT/COLD
     e1000Write32(0x0100, 0x04008012u); // RCTL: enable RX, accept broadcast and multicast, strip CRC, 2048-byte buffers
@@ -602,6 +620,9 @@ void Network::overrideMac(const uint8_t mac[6]) {
         rtl8169Write32(0x04, high);                      // IDR4-5
         rtl8169Write8(0x50, 0x00);                       // lock
         hw = true;
+    } else if (nicKind == NIC_CARD) {
+        g_card->use(mac);
+        hw = true;
     } else if (nicKind == NIC_E1000 && e1000RegBase != 0) {
         e1000Write32(0x5400, low);                       // RAL0
         e1000Write32(0x5404, high | (1u << 31));         // RAH0 | Address Valid
@@ -656,7 +677,9 @@ bool Network::sendFrame(const uint8_t* destMac, uint16_t etherType, const uint8_
         for (int i = 0; i < 6; i++) info.mac[i] = lm[i];
         return link->sendEthernet(destMac, etherType, payload, payloadLen);
     }
+    EthernetPort* const port = this->port ? this->port : nicKind == NIC_CARD ? &g_card->port : nullptr;
     if (port) {
+        if (port != this->port) info.txPackets++;
         if (payloadLen + 14u > sizeof(txFrame)) return false;
         memcpy(txFrame, destMac, 6);
         memcpy(txFrame + 6, info.mac, 6);
@@ -784,6 +807,7 @@ void Network::receive() {
         }
         return;
     }
+    EthernetPort* const port = this->port ? this->port : nicKind == NIC_CARD ? &g_card->port : nullptr;
     if (port) {
         static uint8_t frame[1600];
         for (int i = 0; i < 32; i++) {
