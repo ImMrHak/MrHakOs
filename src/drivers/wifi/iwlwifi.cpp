@@ -3,6 +3,8 @@
 #include <heap.hpp>
 #include <interrupts.hpp>
 #include <serial.hpp>
+#include <spoof.hpp>
+#include <wireless.hpp>
 #include <string.hpp>
 #include <text.hpp>
 
@@ -969,6 +971,11 @@ void macFrom(uint32_t a, uint32_t b) {
     for (int i = 0; i < 4; i++) g_mac[i] = static_cast<uint8_t>(a >> (24 - i * 8));
     g_mac[4] = static_cast<uint8_t>(b >> 8); g_mac[5] = static_cast<uint8_t>(b);
 }
+// The address from the factory would tell every network whose laptop this is. The firmware takes any.
+void ownAddress() {
+    if (!g_wifiReal && getSpoofProfile().ready) memcpy(g_mac, getSpoofProfile().mac, 6);
+    Serial::writeString(g_wifiReal ? "[intel] with the address of the factory\n" : "[intel] with a made-up address\n");
+}
 // The list of channels has one entry for each of these, in this order.
 void channelMap(const uint8_t* flags, uint32_t size, uint32_t count, bool five, bool newer) {
     g_channelCount = 0;
@@ -1195,6 +1202,7 @@ const char* bringUp() {
         put32(q, 0);
         if (!command(NVM_DONE, q, 4) || !waitFor(3000, [] { drain(); return g_initDone; })) return silent;
         if ((why = readNew())) return why;
+        ownAddress();
         if (!antennas() || !bluetooth() || !latency()) return silent;
         if (has(g_can, CAN_DQA)) { put32(q, 0); if (!command(DQA, q, 4)) return silent; }
         return commonEnd() ? nullptr : silent;
@@ -1205,6 +1213,7 @@ const char* bringUp() {
     if (!g_first.n || !runImage(g_first)) return silent;
     if (g_card->family == 7 && !bluetooth()) return silent;
     if ((why = readCard())) return why;
+    ownAddress();
     if (!fifoTimes(false) || !antennas() || !phyConfig(g_first)) return silent;
     if (!waitFor(4000, [] { drain(); return g_initDone && g_calibrations; })) return "it did not calibrate its radio";
     // Second round: the real firmware, with the results of the first.

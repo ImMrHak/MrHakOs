@@ -138,9 +138,11 @@ static int sysIdentity(int argc, char** argv) {
     spoofFormatMac(p.mac, mac, sizeof(mac));
     out(getSpoofMode() == SPOOF_MODE_PERMANENT
             ? "Stored on disk, so this exact identity comes back on every boot.\n"
-            : "Made up by itself at every start. The whole system shows this one, never the real one.\n");
+            : "Made up by itself at every start. MrHakOS and what runs in it show this one; the parts of the PC stay as they are.\n");
     outLabel("Lifetime"); out("%s\n", getSpoofMode() == SPOOF_MODE_PERMANENT ? "permanent (stored on the disk)" : "new at every start");
-    outLabel("Network card"); out("%s (what the network sees)\n", mac);
+    char now[18];
+    spoofFormatMac(g_net->getInfo().mac, now, sizeof(now)); // what is really on the wire or in the air
+    outLabel("Network card"); if (!g_net->getInfo().rtl8139Present || !strcmp(now, mac)) out("%s (what the network sees)\n", mac); else out("%s is what the network sees now, not %s\n", now, mac);
     outLabel("Computer"); out("%s %s, serial %s\n", p.manufacturer, p.product, p.serial);
     outLabel("UUID"); out("%s\n", p.uuid);
     outLabel("Firmware"); out("%s %s (%s)\n", p.biosVendor, p.biosVersion, p.biosDate);

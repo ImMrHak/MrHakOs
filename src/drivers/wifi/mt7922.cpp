@@ -4,6 +4,7 @@
 #include <heap.hpp>
 #include <interrupts.hpp>
 #include <serial.hpp>
+#include <spoof.hpp>
 #include <string.hpp>
 #include <text.hpp>
 
@@ -451,8 +452,7 @@ static const char* bringUp(uint16_t device) {
     static const char odd[] = "the firmware gave an unexpected answer";
     if (!command(0x8A | CE | WAIT, 0, nullptr, 0)) return odd; // what it can do
     // As with the wired card, the real address never goes on the air.
-    rng_bytes(g_mac, 6);
-    g_mac[0] = static_cast<uint8_t>((g_mac[0] & 0xFC) | 2);
+    memcpy(g_mac, getSpoofProfile().mac, 6); // the same made-up one that `sys identity` shows
 
     uint8_t q[328] = {};
     static const char awake[] = "KeepFullPwr 1";

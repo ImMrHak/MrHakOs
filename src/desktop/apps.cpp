@@ -1,3 +1,4 @@
+#include <wireless.hpp>
 #include <bluetooth.hpp>
 #include <keep.hpp>
 #include <power.hpp>
@@ -260,6 +261,7 @@ static void privacy() {
     static const char* const WAY[] = {"Through Tor", "Normal"};
     const int way = choice("The browser opens", WAY, 2, g_browserWay == 2 ? 1 : 0);
     if (way >= 0) g_browserWay = way + 1;
+    if (toggle("Made-up Wi-Fi address", "Off: networks see the one from the factory. Counts from the next start", !g_wifiReal)) g_wifiReal = !g_wifiReal;
     static const char* const KEEP[] = {"New at every start", "Always this one"};
     int k = choice("Identity of this computer", KEEP, 2, getSpoofMode() == SPOOF_MODE_PERMANENT);
     if (k == 0) spoofSetTemporary();

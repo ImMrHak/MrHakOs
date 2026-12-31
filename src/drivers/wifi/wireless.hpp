@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <pci.hpp>
 
+extern bool g_wifiReal;                 // a setting: Intel cards use the address of the factory, for networks that only let known ones in
+
 // Maximum number of wireless controllers the scanner will report in one pass.
 static const uint8_t WIRELESS_MAX_DEVICES = 4;
 

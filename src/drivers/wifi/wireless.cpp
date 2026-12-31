@@ -12,6 +12,7 @@
 #include <network.hpp>
 #include <serial.hpp>
 
+bool g_wifiReal = false;
 // Static driver instances (no heap allocator available).
 static Ath9kDriver gAth9kDriver;
 static RtlwifiDriver gRtlwifiDriver;
