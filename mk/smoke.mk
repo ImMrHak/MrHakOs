@@ -142,5 +142,6 @@ smoke64-net: all64
 test: all64 all32
 	@python3 tests/run.py
 	@sh tests/bluetooth/keys.sh
+	@sh tests/touchpad/gestures.sh
 check-docs:
 	@python3 tests/check_docs.py

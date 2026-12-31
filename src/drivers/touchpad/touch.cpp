@@ -12,12 +12,12 @@ const char* g_touchName = nullptr;
 // ---------------------------------------------------------------------------
 // Fingers to gestures
 //
-//   one finger       moves the pointer; a tap is a click, a tap and then holding drags, also when the finger is put down anew
+//   one finger       moves the pointer; a tap is a click, a tap and then holding drags; at the edge of the pad the finger may be put down anew
 //   two fingers      scroll; a tap is a right click; sideways: back and forward; apart and together: larger, smaller
 //   three or four    sideways: the list of windows; up: the same, it stays; down: the empty desktop; a tap is the middle button
 // ---------------------------------------------------------------------------
 enum Mode { M_NEW, M_MOVE, M_SCROLL, M_PINCH, M_LIST, M_DONE };
-static const int DROP_MS = 300;         // a drag goes on when the finger is back by then
+static const int DROP_MS = 300, BOUNCE_MS = 60, EDGE = 700; // a drag goes on when the finger is back by then: at the edge of the pad, and anywhere, as pads lose a finger for a moment
 static const int TAP_MOVE = 150, TAP_MS = 220, AGAIN_MS = 260, SCROLL_STEP = 330, SWIPE = 1100, PINCH_STEP = 700, LIST_STEP = 1300;
 static Fingers g_last;
 static Mode g_mode = M_NEW;
@@ -43,20 +43,30 @@ static void scrollBy(int way) { // the way of the fingers down the pad
     deskScroll(g_touchNatural ? ticks : -ticks);
 }
 static uint32_t g_dropMs = 0;            // lifted while dragging
+static int g_dropWait = 0;               // how long the finger may stay away
 static void dropped() { g_dropMs = 0; if (g_dragging) { g_dragging = false; buttons(0); } }
 static void lifted(uint32_t now) {
     if (g_mode == M_LIST) deskKey(DESK_SWITCHED);
-    if (g_dragging) { g_dropMs = now | 1; return; } // not yet: at the edge of the pad the finger goes back and drags on
+    if (g_dragging) {
+        const Finger& at = g_last.at[0];
+        const bool edge = at.x < EDGE || at.y < EDGE || at.x > g_last.w - EDGE || at.y > g_last.h - EDGE;
+        g_dropMs = now | 1; g_dropWait = edge && g_way >= TAP_MOVE ? DROP_MS : BOUNCE_MS;
+        return;
+    }
     const bool quick = now - g_downMs <= static_cast<uint32_t>(TAP_MS) && g_way < TAP_MOVE;
     if (g_mode == M_SCROLL && size(g_speed) > 4000 && now - g_frameMs < 60) { g_glide = g_speed; g_glideMs = now; } // it goes on by itself
     if (!g_touchTap || !g_mayTap || g_pressed || !quick || g_most > 3) return;
     const int which = g_most == 1 ? 1 : g_most == 2 ? 2 : 4;
     deskMouse(0, 0, which, 0);
     deskMouse(0, 0, 0, 0);
-    g_tapMs = which == 1 ? now | 1 : 0;
+    g_tapMs = which == 1 && !g_tapMs ? now | 1 : 0; // the second tap ends it: what follows a double click is a new touch
 }
 void touchMoved(const Fingers& f) {
     const uint32_t now = timerMillis();
+    if (f.count == 1 && g_last.count == 1) { // did the pad forget to say that the finger left?
+        const int far = size(f.at[0].x - g_last.at[0].x) + size(f.at[0].y - g_last.at[0].y);
+        if (f.at[0].id != g_last.at[0].id || (now - g_frameMs > 150 && far > 800)) { Fingers none = f; none.count = 0; none.left = none.right = false; touchMoved(none); dropped(); }
+    }
     const int n = f.count, was = g_last.count;
     if (n && !was) { // a new touch
         g_downMs = g_changeMs = now;
@@ -64,6 +74,7 @@ void touchMoved(const Fingers& f) {
         g_restX = g_restY = 0;
         g_mode = M_NEW;
         g_pressed = false;
+        if (g_tapMs && now - g_tapMs >= static_cast<uint32_t>(AGAIN_MS)) g_tapMs = 0; // that tap is long over
         g_mayTap = !g_glide && now - keyTyped() > 400;      // stopping a page is no click, nor is the hand while typing
         g_glide = 0;
         if (g_dropMs) { g_dropMs = 0; g_tapMs = 0; if (n == 1) g_mode = M_MOVE; else dropped(); }
@@ -144,7 +155,7 @@ void touchMoved(const Fingers& f) {
 }
 void touchTick() {
     const uint32_t now = timerMillis();
-    if (g_dropMs && static_cast<int>(now - g_dropMs) > DROP_MS) dropped();
+    if (g_dropMs && static_cast<int>(now - g_dropMs) > g_dropWait) dropped();
     if (g_glide && now - g_glideMs >= 15) {
         int ms = static_cast<int>(now - g_glideMs);
         if (ms > 60) ms = 60;

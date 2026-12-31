@@ -80,8 +80,8 @@ static char* g_clip = nullptr;
 bool deskActive() { return g_active; }
 bool deskFull() { return g_full; }
 static void event(uint8_t kind, int value) {
-    uint8_t next = static_cast<uint8_t>((g_eventIn + 1) & 63);
-    if (next == g_eventOut) return;
+    const uint8_t next = static_cast<uint8_t>((g_eventIn + 1) & 63), used = static_cast<uint8_t>((g_eventIn - g_eventOut) & 63);
+    if (next == g_eventOut || (used > 47 && (kind == E_WHEEL || kind == E_KEY))) return; // the last places are for buttons
     volatile Event& e = g_events[g_eventIn];
     e.kind = kind; e.value = static_cast<uint8_t>(value);
     e.x = static_cast<int16_t>(g_mouseX); e.y = static_cast<int16_t>(g_mouseY);
@@ -3246,17 +3246,19 @@ static void deskTask(void*) {
         drag();
         holding();
         hover();
+        static bool held = false;       // the left button, as far as the windows know
         while (g_eventOut != g_eventIn) {
             volatile Event& at = g_events[g_eventOut];
             uint8_t kind = at.kind;
             int value = at.value, x = at.x, y = at.y;
             g_eventOut = static_cast<uint8_t>((g_eventOut + 1) & 63);
-            if (kind == E_PRESS) press(value, x, y);
-            else if (kind == E_RELEASE) release(value, x, y);
+            if (kind == E_PRESS) { if (!value) held = true; press(value, x, y); }
+            else if (kind == E_RELEASE) { if (!value) held = false; release(value, x, y); }
             else if (g_locked) continue;
             else if (kind == E_WHEEL) wheel(value - 128, x, y);
             else deskKeyPressed(value);
         }
+        if (held && !(g_buttons & 1)) { held = false; release(0, g_mouseX, g_mouseY); } // that it was let go got lost
         if (g_menu.on && V->pointerOn) {
             static int px = 0, py = 0;
             int i = menuAt(g_mouseX, g_mouseY);
