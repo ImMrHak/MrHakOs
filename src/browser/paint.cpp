@@ -1,4 +1,5 @@
 #include <page.hpp>
+#include <letters.hpp>
 #include <string.hpp>
 #include <text.hpp>
 
@@ -32,7 +33,7 @@ static const OutlineGlyph* glyphOf(const Font& f, uint32_t c) {
     if (quick) *quick = 0xFFFF;
     return nullptr;
 }
-static bool isInvisible(uint32_t c) { return (c >= 0xE000 && c <= 0xF8FF) || c >= 0xF0000 || /* signs of fonts that are never loaded */ c == 0xAD || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || c == 0x2060 || (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0x300 && c <= 0x36F) || c < 32 || c == 127; }
+static bool isInvisible(uint32_t c) { return c == 0x20E3 || (c >= 0xE000 && c <= 0xF8FF) || (c >= 0xF0000 && c < 0x200000) || /* signs of fonts that are never loaded */ c == 0xAD || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || c == 0x2060 || (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0x300 && c <= 0x36F) || c < 32 || c == 127; }
 static int advanceOf(const Font& f, uint32_t c, int size, const OutlineGlyph** g) { // in 1/256 pixel
     *g = nullptr;
     if (isInvisible(c)) return 0;
@@ -42,6 +43,7 @@ static int advanceOf(const Font& f, uint32_t c, int size, const OutlineGlyph** g
         static const uint16_t ALIKE[][2] = {{0x276E, 0x2039}, {0x276F, 0x203A}, {0x2770, 0x2039}, {0x2771, 0x203A}, {0x2715, 0xD7}, {0x2716, 0xD7}, {0x2A2F, 0xD7}, {0x2795, '+'}, {0x2796, 0x2013}, {0x2011, '-'}, {0x2012, 0x2013}, {0x2015, 0x2014}, {0x2024, '.'}, {0x22C5, 0xB7}, {0x2219, 0xB7}, {0x30FB, 0xB7}, {0x2215, '/'}, {0x2044, '/'}, {0x2216, '\\'}, {0x2223, '|'}, {0x2758, '|'}, {0xFF5C, '|'}};
         for (const uint16_t* k : ALIKE) if (k[0] == c) *g = glyphOf(f, k[1]);
     }
+    if (!*g && c > 0x2000) if (const int wide = letterAdvance(c); wide >= 0) return wide * size;
     return *g ? (*g)->advance * size / 16 : c >= 0x1100 ? size * 256 : size * 150; // a frame for letters we do not have
 }
 
@@ -51,6 +53,20 @@ struct Walk {
     bool pre, blank = false;
     int column = 0, tab = 0;
     Walk(const char* text, size_t n, bool keep) : t(text), end(text + n), pre(keep) {}
+    // Several signs that make one picture: flags, colours of skin, and people who do something.
+    void follow(uint32_t* k) {
+        const char* q = t;
+        uint32_t n = nextChar(q, end);
+        if (*k < 0x1F1E6) { if (n == 0xFE0F && hasPicture(*k)) { *k = inColour(*k); t = q; } return; }
+        if (isFlagHalf(*k)) { if (isFlagHalf(n)) { *k = flagOf(*k, n); t = q; } return; }
+        for (;;) {
+            if ((n >= 0x1F3FB && n <= 0x1F3FF) || n == 0xFE0F) t = q;
+            else if (n == 0x200D && q < end) { nextChar(q, end); t = q; }
+            else return;
+            if (t >= end) return;
+            n = nextChar(q, end);
+        }
+    }
     bool next(uint32_t* c) {
         if (tab) { tab--; *c = ' '; return true; }
         while (t < end) {
@@ -63,6 +79,7 @@ struct Walk {
             }
             blank = false;
             column++;
+            if (k >= 0x203C && t < end) follow(&k);
             *c = k;
             return true;
         }
@@ -238,7 +255,7 @@ static int number(const uint8_t*& d) {
     return static_cast<int>(v >> 1) ^ -static_cast<int>(v & 1);
 }
 
-struct Glyph { uint32_t code; uint16_t size; uint8_t face, part; int16_t x, y; uint16_t w, h; uint8_t* cov; }; // x, y: from the pen to the corner
+struct Glyph { uint32_t code; uint16_t size; uint8_t face, part; int16_t x, y; uint16_t w, h; uint8_t* cov; uint32_t* rgba; }; // x, y: from the pen to the corner
 static const int SLOTS = 4096, CACHE = 3 << 20;
 static Glyph* g_glyphs = nullptr;
 static int g_cached = 0;
@@ -246,7 +263,7 @@ static int32_t* g_cells = nullptr;
 static int g_cellCount = 0;
 
 void paintRelease() {
-    if (g_glyphs) for (int i = 0; i < SLOTS; i++) kfree(g_glyphs[i].cov);
+    if (g_glyphs) for (int i = 0; i < SLOTS; i++) { kfree(g_glyphs[i].cov); kfree(g_glyphs[i].rgba); }
     kfree(g_glyphs);
     kfree(g_cells);
     g_glyphs = nullptr;
@@ -263,12 +280,19 @@ static const Glyph* rendered(const Font& f, const OutlineGlyph* o, uint32_t code
     uint32_t key = code ? code : 1;
     Glyph* g = &g_glyphs[(key * 31 + static_cast<uint32_t>(size) * 977 + static_cast<uint32_t>(face) * 331 + static_cast<uint32_t>(part) * 1531) % SLOTS];
     if (g->code == key && g->size == size && g->face == face && g->part == part) return g;
-    g_cached -= g->w * g->h;
-    kfree(g->cov);
+    g_cached -= g->w * g->h * (g->rgba ? 4 : 1);
+    kfree(g->cov); kfree(g->rgba);
     memset(g, 0, sizeof(*g));
-    if (g_cached > CACHE) { for (int i = 0; i < SLOTS; i++) kfree(g_glyphs[i].cov); memset(g_glyphs, 0, sizeof(Glyph) * SLOTS); g_cached = 0; }
+    if (g_cached > CACHE) { for (int i = 0; i < SLOTS; i++) { kfree(g_glyphs[i].cov); kfree(g_glyphs[i].rgba); } memset(g_glyphs, 0, sizeof(Glyph) * SLOTS); g_cached = 0; }
     g->code = key; g->size = static_cast<uint16_t>(size); g->face = static_cast<uint8_t>(face); g->part = static_cast<uint8_t>(part);
 
+    if (!o && code > 0x2000) if (uint32_t* px = letterPicture(code, size * 9 / 8)) { // in colours of its own
+        g->rgba = px;
+        g->x = static_cast<int16_t>(size / 16); g->y = static_cast<int16_t>(-size * 15 / 16);
+        g->w = g->h = static_cast<uint16_t>(size * 9 / 8);
+        g_cached += g->w * g->h * 4;
+        return g;
+    }
     int up = size + size / 4 + 2, h = up + size / 2 + 2, left = size / 3 + 2, w = left + (o ? o->advance * size / 4096 : size) + size / 2 + 4;
     int cells = w * h;
     if (cells > g_cellCount) {
@@ -281,7 +305,30 @@ static const Glyph* rendered(const Font& f, const OutlineGlyph* o, uint32_t code
     Raster r = {g_cells, g_cells + cells, w, h};
     auto px = [&](int x, int y) { return left * 256 + part * 64 + (x * size + (face & F_ITALIC ? y * size / 5 : 0)) / 2; };
     auto py = [&](int y) { return up * 256 - y * size / 2; };
-    if (o) {
+    auto trace = [&r](int n, const int* xs, const int* ys, const bool* on) { // one closed line
+        int sx, sy, first = 0;
+        if (on[0]) { sx = xs[0]; sy = ys[0]; first = 1; }
+        else if (on[n - 1]) { sx = xs[n - 1]; sy = ys[n - 1]; }
+        else { sx = (xs[0] + xs[n - 1]) / 2; sy = (ys[0] + ys[n - 1]) / 2; }
+        int ax = sx, ay = sy, cx = 0, cy = 0;
+        bool bent = false;
+        for (int i = first; i < n; i++) {
+            if (on[i]) { if (bent) r.curve(ax, ay, cx, cy, xs[i], ys[i]); else r.line(ax, ay, xs[i], ys[i]); ax = xs[i]; ay = ys[i]; bent = false; continue; }
+            if (bent) { int mx = (cx + xs[i]) / 2, my = (cy + ys[i]) / 2; r.curve(ax, ay, cx, cy, mx, my); ax = mx; ay = my; }
+            cx = xs[i]; cy = ys[i]; bent = true;
+        }
+        if (bent) r.curve(ax, ay, cx, cy, sx, sy); else r.line(ax, ay, sx, sy);
+    };
+    struct Far { decltype(trace)* draw; int left, up, size, lean; } far = {&trace, left * 256 + part * 64, up * 256, size, face & F_ITALIC ? 1 : 0};
+    auto contour = [](void* to, int n, const int* x, const int* y, const bool* on) {
+        const Far& q = *static_cast<Far*>(to);
+        static int xs[1024], ys[1024];
+        if (n < 2 || n > 1024) return;
+        for (int i = 0; i < n; i++) { xs[i] = q.left + x[i] * q.size + (q.lean ? y[i] * q.size / 5 : 0); ys[i] = q.up - y[i] * q.size; }
+        (*q.draw)(n, xs, ys, on);
+    };
+    if (!o && code > 0x2000 && letterOutline(code, contour, &far)) {}
+    else if (o) {
         const uint8_t* d = f.data + o->offset;
         int x = 0, y = 0;
         for (int contours = *d++; contours > 0; contours--) {
@@ -296,18 +343,7 @@ static const Glyph* rendered(const Font& f, const OutlineGlyph* o, uint32_t code
                 xs[i] = px(x, y); ys[i] = py(y);
             }
             if (n < 2) continue;
-            int sx, sy, first = 0;
-            if (on[0]) { sx = xs[0]; sy = ys[0]; first = 1; }
-            else if (on[n - 1]) { sx = xs[n - 1]; sy = ys[n - 1]; }
-            else { sx = (xs[0] + xs[n - 1]) / 2; sy = (ys[0] + ys[n - 1]) / 2; }
-            int ax = sx, ay = sy, cx = 0, cy = 0;
-            bool bent = false;
-            for (int i = first; i < n; i++) {
-                if (on[i]) { if (bent) r.curve(ax, ay, cx, cy, xs[i], ys[i]); else r.line(ax, ay, xs[i], ys[i]); ax = xs[i]; ay = ys[i]; bent = false; continue; }
-                if (bent) { int mx = (cx + xs[i]) / 2, my = (cy + ys[i]) / 2; r.curve(ax, ay, cx, cy, mx, my); ax = mx; ay = my; }
-                cx = xs[i]; cy = ys[i]; bent = true;
-            }
-            if (bent) r.curve(ax, ay, cx, cy, sx, sy); else r.line(ax, ay, sx, sy);
+            trace(n, xs, ys, on);
         }
     } else { // a small frame
         int s = size * 256, x0 = left * 256 + s / 12, x1 = x0 + (code >= 0x1100 ? s * 10 / 12 : s * 5 / 12), y0 = up * 256 - s * 3 / 4, y1 = up * 256, t = s / 14;
@@ -327,7 +363,7 @@ static const Glyph* rendered(const Font& f, const OutlineGlyph* o, uint32_t code
             if (r.cover[i]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; y1 = y; }
         }
     }
-    int fat = face & F_BOLD && face & F_MONO ? size * 256 / 16 : 0; // there is no bold cut of these letters
+    int fat = face & F_BOLD && (face & F_MONO || !o) ? size * 256 / 16 : 0; // there is no bold cut of these letters
     if (x1 >= 0 && fat) x1 = x1 + 1 + fat / 256 < w ? x1 + 1 + fat / 256 : w - 1;
     if (x1 < 0) return g;
     g->x = static_cast<int16_t>(x0 - left); g->y = static_cast<int16_t>(y0 - up);
@@ -462,6 +498,14 @@ void drawText(Surface& s, const Clip& bounds, int x, int base, const char* t, si
         if ((at >> 8) - size > c.x1) break;
         at += 32;
         const Glyph* g = rendered(homeOf(f, o), o, k, size, face, static_cast<int>(at >> 6 & 3));
+        if (g && g->rgba) {
+            const int gx = static_cast<int>(at >> 8) + g->x, gy = base + g->y;
+            for (int j = gy < c.y0 ? c.y0 - gy : 0; j < g->h && gy + j < c.y1; j++) for (int i = gx < c.x0 ? c.x0 - gx : 0; i < g->w && gx + i < c.x1; i++) {
+                const uint32_t v = g->rgba[j * g->w + i], a = v >> 24;
+                uint32_t& p = s.px[static_cast<size_t>(gy + j) * static_cast<size_t>(s.stride) + static_cast<size_t>(gx + i)];
+                if (a) p = mixed(p, v & 0xFFFFFF, (a + (a >> 7)) * part >> 8);
+            }
+        }
         if (!g || !g->cov) continue;
         int gx = static_cast<int>(at >> 8) + g->x, gy = base + g->y;
         int x0 = gx < c.x0 ? c.x0 - gx : 0, x1 = gx + g->w > c.x1 ? c.x1 - gx : g->w;

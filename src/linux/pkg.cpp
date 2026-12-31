@@ -67,6 +67,7 @@ static void showProgress(uint32_t got, uint32_t total) {
     if (total) out("\r%s  %u of %u MB (%u%%)\033[K", g_label, got >> 20, total >> 20, static_cast<uint32_t>(static_cast<uint64_t>(got) * 100 / total));
     else out("\r%s  %u MB\033[K", g_label, got >> 20);
 }
+static Mutex g_pkgLock;                 // the lists and the session belong to one at a time
 static WebSession* g_session = nullptr;
 static bool fetch(const char* path, Buffer& to, uint32_t most, bool show) {
     char url[512], base[256];
@@ -291,15 +292,12 @@ static void base64Of(const uint8_t* d, char* to) { // of 20 bytes
     for (int i = 0; i < 20; i += 3) { uint32_t v = static_cast<uint32_t>(d[i]) << 16 | (i + 1 < 20 ? d[i + 1] << 8 : 0) | (i + 2 < 20 ? d[i + 2] : 0); *to++ = L[v >> 18]; *to++ = L[v >> 12 & 63]; *to++ = i + 1 < 20 ? L[v >> 6 & 63] : '='; *to++ = i + 2 < 20 ? L[v & 63] : '='; }
     *to = '\0';
 }
-static bool installOne(Pkg* p, int at, int all) {
-    char name[96], version[64], path[256], label[256];
-    copyText(name, p->nameLen < 95 ? p->nameLen + 1 : 96, p->name);
-    copyText(version, p->versionLen < 63 ? p->versionLen + 1 : 64, p->version);
+// The package as it came, checked: its files, unpacked from gzip but still one tar.
+static bool filesOf(Pkg* p, const char* name, const char* version, const char* label, Buffer& files);
+static bool filesOf(Pkg* p, const char* name, const char* version, const char* label, Buffer& files) {
+    char path[256];
     formatText(path, sizeof(path), "%s/x86_64/%s-%s.apk", PARTS[p->part], name, version);
-    formatText(label, sizeof(label), "(%d/%d) %s %s", at, all, name, version);
-    g_label = label;
-    if (outIsTerminal()) out("\r%s\033[K", label);
-    Buffer got, info, files;
+    Buffer got, info;
     if (!fetch(path, got, 512u << 20, true)) return false;
     const uint8_t* d = reinterpret_cast<const uint8_t*>(got.data);
     Buffer sig;
@@ -326,6 +324,19 @@ static bool installOne(Pkg* p, int at, int all) {
     if (size && size < 1u << 30) { files.data = static_cast<char*>(kmallocAny(static_cast<size_t>(size) + 1024)); if (files.data) files.cap = static_cast<size_t>(size) + 1024; }
     while (ok && pos < got.len) { size_t n = gunzipPart(d + pos, got.len - pos, files, 1u << 30); if (!n) ok = false; pos += n; }
     got.release();
+    if (!ok) { files.release(); err("\r\033[Kpkg: %s: not enough memory to unpack it\n", name); }
+    return ok;
+}
+static bool installOne(Pkg* p, int at, int all) {
+    char name[96], version[64], label[256];
+    copyText(name, p->nameLen < 95 ? p->nameLen + 1 : 96, p->name);
+    copyText(version, p->versionLen < 63 ? p->versionLen + 1 : 64, p->version);
+    formatText(label, sizeof(label), "(%d/%d) %s %s", at, all, name, version);
+    g_label = label;
+    if (outIsTerminal()) out("\r%s\033[K", label);
+    Buffer files;
+    if (!filesOf(p, name, version, label, files)) return false;
+    bool ok = true;
     Buffer names;
     if (ok) ok = unpack(reinterpret_cast<const uint8_t*>(files.data), files.len, names);
     files.release();
@@ -357,6 +368,38 @@ static bool installOne(Pkg* p, int at, int all) {
     p->in = true;
     out(outIsTerminal() ? "\r%s\033[K\n" : "%s\n", label);
     return true;
+}
+// One file of a package, without installing it. For the system itself.
+bool pkgFile(const char* package, const char* file, Buffer& out) {
+    Locked lock(g_pkgLock);
+    if (!lock.ok) return false;
+    const bool had = g_all != nullptr;
+    WebSession* const was = g_session;
+    g_session = webSessionCreate();    // of its own: it may go through Tor
+    bool found = false;
+    if (loadLists(false)) if (Pkg* p = findPkg(package, static_cast<uint32_t>(strlen(package)))) {
+        char name[96], version[64];
+        copyText(name, p->nameLen < 95 ? p->nameLen + 1 : 96, p->name);
+        copyText(version, p->versionLen < 63 ? p->versionLen + 1 : 64, p->version);
+        Buffer files;
+        files.limit = 64u << 20;
+        TarItem* t = new TarItem;
+        size_t at = 0;
+        if (t && filesOf(p, name, version, name, files)) while (!found && nextItem(reinterpret_cast<const uint8_t*>(files.data), files.len, &at, t)) if (!strcmp(t->path, file) && t->size) {
+            out.data = static_cast<char*>(kmallocAny(t->size + 1));
+            if (!out.data) break;
+            memcpy(out.data, t->data, t->size);
+            out.data[t->size] = '\0';
+            out.len = t->size; out.cap = t->size + 1;
+            found = true;
+        }
+        delete t;
+        files.release();
+    }
+    webSessionFree(g_session);
+    g_session = was;
+    if (!had) forgetLists();
+    return found;
 }
 static const char* realName(const char* n) { // what people call it here and elsewhere
     static const char* const OTHER[][2] = {{"python", "python3"}, {"c++", "g++"}, {"cc", "gcc"}, {"pip", "py3-pip"}, {"pip3", "py3-pip"}, {"rustc", "rust"}, {"node", "nodejs"}, {"java", "openjdk21"}, {"ruby", "ruby"}, {"build-essential", "build-base"}};
@@ -465,7 +508,8 @@ int cmdPkg(int argc, char** argv) {
     return 1;
 #else
     static const SubCommand SUB[] = {{"install", install, false}, {"add", install, false}, {"remove", removeSome, false}, {"del", removeSome, false}, {"search", search, false}, {"list", list, false}, {"update", refresh, false}, {nullptr, nullptr, false}};
-    return runSubCommand(SUB, argc, argv);
+    Locked lock(g_pkgLock);
+    return lock.ok ? runSubCommand(SUB, argc, argv) : 1;
 #endif
 }
 const char* pkgHint(const char* command) {

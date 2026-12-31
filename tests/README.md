@@ -7,6 +7,7 @@
 | `tests/bluetooth/pair.py` | pairs simulated keyboards and mice, honest and dishonest ones | python-cryptography, QEMU with usbredir |
 | `tests/bluetooth/keys.sh` | the examples of the Bluetooth specification, and damaged descriptions of reports | clang |
 | `tests/kernel/heap.sh` | the heap of the kernel with random work | clang |
+| `tests/fonts/letters.sh EAST.ttf EMOJI.ttf` | the reader of fonts with thousands of damaged ones | clang, the two fonts |
 | `tests/cores/threads.sh IMAGE 4` | a program with many threads on several cores | KVM, a C compiler |
 | `tests/touchpad/gestures.sh` | taps, double taps, holding and dragging with simulated fingers | clang |
 | `tests/touchpad/run.sh` | the touchpad driver against a model of the hardware | clang, iasl |

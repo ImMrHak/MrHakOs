@@ -397,9 +397,11 @@ Video is H.264 with AAC sound, in MP4, also when a page delivers it in pieces.
 
 What it cannot do:
 
+**Chinese, Japanese, Korean and emoji.** These letters are too many to lie in the system. The first page that has some makes the system ask; if you agree, it fetches two fonts (about 15 MB, signed by Alpine Linux, through Tor if the tab uses Tor). They stay until you switch off, or for good if you [keep your files](#keep-your-files).
+
 - YouTube finds and plays films, but stops them after about 40 seconds, because it wants proof of a browser it knows. Other sites with such checks may refuse as well
 - VP9, AV1, HEVC, Opus and copy-protected video; WebGL, service workers; WebAssembly works, but without its extensions for SIMD, threads and exceptions; scripts cannot read back what they drew on a canvas, which keeps sites from recognizing the computer by it. What pages keep in IndexedDB is gone when the page closes
-- Chinese, Japanese and Korean letters, emoji, and fonts that pages bring with them
+- Fonts that pages bring with them, and emoji of several people at once (you see the first one)
 - YouTube turns most Tor addresses away; the browser says so and offers a direct connection. Twitch shows channels but not its home page, and eBay and the New York Times turn the browser away
 - Onion sites that need a key
 

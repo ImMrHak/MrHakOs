@@ -794,7 +794,7 @@ static void drawDialog() {
     for (int k = 0; k <= (g_ask.yes ? 1 : 0); k++) {
         Rect b = askButton(k);
         bool hot = g_spot == S_NO + k;
-        if (k) box(b, 8 * U, hot ? RED_HOT : RED); else { box(b, 8 * U, EDGE); box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 7 * U, hot ? HOT : PANEL); }
+        if (k) { const bool bad = g_ask.act != ACT_LETTERS; box(b, 8 * U, bad ? hot ? RED_HOT : RED : hot ? PICK_HOT : PICK); } else { box(b, 8 * U, EDGE); box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 7 * U, hot ? HOT : PANEL); }
         center(k ? g_ask.yes : g_ask.yes ? "Cancel" : "Close", b.x + b.w / 2, baseIn(b.y, b.h), k ? WHITE : TEXT);
     }
 }
@@ -1671,6 +1671,23 @@ void deskLeaveTor(const char* url) {
     char* t = static_cast<char*>(kmallocAny(strlen(url) + 1));
     if (t) { memcpy(t, url, strlen(url) + 1); g_leaveAsked = false; g_leaveTor = t; }
 }
+static bool g_lettersWanted = false;
+void deskAskLetters() { g_lettersWanted = true; }
+static void lettersQuestion() {
+    if (!g_lettersWanted || g_asking || g_locked || g_full) return;
+    g_lettersWanted = false;
+    Dialog d;
+    memset(&d, 0, sizeof(d));
+    copyText(d.title, sizeof(d.title), "Get more letters?");
+    copyText(d.text[0][0], 96, "This page has emoji, or Chinese, Japanese or Korean letters.");
+    copyText(d.text[1][0], 96, "The system can fetch them now, about 15 MB, from Alpine Linux.");
+    copyText(d.text[2][0], 96, "Until then you see small frames.");
+    d.lines = 3;
+    d.yes = "Get them";
+    d.act = ACT_LETTERS;
+    d.icon = I_TEXT;
+    openDialog(d);
+}
 static void leaveTorAsk() {
     if (!g_leaveTor || g_leaveAsked || g_asking || g_locked) return;
     Dialog d;
@@ -1930,6 +1947,7 @@ void ui::openDialog(const Dialog& d) {
 static void closeDialog(bool yes) {
     moving([] { g_asking = false; g_spot = S_NONE; keysNow(); paintAll(); }, 120);
     if (g_ask.act == ACT_LEAVE_TOR && g_leaveTor) { if (yes) deskBrowser(g_leaveTor, true); memset(g_leaveTor, 0, strlen(g_leaveTor)); kfree(g_leaveTor); g_leaveTor = nullptr; g_ask.act = 0; return; }
+    if (g_ask.act == ACT_LETTERS) { g_ask.act = 0; if (yes) lettersGet(); return; }
     if (yes && g_ask.yes) { if (g_ask.act == ACT_END) endChosen(); else fileAct(g_ask.act); }
 }
 
@@ -3388,6 +3406,7 @@ static void deskTask(void*) {
         keys();
         wantedTab();
         leaveTorAsk();
+        lettersQuestion();
         clearInterruptRequest();
         clearUp();
         cpuRelax();

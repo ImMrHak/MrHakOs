@@ -1,3 +1,4 @@
+#include <letters.hpp>
 #include <privacy.hpp>
 #include <cage.hpp>
 
@@ -34,6 +35,7 @@ static const uint32_t MOVES = 16384;        // bytes at once between the two
 static const int LINES = 64, VOICES = 16, THREADS = 96;
 struct Line { bool used, doomed; int busy; TcpConn* tcp; TorStream* tor; }; // doomed: closed as soon as nobody waits for it
 struct Cage {
+    uint64_t letters[2];        // where the fonts lie in the program; 0: not shown yet
     Task* holder;                           // whose turn it is
     Task* waiting[THREADS];                 // for their turn
     CageNow* now;
@@ -90,6 +92,7 @@ static void refresh(Cage* c) { // what the program can see
     n.online = g_net->getInfo().ipAddress || haveIp6();
     n.full = deskFull(); n.sound = soundHere();
     n.columns = g_termCols;
+    n.letters = lettersVersion();
     if (v) { n.wantW = v->wantW; n.wantH = v->wantH; n.scale = v->scale; n.mouseX = v->mouseX; n.mouseY = v->mouseY; }
     const uint32_t colours[CAGE_COLOURS] = {ui::BAR, ui::TITLE, ui::BODY, ui::SIDE, ui::FIELD, ui::HOT, ui::PANEL, ui::LINE, ui::EDGE, ui::KNOB, ui::STRONG, ui::TEXT, ui::SOFT, ui::FAINT, ui::ACCENT, ui::PICK, ui::PICK_HOT};
     for (int i = 0; i < CAGE_COLOURS; i++) n.colour[i] = colours[i];
@@ -411,6 +414,15 @@ static int64_t answer(Cage* c, Space* s, const Regs* r) {
             return static_cast<int64_t>(t.count | static_cast<uint64_t>(keys) << 32);
         }
         case CAGE_PATH: { TorRelay t[3]; Site site(c, a); memset(static_cast<void*>(t), 0, sizeof(t)); return torModePath(t) && copyOut(s, b, t, sizeof(t)); }
+        case CAGE_LETTERS: { // each one is shown to a program once and then stays
+            const uint8_t* q;
+            size_t n;
+            if (a == ~0ull) { if (!c->text) lettersAskFor(c->tor); return 1; }
+            if (a >= LETTER_FONTS || !lettersData(static_cast<int>(a), &q, &n)) return 0;
+            if (!c->letters[a]) c->letters[a] = spaceLend(s, 0x700000000000ull + (a << 32), q, n);
+            const uint64_t len = n;
+            return c->letters[a] && copyOut(s, b, &len, 8) ? static_cast<int64_t>(c->letters[a]) : 0;
+        }
         case CAGE_FORGET: torModeForget(c->id); return 0;
         case CAGE_VOICE: {
             int k = 0;

@@ -30,7 +30,7 @@ How: [open an issue](https://github.com/ImMrHak/MrHakOs/issues/new) with the mod
 
 - [ ] Pages that look wrong. **Easy** to find, and often small to fix
 - [ ] VP9 and AV1 video
-- [ ] Emoji, Chinese, Japanese and Korean letters
+- [ ] Thai, Indian and other scripts whose letters join; emoji and Chinese in the names of files and tabs
 
 ## System
 

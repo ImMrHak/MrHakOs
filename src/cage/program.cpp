@@ -1,5 +1,6 @@
 // The browser as a program of its own: what browser.cpp and the page engine expect
 // of the kernel, made of the calls in cage.hpp. This runs in the unprivileged mode.
+#include <letters.hpp>
 #include <cage.hpp>
 #include <clock.hpp>
 #include <console.hpp>
@@ -151,6 +152,14 @@ bool deskKey(int key) { return key == DESK_FULL && ask(CAGE_FULL); }
 void deskPaste(bool lines) { ask(CAGE_PASTE, lines); }
 void deskSay(const char* text) { ask(CAGE_SAY, at(text)); }
 void deskBrowser(const char* url, bool) { ask(CAGE_TAB, at(url)); }
+uint32_t lettersVersion() { return g_now->letters; }
+bool lettersData(int font, const uint8_t** d, size_t* n) {
+    uint64_t len = 0;
+    const int64_t p = ask(CAGE_LETTERS, static_cast<uint64_t>(font), at(&len));
+    *d = reinterpret_cast<const uint8_t*>(p); *n = len;
+    return p > 0;
+}
+void lettersAsk() { ask(CAGE_LETTERS, ~0ull); }
 bool cageSwitch(int what, const char* url) { return ask(CAGE_SWITCH, static_cast<uint64_t>(what), at(url)) != 0; }
 int g_browserWay = 0;
 TabView* deskView() { look(); return &g_view; }

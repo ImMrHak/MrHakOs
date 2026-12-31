@@ -18,6 +18,7 @@ address ─► browser.cpp ─► html.cpp ─► css.cpp ─► layout.cpp ─�
 | `css.cpp` | Style sheets, and which rule wins |
 | `layout.cpp` | Boxes to places on the page |
 | `paint.cpp` | Letters, boxes and pictures to pixels |
+| `letters.cpp` | Reads the fonts for Chinese, Japanese, Korean and emoji, which are fetched when a page needs them |
 | `dom.cpp` | What scripts see of a page |
 | `privacy.cpp` | Trackers, adverts, and which address belongs to which site |
 | `wasm.cpp` | WebAssembly |

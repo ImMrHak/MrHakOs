@@ -1,3 +1,4 @@
+#include <letters.hpp>
 #include <dom.hpp>
 #include <aead.hpp>
 #include <clock.hpp>
@@ -1294,6 +1295,7 @@ struct Ui {
     int place, last, jumps, toldScroll, toldW, toldH; // place: in the page's own history
     Elem *over, *pressed;
     Doc* shown;                 // whose it is
+    uint32_t letters;           // the version of the fonts in use
     bool dirty, again, relayout, restyle, quit; // again: the document changed
     uint32_t loadedMs, laidMs;
     int zoom, U, barH, w, h;
@@ -3274,6 +3276,13 @@ static void wheel(Ui& u, int x, int y, int by) {
 static void round(Ui& u) { // what every page does again and again
     u.passMs = timerMillis();
     if (u.hotMs && timerMillis() - u.hotMs > (u.layMs < 40 ? 0 : 90)) { u.hotMs = 0; u.restyle = true; }
+    if (u.letters != lettersVersion()) { // more of them have come
+        u.letters = lettersVersion();
+        for (int i = 0; i < LETTER_FONTS; i++) { const uint8_t* d = nullptr; size_t n = 0; lettersUse(i, lettersData(i, &d, &n) ? d : nullptr, n); }
+        paintRelease();
+        g_lettersMissed = false;
+        u.restyle = u.dirty = true;
+    } else if (g_lettersMissed && !u.parent && u.built) { g_lettersMissed = false; lettersAsk(); }
     refresh(u);
     runScripts(u);
     followScripts(u);

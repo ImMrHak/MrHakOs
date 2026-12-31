@@ -83,7 +83,7 @@ void wholeScreen();                      // the window in front: all of the scre
 void nextWallpaper();
 bool wallpaperFrom(const char* path);
 void aboutThis();
-enum { ACT_END = 900, ACT_LEAVE_TOR };                 // for a dialog: end the task chosen in the task manager
+enum { ACT_END = 900, ACT_LEAVE_TOR, ACT_LETTERS };                 // for a dialog: end the task chosen in the task manager
 int themeCount();
 int themeNow();                         // -1: a picture
 const char* themeName(int i);

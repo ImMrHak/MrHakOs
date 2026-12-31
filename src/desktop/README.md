@@ -16,6 +16,7 @@ The windows, the bar, the folders and the programs that come with the system. Th
 | `jukebox.cpp` | The window for music and films |
 | `shot.cpp` | Screenshots as PNG |
 | `splash.cpp`, `land.cpp` | The boot animation, and the hills in the background |
+| `more_letters.cpp` | Fetches those fonts once, if the user agrees |
 | `motion.cpp` | Pictures on the move |
 | `chime.cpp` | System sounds |
 | `console.hpp` | A tab: its text, keys and task |
