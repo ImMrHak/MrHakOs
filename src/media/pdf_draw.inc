@@ -919,15 +919,36 @@ struct Painter {
     static int jpegParts(const uint8_t* d, size_t n) { for (size_t i = 2; i + 9 < n && d[i] == 0xFF;) { const int m = d[i + 1]; if (m == 0xFF) { i++; continue; } if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) return d[i + 9]; i += 2 + (static_cast<size_t>(d[i + 2]) << 8 | d[i + 3]); } return 0; }
     // The picture, 0xAARRGGBB. stencil: it only says where; then its colour is `rgb`. plain: only its brightness is wanted.
     Picture32* pictureOf(const Obj& o, const Obj* resources, bool stencil, uint32_t rgb, bool plain, int level) {
-        const int iw = intOf(get(f, o, "Width", "W")), ih = intOf(get(f, o, "Height", "H"));
+        int iw = intOf(get(f, o, "Width", "W")), ih = intOf(get(f, o, "Height", "H"));
         if (iw < 1 || ih < 1 || iw > 40000 || ih > 40000 || static_cast<int64_t>(iw) * ih > 120000000) return nullptr;
         const char* format = nullptr;
         Buffer b;
-        if (!unpack(f, o, b, &format, ih)) { b.release(); return nullptr; }
+        if (!unpack(f, o, b, &format, ih, iw)) { b.release(); return nullptr; }
         Picture32* p = nullptr;
-        const uint8_t* d = reinterpret_cast<const uint8_t*>(b.text());
         const Obj& dec = get(f, o, "Decode", "D");
-        Colors* cs = stencil ? plainColors(f, C_GRAY) : colorsOf(f, get(f, o, "ColorSpace", "CS"), resources);
+        const Obj& named = get(f, o, "ColorSpace", "CS");
+        Colors* cs = stencil ? plainColors(f, C_GRAY) : colorsOf(f, named, resources);
+        int stored = 0;                         // bits for each value, if the picture itself says it
+        if (format && same(format, "JPXDecode")) { // it knows its size and often its colours
+            Samples s;
+            if (jpeg2000(reinterpret_cast<const uint8_t*>(b.text()), b.len, cs && cs->kind == C_TABLE, s)) {
+                if (named.kind == NUL || !cs || cs->n > s.n) cs = plainColors(f, s.n < 3 ? C_GRAY : s.n == 4 && s.kind == 12 ? C_CMYK : C_RGB);
+                const size_t many = static_cast<size_t>(s.w) * static_cast<size_t>(s.h);
+                if (s.kind == 18 && s.n >= 3) for (size_t i = 0; i < many; i++) {
+                    uint8_t* q = s.px + i * static_cast<size_t>(s.n);
+                    const F y = q[0], u = static_cast<F>(q[1]) - 128, v = static_cast<F>(q[2]) - 128, c[3] = {y + 1.402f * v, y - 0.344136f * u - 0.714136f * v, y + 1.772f * u};
+                    for (int k = 0; k < 3; k++) q[k] = static_cast<uint8_t>(c[k] < 0 ? 0 : c[k] > 255 ? 255 : c[k] + 0.5f);
+                }
+                const int want = cs ? cs->n : s.n;
+                if (want < s.n) for (size_t i = 0; i < many; i++) for (int k = 0; k < want; k++) s.px[i * static_cast<size_t>(want) + static_cast<size_t>(k)] = s.px[i * static_cast<size_t>(s.n) + static_cast<size_t>(k)]; // what is over is how clear it is
+                b.release();
+                b.data = reinterpret_cast<char*>(s.px); b.len = b.cap = many * static_cast<size_t>(want);
+                iw = s.w; ih = s.h;
+                stored = 8;
+                format = nullptr;
+            }
+        }
+        const uint8_t* d = reinterpret_cast<const uint8_t*>(b.data ? b.data : "");
         if (format && (same(format, "DCTDecode") || same(format, "DCT"))) {
             const char* why = nullptr;
             const int parts = jpegParts(d, b.len);
@@ -951,7 +972,7 @@ struct Painter {
             }
         } else if (format) { f.missing++; }
         else {
-            const int bits = stencil ? 1 : intOf(get(f, o, "BitsPerComponent", "BPC"), 8), n = cs ? cs->n : 0;
+            const int bits = stored ? stored : stencil ? 1 : intOf(get(f, o, "BitsPerComponent", "BPC"), 8), n = cs ? cs->n : 0;
             const size_t row = (static_cast<size_t>(iw) * static_cast<size_t>(n) * static_cast<size_t>(bits) + 7) / 8;
             p = n && cs->kind != C_PATTERN && (bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16) ? static_cast<Picture32*>(kmallocAny(sizeof(Picture32))) : nullptr;
             if (p) { memset(p, 0, sizeof(Picture32)); p->w = p->ownW = iw; p->h = p->ownH = ih; p->px = static_cast<uint32_t*>(kmallocAny(static_cast<size_t>(iw) * static_cast<size_t>(ih) * 4)); if (!p->px) { kfree(p); p = nullptr; } }

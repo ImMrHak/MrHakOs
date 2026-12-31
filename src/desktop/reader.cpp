@@ -565,7 +565,7 @@ void readerDraw(const Rect& c, int hot) {
     if (s && hot - R_LINK < s->links) { const PdfLink& k = s->l[hot - R_LINK]; if (k.url) copyText(say1, sizeof(say1), k.url); else if (k.page >= 0) formatText(say1, sizeof(say1), "To page %d", k.page + 1); }
     else if (g_said[0]) copyText(say1, sizeof(say1), g_said);
     else if (g_hits) formatText(say1, sizeof(say1), "%d of %d on page %d", g_hitNow + 1, g_hits, g_hitPage + 1);
-    else if (missing) copyText(say1, sizeof(say1), "A picture here is in a format that cannot be shown yet (JPEG 2000 or JBIG2)");
+    else if (missing) copyText(say1, sizeof(say1), "A picture here is in a format that cannot be shown yet (a rare kind of JBIG2 or JPEG 2000)");
     if (say1[0]) {
         const int w = least(width(say1) + F * 3 / 2, v.w - F), h = F * 7 / 4;
         const Rect k = {v.x + F / 2, v.y + v.h - h - F / 2, w, h};

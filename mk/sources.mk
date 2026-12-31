@@ -16,7 +16,7 @@ CAGE_ONLY := program decoders
 # The kernel's side of that program. 32-bit systems have no such program.
 ONLY_64 := cage helper
 # In the 32-bit kernel, but on 64-bit systems only in the closed program.
-ONLY_32 := idt browser privacy css layout dom wasm js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data svg webp pdf tune h264 aac player
+ONLY_32 := idt browser privacy css layout dom wasm js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data svg webp pdf jbig2 jpeg2000 tune h264 aac player
 
 # entry comes first: the boot sector looks for the signature at the start.
 OBJS := $(patsubst %,$(BUILD_DIR)/%.o,entry isr $(filter-out $(NOT_KERNEL) $(CAGE_ONLY) $(ONLY_64),$(ALL_NAMES)))
@@ -34,16 +34,16 @@ X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -ffunction-se
 
 # ---- Files with flags of their own ----
 # What mostly waits for people or the network is built for size only.
-SMALL := more_letters letters address cage helper fence jukebox reader shot stick aml power keep settings touch touch_i2c touch_acpi bluetooth gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := jbig2 more_letters letters address cage helper fence jukebox reader shot stick aml power keep settings touch touch_i2c touch_acpi bluetooth gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 # These may use the registers for floating point and vectors; nothing else may, as interrupts do
 # not save them for the kernel. See docs/ARCHITECTURE.md.
-DRAWS := tune svg pdf color motion
+DRAWS := jpeg2000 tune svg pdf color motion
 FILMS := h264 aac
 SCRIPTS := dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data wasm
 # What a page keeps busy, and what draws the desktop.
 QUICK := linux linux_mem css layout js_vm wasm js_text js_regex ui vga desktop splash chime motion erase land
 # What reads data from strangers checks its stack before it returns: see fault.cpp.
-WARY := letters address cage helper tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick touch_acpi bluetooth
+WARY := jbig2 jpeg2000 letters address cage helper tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick touch_acpi bluetooth
 
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
@@ -69,8 +69,8 @@ $(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protect
 # built to lie anywhere, and joined to one piece that cage.cpp carries.
 CAGE_DIR := $(BUILD_DIR)/cage
 CAGE_FILE := $(CAGE_DIR)/browser.pack
-CAGE_NAMES := program decoders pdf browser html css layout dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data wasm svg image webp h264 aac color paint letters tune player privacy web tls x509 revocation aead crypto pubkey address tor_verify text string heap
-CAGE_QUICK := css layout js_vm js_text js_regex wasm paint image webp h264 aac color string heap
+CAGE_NAMES := program decoders pdf jbig2 jpeg2000 browser html css layout dom js_parse js_compile js_vm js_num js_lib js_regex js_text js_async js_data wasm svg image webp h264 aac color paint letters tune player privacy web tls x509 revocation aead crypto pubkey address tor_verify text string heap
+CAGE_QUICK := jbig2 jpeg2000 css layout js_vm js_text js_regex wasm paint image webp h264 aac color string heap
 CAGE_OBJS := $(CAGE_NAMES:%=$(CAGE_DIR)/%.o)
 CAGE_CXXFLAGS := -target x86_64-elf -D__x86_64__ -DCAGE $(COMMON_CXXFLAGS) -fPIE -fvisibility=hidden -ffunction-sections -fdata-sections -fno-math-errno -Wno-new-returns-null -fno-asynchronous-unwind-tables -fstack-protector-strong -mstack-protector-guard=global
 $(filter-out $(CAGE_QUICK:%=$(CAGE_DIR)/%.o),$(CAGE_OBJS)): CAGE_CXXFLAGS += -Oz

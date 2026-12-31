@@ -5,6 +5,7 @@
 #include <page.hpp>
 #include <pdf.hpp>
 #include <pubkey.hpp>
+#include <scans.hpp>
 #include <shapes.hpp>
 #include <string.hpp>
 #include <task.hpp>
@@ -494,11 +495,8 @@ struct Fax {
         }
     }
 };
-void fax(Pdf& f, const Obj& parms, const uint8_t* d, size_t n, int height, Buffer& out) {
-    const int k = intOf(get(f, parms, "K"), 0), columns = intOf(get(f, parms, "Columns"), 1728);
-    int rows = intOf(get(f, parms, "Rows"), 0);
-    if (rows <= 0) rows = height;
-    const bool align = get(f, parms, "EncodedByteAlign").num != 0, blackIs1 = get(f, parms, "BlackIs1").num != 0;
+}
+void faxRows(const uint8_t* d, size_t n, int k, int columns, int rows, bool align, bool blackIs1, Buffer& out) {
     if (columns < 1 || columns > 60000 || rows > 200000) return;
     Fax x = {d, n, 0};
     const size_t across = static_cast<size_t>(columns + 7) / 8;
@@ -569,9 +567,23 @@ void fax(Pdf& f, const Obj& parms, const uint8_t* d, size_t n, int height, Buffe
     }
     kfree(a); kfree(b); kfree(row);
 }
+namespace {
+void fax(Pdf& f, const Obj& parms, const uint8_t* d, size_t n, int height, Buffer& out) {
+    const int rows = intOf(get(f, parms, "Rows"), 0);
+    faxRows(d, n, intOf(get(f, parms, "K"), 0), intOf(get(f, parms, "Columns"), 1728), rows > 0 ? rows : height, get(f, parms, "EncodedByteAlign").num != 0, get(f, parms, "BlackIs1").num != 0, out);
+}
+bool unpack(Pdf& f, const Obj& s, Buffer& out, const char** format, int height, int width);
+bool scan(Pdf& f, const Obj& how, const uint8_t* d, size_t n, int width, int height, Buffer& out) { // JBIG2
+    Buffer shared;
+    const Obj& common = get(f, how, "JBIG2Globals");
+    if (common.kind == STREAM) unpack(f, common, shared, nullptr, 0, 0);
+    const bool ok = jbig2(reinterpret_cast<const uint8_t*>(shared.text()), shared.len, d, n, width, height, out);
+    shared.release();
+    return ok;
+}
 
 // Everything around a stream undone. A picture format ends it: then `format` is its name.
-bool unpack(Pdf& f, const Obj& s, Buffer& out, const char** format = nullptr, int height = 0) {
+bool unpack(Pdf& f, const Obj& s, Buffer& out, const char** format = nullptr, int height = 0, int width = 0) {
     if (format) *format = nullptr;
     out.limit = 400u << 20;
     if (s.kind != STREAM || s.at > f.n || s.len > f.n - s.at) return false;
@@ -605,6 +617,7 @@ bool unpack(Pdf& f, const Obj& s, Buffer& out, const char** format = nullptr, in
         else if (same(t, "ASCIIHexDecode") || same(t, "AHx")) hexFilter(d, n, next);
         else if (same(t, "RunLengthDecode") || same(t, "RL")) runLength(d, n, next);
         else if (same(t, "CCITTFaxDecode") || same(t, "CCF")) fax(f, how, d, n, height, next);
+        else if (same(t, "JBIG2Decode") && width > 0 && scan(f, how, d, n, width, height, next)) {}
         else if (same(t, "DCTDecode") || same(t, "DCT") || same(t, "JPXDecode") || same(t, "JBIG2Decode")) { if (format) *format = t; break; }
         else continue;
         b.release();

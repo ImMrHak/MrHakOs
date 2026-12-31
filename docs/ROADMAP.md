@@ -34,7 +34,6 @@ How: [open an issue](https://github.com/ImMrHak/MrHakOs/issues/new) with the mod
 
 ## System
 
-- [ ] JPEG 2000 and JBIG2 in PDF documents
 - [ ] Separate the network cards from the protocols: `network.hpp` holds both
 - [ ] Split the largest files (`desktop.cpp`, `browser.cpp`, `shell.cpp`)
 - [ ] More tests in `tests/steps`. **Easy**

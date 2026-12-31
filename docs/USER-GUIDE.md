@@ -395,9 +395,9 @@ What it does for your privacy:
 
 Video is H.264 with AAC sound, in MP4, also when a page delivers it in pieces.
 
-What it cannot do:
-
 **Chinese, Japanese, Korean and emoji.** These letters are too many to lie in the system. The first page that has some makes the system ask; if you agree, it fetches two fonts (about 15 MB, signed by Alpine Linux, through Tor if the tab uses Tor). They stay until you switch off, or for good if you [keep your files](#keep-your-files).
+
+What it cannot do:
 
 - YouTube finds and plays films, but stops them after about 40 seconds, because it wants proof of a browser it knows. Other sites with such checks may refuse as well
 - VP9, AV1, HEVC, Opus and copy-protected video; WebGL, service workers; WebAssembly works, but without its extensions for SIMD, threads and exceptions; scripts cannot read back what they drew on a canvas, which keeps sites from recognizing the computer by it. What pages keep in IndexedDB is gone when the page closes
@@ -749,7 +749,7 @@ Double-click a PDF, or press the Windows key and type its name.
 - The button at the left shows the contents, if the document has any.
 - A link into the web opens in the browser, after you click it. The document itself cannot load anything or run scripts.
 - A document with a password asks for it.
-- Pictures in the formats JPEG 2000 and JBIG2, which some scanners use, show as a grey box, and a note says so.
+- JBIG2 pictures with Huffman codes, which almost no scanner writes, show as a grey box, and a note says so.
 
 ### Search, screenshots, copied texts and notices
 

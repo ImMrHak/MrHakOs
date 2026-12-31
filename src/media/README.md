@@ -10,6 +10,7 @@ Decoders. They turn files into pixels and samples and know nothing about windows
 | `webp.cpp`, `webp_tables.inc` | WebP |
 | `svg.cpp` | Drawings (SVG) |
 | `color.cpp` | The colours of newer style sheets |
+| `jbig2.cpp`, `jpeg2000.cpp`, `mq.hpp`, `scans.hpp` | Pictures from scanners inside PDF documents |
 | `pdf.cpp` | PDF: the file, its packing and passwords |
 | `pdf_font.inc`, `pdf_draw.inc`, `pdf_tables.inc` | PDF: fonts, drawing, tables |
 | `h264.cpp`, `h264_tables.inc` | H.264 video |

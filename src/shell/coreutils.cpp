@@ -1086,6 +1086,16 @@ static int cmdEdit(int argc, char** argv) {
     if (!deskEdit(path)) { err("edit: there is no desktop here; use nano\n"); return 1; }
     return 0;
 }
+static int cmdOpen(int argc, char** argv) {
+    char path[FileSystem::PATH_MAX_LEN];
+    if (argc > 2) return usageError("open");
+    const Node* n = g_fs.find(argc > 1 ? argv[1] : ".");
+    if (!n) { err("open: %s: %s\n", argv[1], g_fs.missing()); return 1; }
+    if (!deskActive()) { err("open: there is no desktop here\n"); return 1; }
+    g_fs.pathOf(n, path);
+    deskOpen(path);
+    return 0;
+}
 static int cmdHelp(int argc, char** argv) {
     if (argc > 1) {
         const Command* c = findCommand(argv[1]);
@@ -1147,6 +1157,7 @@ const Command CORE_COMMANDS[] = {
     {"xargs", cmdXargs, "xargs [COMMAND [ARG...]]", "turn input into arguments", G_TEXT},
     {"seq", cmdSeq, "seq [FIRST [STEP]] LAST", "print a sequence of numbers", G_TEXT},
     {"less", cmdLess, "less [FILE]", "view text page by page", G_FILES},
+    {"open", cmdOpen, "open [FILE|FOLDER]", "show it in the window of the program for it", G_FILES},
     {"edit", cmdEdit, "edit [FILE|FOLDER]", "open MrHakEditor, for programs", G_FILES},
     {"nano", cmdNano, "nano [FILE]", "edit a text file", G_FILES},
     {"hash", cmdHash, "hash [-a md5|sha1|sha256|sha384] [FILE...]", "print checksums (SHA-256 unless told otherwise)", G_TEXT},
