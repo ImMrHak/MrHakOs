@@ -289,9 +289,16 @@ int folderAt(const Folder& f, int x, int y) {
     for (int i = 0; i < f.count; i++) { Rect c = folderCell(f, i); if (inside({c.x + F / 4, c.y, c.w - F / 2, c.h - F / 4}, x, y)) return i; }
     return -1;
 }
-static int fitting(const char* t, int room) { // how many letters
+static int fitting(const char* t, int room) { // how many bytes; never a part of a letter
     int n = 0, w = 0;
-    for (char one[2] = {0, 0}; t[n]; n++) { one[0] = t[n]; w += width(one); if (w > room) break; }
+    while (t[n]) {
+        char one[5] = {t[n]};
+        int k = 1;
+        while (k < 4 && (t[n + k] & 0xC0) == 0x80) { one[k] = t[n + k]; k++; }
+        w += width(one);
+        if (w > room) break;
+        n += k;
+    }
     return n;
 }
 static void label(const char* name, int cx, int y, int room, uint32_t rgb, bool glow) {

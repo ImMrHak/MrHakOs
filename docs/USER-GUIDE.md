@@ -398,7 +398,7 @@ What it does for your privacy:
 
 Video is H.264 with AAC sound, in MP4, also when a page delivers it in pieces.
 
-**Chinese, Japanese, Korean and emoji.** These letters are too many to lie in the system. The first page that has some makes the system ask; if you agree, it fetches two fonts (about 15 MB, signed by Alpine Linux, through Tor if the tab uses Tor). They stay until you switch off, or for good if you [keep your files](#keep-your-files).
+**Chinese, Japanese, Korean and emoji.** These letters are too many to lie in the system. The first page, file name or title that has some makes the system ask; if you agree, it fetches two fonts (about 15 MB, signed by Alpine Linux, through Tor if the tab uses Tor). They stay until you switch off, or for good if you [keep your files](#keep-your-files).
 
 What it cannot do:
 

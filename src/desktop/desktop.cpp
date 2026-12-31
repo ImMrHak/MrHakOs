@@ -821,7 +821,8 @@ void deskLeaveTor(const char* url) {
     char* t = static_cast<char*>(kmallocAny(strlen(url) + 1));
     if (t) { memcpy(t, url, strlen(url) + 1); g_leaveAsked = false; g_leaveTor = t; }
 }
-static bool g_lettersWanted = false;
+static bool g_lettersWanted = false, g_repaint = false;
+void deskRepaint() { g_repaint = true; }
 void deskAskLetters() { g_lettersWanted = true; }
 static void lettersQuestion() {
     if (!g_lettersWanted || g_asking || g_locked || g_full) return;
@@ -829,7 +830,7 @@ static void lettersQuestion() {
     Dialog d;
     memset(&d, 0, sizeof(d));
     copyText(d.title, sizeof(d.title), "Get more letters?");
-    copyText(d.text[0][0], 96, "This page has emoji, or Chinese, Japanese or Korean letters.");
+    copyText(d.text[0][0], 96, "There are emoji, or Chinese, Japanese or Korean letters here.");
     copyText(d.text[1][0], 96, "The system can fetch them now, about 15 MB, from Alpine Linux.");
     copyText(d.text[2][0], 96, "Until then you see small frames.");
     d.lines = 3;
@@ -1671,6 +1672,8 @@ static void deskTask(void*) {
         keys();
         wantedTab();
         leaveTorAsk();
+        if (g_repaint && !g_locked) { g_repaint = false; paintAll(); }
+        if (!g_locked) lettersLook();
         lettersQuestion();
         clearInterruptRequest();
         clearUp();
