@@ -107,7 +107,7 @@ The `Makefile` is the single source of truth for compilation, linking, and testi
 | `make usb-image` | Build `bin/mrhakos-usb.img`, a USB stick image that starts in legacy BIOS and in UEFI mode |
 | `make wifi-firmware` | Copy the Intel and MediaTek Wi-Fi firmware and Intel's Bluetooth firmware from this Linux system into `firmware/` (files already there stay) |
 | `make iso` | Build and verify the real-hardware GRUB ISO, write `bin/boot-report.txt`, and write `bin/mrhakos-grub.iso.sha256` |
-| `make release-iso` | Build `bin/mrhakos.iso`: the stick image that also starts from a CD (`scripts/make_iso.py`) |
+| `make release-iso` | Build `bin/mrhakos.iso`: the stick image that also starts from a CD (`scripts/build/make_iso.py`) |
 | `make grubiso` | Build a GRUB2-bootable ISO image at `bin/mrhakos-grub.iso` |
 | `make grub-assets` | Generate `bin/kernel.elf` + `bin/41_mrhakos` GRUB script |
 | `make clean` | Remove all build artifacts from `bin/` |
@@ -228,9 +228,9 @@ MrHakOS/
         ├── address.cpp              # IPv4 and IPv6 addresses as text
         ├── html.cpp, css.cpp, layout.cpp, paint.cpp  # Its engine
         ├── image.cpp, webp.cpp, svg.cpp, color.cpp  # Pictures
-        ├── tune.cpp, mp3_tables.inc # Sound files: MP3, FLAC, WAV, AAC, and the names in them; tables from scripts/make_mp3_tables.py
+        ├── tune.cpp, mp3_tables.inc # Sound files: MP3, FLAC, WAV, AAC, and the names in them; tables from scripts/generate/make_mp3_tables.py
         ├── jukebox.cpp             # The window that plays music and films
-        ├── pdf.cpp, pdf_*.inc      # PDF documents: file, fonts, drawing; tables from scripts/make_pdf_tables.py
+        ├── pdf.cpp, pdf_*.inc      # PDF documents: file, fonts, drawing; tables from scripts/generate/make_pdf_tables.py
         ├── reader.cpp              # The window that shows them
         ├── wasm.cpp                      # WebAssembly for web pages
         ├── js_*.cpp                 # JavaScript: parser, compiler, interpreter, library
@@ -355,7 +355,7 @@ Same load address (`0x100000`) but produces a 64-bit ELF. The `.signature` secti
 
 ### Screen driver
 
-`vga.cpp` keeps the text in memory and draws only the letters that changed, into the framebuffer from the boot loader or into VGA text memory at `0xB8000`. The letters come from `font.inc`, which `scripts/gen_font.py` makes from DejaVu Sans Mono. `splash.cpp` draws the boot animation: the lines of a map (`land.cpp`), the M, the name, and a line that grows with each finished part of the start (`splashStage`).
+`vga.cpp` keeps the text in memory and draws only the letters that changed, into the framebuffer from the boot loader or into VGA text memory at `0xB8000`. The letters come from `font.inc`, which `scripts/generate/gen_font.py` makes from DejaVu Sans Mono. `splash.cpp` draws the boot animation: the lines of a map (`land.cpp`), the M, the name, and a line that grows with each finished part of the start (`splashStage`).
 
 ---
 
@@ -393,7 +393,7 @@ Files in `WARY` (Makefile) read data from strangers and are built with stack pro
 
 `apps.cpp` holds Settings and the task manager. One function describes each page; it runs to draw the page, to find what is under the pointer, and to press it (`Mode`), so there is no list of controls to keep in step.
 
-Painting never waits: do not call `cpuRelax` or anything that yields from a drawing function. Each tab is a `Console` (`console.hpp`) with its own text grid, key queue and foreground task, and every task belongs to one. The letters of the desktop are in `font_ui.inc` (`scripts/gen_font.py --ui`).
+Painting never waits: do not call `cpuRelax` or anything that yields from a drawing function. Each tab is a `Console` (`console.hpp`) with its own text grid, key queue and foreground task, and every task belongs to one. The letters of the desktop are in `font_ui.inc` (`scripts/generate/gen_font.py --ui`).
 
 ---
 
@@ -424,7 +424,7 @@ The stages of a pipeline run one after the other, each passing its full output t
 
 ### The wall around the browser (64-bit)
 
-`cage.hpp` lists all calls between the browser and the kernel. The browser and the page engine are built twice: into the 32-bit kernel, and with `-DCAGE` into a program for the unprivileged mode (`bin/cage`). `src/cage/program.cpp` supplies what they expect of a kernel, such as `taskStart`, `TcpConn` or `soundWrite`, made of those calls. TLS and the certificates are on the browser's side; the kernel carries bytes. `scripts/pack_cage.py` makes one packed piece of the program, `cage.cpp` puts it at a random address in a `Space` of its own (`linux_mem.cpp`), and `linux.cpp` runs its threads.
+`cage.hpp` lists all calls between the browser and the kernel. The browser and the page engine are built twice: into the 32-bit kernel, and with `-DCAGE` into a program for the unprivileged mode (`bin/cage`). `src/cage/program.cpp` supplies what they expect of a kernel, such as `taskStart`, `TcpConn` or `soundWrite`, made of those calls. TLS and the certificates are on the browser's side; the kernel carries bytes. `scripts/build/pack_cage.py` makes one packed piece of the program, `cage.cpp` puts it at a random address in a `Space` of its own (`linux_mem.cpp`), and `linux.cpp` runs its threads.
 
 - **Believe nothing.** The program may be in the hands of an attacker. `cage.cpp` checks every number and copies everything with `copyIn` and `copyOut`. A new call needs a reason why it is harmless when anybody can make it at any time.
 - **One thread at a time.** The browser was written for cooperative tasks. `cageTake` and `cageGive` let only one of its threads run its code, and change only in calls that wait. The timer still gives the rest of the system its turns.
@@ -450,7 +450,7 @@ The same program also takes files from strangers apart for the desktop (`CageKin
 
 ### Filesystem
 
-#### `src/libc/include/filesystem.hpp` + `src/libc/filesystem.cpp`
+#### `src/storage/filesystem.hpp` + `src/storage/filesystem.cpp`
 
 A tree of nodes in the kernel heap. Everything is lost at power-off, unless the user keeps it: see [Encrypted storage](#encrypted-storage). File size and the number of files are limited only by RAM. Files under `/proc` and some under `/dev` are made by a function when read (`procfs.cpp`).
 
@@ -458,7 +458,7 @@ A tree of nodes in the kernel heap. Everything is lost at power-off, unless the 
 
 ### Interrupts & IDT
 
-#### `src/libc/include/interrupts.hpp` + `src/libc/interrupts.cpp`
+#### `src/kernel/interrupts.hpp` + `src/kernel/interrupts.cpp`
 
 This component owns the **Interrupt Descriptor Table** (IDT), **PIC** remapping, **PIT** timer, and the **PS/2 keyboard** driver.
 
@@ -493,14 +493,14 @@ uint32_t timerMillis();                 // Milliseconds since boot
 void     pitSleepMs(uint32_t ms);       // Busy-wait for N milliseconds
 ```
 
-#### `src/libc/include/idt.hpp` + `src/libc/idt.cpp`
+#### `src/kernel/idt.hpp` + `src/kernel/idt.cpp`
 Legacy helpers that define the raw IDT entry structure and the `lidt` instruction wrapper. Most of the real work now lives in `interrupts.cpp`.
 
 ---
 
 ### Serial Logging
 
-#### `src/libc/include/serial.hpp` + `src/libc/serial.cpp`
+#### `src/kernel/serial.hpp` + `src/kernel/serial.cpp`
 Sends debug text over the **COM1** UART (`0x3F8`) so you can read boot and runtime logs without them appearing on the VGA screen. Useful when QEMU is run with `-serial stdio` or `-serial file:log.txt`.
 
 **Configuration:** 38400 baud (divisor 3), 8-N-1 (8 data bits, no parity, 1 stop bit), FIFO enabled.
@@ -522,7 +522,7 @@ Newlines are automatically converted to CR+LF (`\r\n`) to satisfy terminal emula
 
 ### I/O Port Helpers
 
-#### `src/libc/include/io.hpp`
+#### `src/kernel/io.hpp`
 A header-only set of inline functions wrapping x86 `in`/`out` instructions. Used throughout the kernel wherever hardware register access is needed (PIC, PIT, keyboard, VGA, serial, PCI, NIC).
 
 ```cpp
@@ -539,7 +539,7 @@ void     io_wait();    // write to port 0x80 — introduces a ~1µs delay after 
 
 ### PCI Bus
 
-#### `src/libc/include/pci.hpp` + `src/libc/pci.cpp`
+#### `src/drivers/platform/pci.hpp` + `src/drivers/platform/pci.cpp`
 PCI configuration space access via the standard mechanism: write the address to port `0xCF8`, read/write data via port `0xCFC`.
 
 **Device enumeration:**
@@ -568,7 +568,7 @@ Each `PciDevice` record stores: vendor ID, device ID, class code, subclass, revi
 
 ### Networking Stack
 
-#### `src/libc/include/network.hpp` + `src/libc/network.cpp`
+#### `src/drivers/network/network.hpp` + `src/drivers/network/network.cpp`
 The most complex component — a complete userspace-style networking stack implemented inside the kernel.
 
 #### Supported NICs
@@ -624,7 +624,7 @@ Running `sudo net up` inside the OS can auto-configure these same values from QE
 
 ### String Library
 
-#### `src/libc/include/string.hpp` + `src/libc/string.cpp`
+#### `src/kernel/string.hpp` + `src/kernel/string.cpp`
 A minimal freestanding implementation of the C string functions the kernel needs. Written without any reliance on the hosted C library.
 
 ```cpp
@@ -638,7 +638,7 @@ void*  memcpy (void* dst, const void* src, size_t n);
 
 ### ISR Stubs (Assembly)
 
-#### `src/libc/isr.asm` — 32-bit ISR stubs
+#### `src/kernel/isr.asm` — 32-bit ISR stubs
 Defines the interrupt service routine entry points that the CPU jumps to when IRQ0 (timer) or IRQ1 (keyboard) fires.
 
 Each stub:
@@ -648,7 +648,7 @@ Each stub:
 4. Sends EOI (End Of Interrupt, `0x20`) to the PIC
 5. Restores registers and returns with `iret`
 
-#### `src/libc/isr64.asm` — 64-bit ISR stubs
+#### `src/kernel/isr64.asm` — 64-bit ISR stubs
 Same purpose, but for 64-bit mode. Pushes all 15 general-purpose registers manually (no `pusha` in 64-bit mode), maintains 16-byte stack alignment per the x86-64 ABI (the CPU pushes 5×8 = 40 bytes; the stub pushes 15×8 = 120 bytes; total 160 bytes is 16-byte aligned), and uses `iretq` (64-bit return from interrupt).
 
 ## Memory Layout
@@ -694,14 +694,14 @@ make smoke32-tor smoke32-tor-anon smoke32-tor-ip smoke32-tor-curl   # real Tor n
 
 **What the network smoke test adds:**
 1. Runs `net`, `dns`, `ping` and `nc`
-2. Starts a host TCP listener (`scripts/tcp_smoke_server.py`) and verifies the received payload
+2. Starts a host TCP listener (`tests/smoke/tcp_smoke_server.py`) and verifies the received payload
 3. Captures COM1 serial output to `bin/serial32-net.log` / `bin/serial64-net.log`
 4. Saves network screenshot to `bin/smoke32-net.ppm` / `bin/smoke64-net.ppm`
 5. Saves TCP received data to `bin/tcp32-received.log` / `bin/tcp64-received.log`
 
 ## Scripts Reference
 
-### `scripts/qemu_sendkeys.py`
+### `tests/smoke/qemu_sendkeys.py`
 
 Converts text from stdin into a sequence of QEMU HMP `sendkey` commands sent over the QEMU monitor socket. Used by the `smoke*` Makefile targets to automate typed input.
 
@@ -712,7 +712,7 @@ Usage: python3 qemu_sendkeys.py [--delay MS] < commands.txt
 
 Supports the full US layout including shift for uppercase letters and symbols. Special keys: `spc` (space), `ret` (Enter), `.`, `-`, `/`.
 
-### `scripts/tcp_smoke_server.py`
+### `tests/smoke/tcp_smoke_server.py`
 
 A simple host-side TCP server used during `smoke*-net` tests to verify that MrHakOS's TCP stack successfully delivers a payload.
 
@@ -724,18 +724,18 @@ Usage: python3 tcp_smoke_server.py [PORT] [OUTPUT_FILE]
 
 Accepts one connection, captures all received bytes, and writes them to the output file. Exits after the connection closes.
 
-### `scripts/udp_server.py`
+### `tests/smoke/udp_server.py`
 
 A minimal UDP listener for manual testing of `nc -u`.
 
 ```
-Usage: python3 scripts/udp_server.py
+Usage: python3 tests/smoke/udp_server.py
        Listens on 0.0.0.0:9001 indefinitely
 ```
 
 Prints each received datagram with its source address.
 
-### `scripts/socks5_proxy.py`
+### `tests/smoke/socks5_proxy.py`
 
 A minimal host-side SOCKS5 proxy used to test `curl -x`. It
 implements the no-auth and username/password (RFC 1929) methods, the `CONNECT`
@@ -744,11 +744,11 @@ connection to the requested host. Useful when you do not have a real Tor daemon
 running but still want to exercise the kernel SOCKS5 client end to end.
 
 ```
-Usage: python3 scripts/socks5_proxy.py [--host H] [--port P] [--user U --password W]
+Usage: python3 tests/smoke/socks5_proxy.py [--host H] [--port P] [--user U --password W]
        Default: 0.0.0.0:1080, no authentication
 ```
 
-### `scripts/make_usb.py`, `scripts/write_usb.py`, `scripts/try_wifi.sh`
+### `scripts/build/make_usb.py`, `scripts/write_usb.py`, `scripts/try_wifi.sh`
 
 Build the USB image, write it to a stick (USB disks only, read back afterwards), and lend this computer's Wi-Fi card to QEMU.
 
@@ -924,7 +924,7 @@ MrHakOS is intended to behave more like a real Linux/Windows-style operating sys
 
 ## Installed systems and updates
 
-`src/libc/install.cpp` writes them, `drives.cpp` (NVMe, AHCI) and `usb.cpp` (USB) move the sectors.
+`src/storage/install.cpp` writes them, `drives.cpp` (NVMe, AHCI) and `usb.cpp` (USB) move the sectors.
 A disk has two places of 96 MiB for the system, at sectors 2048 and 198656, and two for GRUB. An update goes to
 the place not in use, is read back and compared, and then one sector is written: the GPT header, or the boot
 sector on disks set up from a BIOS computer. Before that sector the old system counts, after it the new one.
@@ -950,7 +950,7 @@ can sign other systems that these PCs start. `make usb-image` signs with it if i
 
 ### Encrypted storage
 
-`src/libc/keep.cpp` saves the file system behind the second place for the system, from sector 397312 (194 MiB) on. The partition table
+`src/storage/keep.cpp` saves the file system behind the second place for the system, from sector 397312 (194 MiB) on. The partition table
 has an entry for it, so that other systems leave it alone, but it is found by its place. The comment at the top of the file
 describes the format: the main key locked with Argon2id (`argon2.cpp`), two alternating states, and pieces of up to 4 MiB in
 ChaCha20-Poly1305, each with a random key of its own. Nothing that counts is overwritten; one sector switches from the old
@@ -967,7 +967,7 @@ To publish an update, with the key that belongs to `UPDATE_KEY` in `install.cpp`
 
 ```bash
 make usb-image
-python3 scripts/make_update.py bin/mrhakos-usb.img KEY.pem OUTPUT_DIRECTORY   # needs python-cryptography
+python3 scripts/build/make_update.py bin/mrhakos-usb.img KEY.pem OUTPUT_DIRECTORY   # needs python-cryptography
 make release-iso
 ```
 

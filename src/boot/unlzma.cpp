@@ -2,8 +2,8 @@
 
 // Unpacks the kernel of the disk images: raw LZMA with lc=3, lp=0, pb=0, and
 // call targets made absolute beforehand, which packs better. Built by
-// scripts/pack_kernel.py and put behind unpack.asm; the kernel has it as well,
-// for firmware files (scripts/pack_wifi.py). One function, no data, so it
+// scripts/build/pack_kernel.py and put behind unpack.asm; the kernel has it as well,
+// for firmware files (scripts/build/pack_wifi.py). One function, no data, so it
 // runs wherever it lies. prob: room for 8 K numbers of 16 bits.
 extern "C" __attribute__((section(".text.unpack"))) void unpack(const uint8_t* in, uint8_t* out, uint32_t size, uint16_t* prob) {
     enum { MATCH = 0, REP = 12, REP0 = 24, REP1 = 36, REP2 = 48, LONG0 = 60, SLOT = 72, SPEC = 328, ALIGN = 456, LEN = 472, REPLEN = 1000, LITERAL = 1528, ALL = LITERAL + 0x300 * 8 };

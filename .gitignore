@@ -1,5 +1,7 @@
-bin/*
+bin/
+build/
+compile_flags.txt
+__pycache__/
 firmware/WIFI_*
 firmware/iwlwifi-*
 firmware/ibt-*
-scripts/__pycache__/

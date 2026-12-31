@@ -440,7 +440,7 @@ Tested in QEMU with RNDIS and CDC-ECM; NCM only against made-up frames, and none
 On the host, before starting QEMU:
 
 ```bash
-python3 scripts/udp_server.py
+python3 tests/smoke/udp_server.py
 # or manually:
 python3 -c "
 import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
@@ -458,7 +458,7 @@ echo hello-from-mrhakos | nc -u 10.0.2.2 9001
 On the host, before starting QEMU:
 
 ```bash
-python3 scripts/tcp_smoke_server.py
+python3 tests/smoke/tcp_smoke_server.py
 # or manually:
 python3 -c "
 import socket; s=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
@@ -523,7 +523,7 @@ The server must also sign the handshake with the certificate's private key. If a
 **Authority list:** 112 roots from Mozilla are built in. When the list is more than 30 days old the system downloads Mozilla's current one while the prompt is idle, checks it, and starts using it. `update-ca-certificates` does this now, and `trust` shows the list's age. The download lives in RAM, so a reboot returns to the built-in list. To refresh that, update your PC's `ca-certificates` and rebuild:
 
 ```bash
-python3 scripts/gen_ca_roots.py > src/libc/ca_roots.inc.new && mv src/libc/ca_roots.inc.new src/libc/ca_roots.inc
+python3 scripts/generate/gen_ca_roots.py > src/net/ca_roots.inc.new && mv src/net/ca_roots.inc.new src/net/ca_roots.inc
 make clean all64
 ```
 

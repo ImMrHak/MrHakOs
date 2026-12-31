@@ -1,5 +1,5 @@
-/* The browser's own program: scripts/pack_cage.py makes one flat piece of it, and
-   src/libc/cage.cpp puts that anywhere in memory. */
+/* The browser's own program: scripts/build/pack_cage.py makes one flat piece of it, and
+   src/cage/cage.cpp puts that anywhere in memory. */
 ENTRY(cageStart)
 SECTIONS
 {

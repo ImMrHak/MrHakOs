@@ -1,6 +1,6 @@
 ; Start of the disk images: the kernel is stored compressed, to be
 ; read quickly. This runs at 6 MiB, in the mode the boot sector left (MODE 32 or 64), and unpacks the kernel to 1 MiB.
-; Format: LZMA, see unlzma.cpp. Made by scripts/pack_kernel.py.
+; Format: LZMA, see unlzma.cpp. Made by scripts/build/pack_kernel.py.
 [org 0x600000]
 [bits MODE]
 
