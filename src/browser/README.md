@@ -13,6 +13,7 @@ address ─► browser.cpp ─► html.cpp ─► css.cpp ─► layout.cpp ─�
 
 | File | What it does |
 |---|---|
+| `cookie_store.cpp` | What the tabs without Tor have in common: a site that knows somebody in one tab knows them in the next |
 | `browser.cpp` | Window, tabs, loading, forms, cookies, downloads |
 | `html.cpp` | The text of a page to a tree |
 | `css.cpp` | Style sheets, and which rule wins |

@@ -46,6 +46,7 @@ enum CageCall : uint64_t {
     CAGE_ROOTS,         // (to CaRoot[], count, to keys, bytes) the authorities; without room: count | bytes << 32
     CAGE_PATH,          // (site, to TorRelay[3]) -> 1
     CAGE_LETTERS,       // (font, to a length) -> where it can be read; font -1: ask the user to fetch them
+    CAGE_COOKIE,        // (key, data, count) a change for the other tabs; (to a number, to, room) with count 1 << 32 set: the next one -> length
     CAGE_FORGET,        // other ways through Tor from now on
     CAGE_VOICE,         // (rate) -> voice
     CAGE_HUSH,          // (voice) close it
@@ -80,7 +81,7 @@ struct CageFilm {
 };
 enum CageTune : uint64_t { TUNE_RATE, TUNE_ROOM, TUNE_QUEUED, TUNE_RUN, TUNE_CLEAR, TUNE_LOUD };
 
-static const uint32_t CAGE_VERSION = 3;
+static const uint32_t CAGE_VERSION = 4;
 static const int CAGE_COLOURS = 17;
 
 struct CageClock { volatile uint32_t ms; };     // one page for all, written by the timer
@@ -98,6 +99,7 @@ struct CageNow {                                // one page for each program; it
     volatile bool online, full, sound, text;    // text: `browser text`
     volatile int32_t wantW, wantH, scale, mouseX, mouseY, columns;
     volatile uint32_t colour[CAGE_COLOURS];
+    volatile uint32_t cookies;                  // cookiesVersion()
     volatile uint32_t letters;                  // lettersVersion()
     volatile uint64_t room;                     // bytes that it may still take
     uint64_t heap, heapEnd;

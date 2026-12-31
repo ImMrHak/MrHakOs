@@ -145,5 +145,6 @@ test: all64 all32
 	@sh tests/touchpad/gestures.sh
 	@sh tests/kernel/heap.sh
 	@sh tests/scans/scans.sh
+	@sh tests/browser/cookies.sh
 check-docs:
 	@python3 tests/check_docs.py

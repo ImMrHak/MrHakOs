@@ -1,4 +1,5 @@
 #include <letters.hpp>
+#include <cookie_store.hpp>
 #include <dom.hpp>
 #include <aead.hpp>
 #include <clock.hpp>
@@ -132,6 +133,8 @@ struct Browser {
     uint8_t id;                 // of its circuits
     uint32_t identity;          // changes with "new identity"
     bool tor, pictures, scripts;
+    bool alone;                 // `browser text`: takes no cookies from the tabs and gives them none
+    uint32_t cookies;           // the last change in cookie_store.hpp that is known here
     CookieJar jar;
     Jar* parts;
     Kept* kept;
@@ -190,6 +193,56 @@ static CookieJar& jarOf(Browser& b, const Doc* d) {
     p->top = top; p->next = b.parts;
     b.parts = p;
     return p->jar;
+}
+// Tabs without Tor have their cookies in common (cookie_store.hpp). Each change is told with the
+// site whose page it is about: the cookies of a site inside another one stay apart from its own.
+static bool shares(const Browser& b) { return !b.tor && !torModeActive() && !b.alone; }
+static void takeCookies(Browser& b) {
+    if (!shares(b) || b.cookies == cookiesVersion()) return;
+    uint8_t* d = static_cast<uint8_t*>(kmallocAny(COOKIE_PIECE + 1));
+    while (d && b.cookies != cookiesVersion()) {
+        const uint32_t n = cookiesNext(&b.cookies, d, COOKIE_PIECE);
+        if (!n) break;
+        d[n] = 0;
+        if (n == 1) { b.jar.clear(); for (Jar* p = b.parts; p; p = p->next) p->jar.clear(); continue; } // somebody wanted a new identity
+        const char* top = reinterpret_cast<const char*>(d);
+        const size_t k = strlen(top) + 1;
+        if (k >= n) continue;
+        CookieJar* jar = &b.jar;
+        if (*top) {
+            Jar* p = b.parts;
+            while (p && strcmp(p->top, top)) p = p->next;
+            if (!p) {
+                p = static_cast<Jar*>(kmallocAny(sizeof(Jar)));
+                char* own = p ? copyOf(top) : nullptr;
+                if (!own) { kfree(p); break; }
+                memset(static_cast<void*>(p), 0, sizeof(*p));
+                p->jar = CookieJar(); p->top = own; p->next = b.parts; b.parts = p;
+            }
+            jar = &p->jar;
+        }
+        jar->apply(top + k, n - k);
+    }
+    if (d) memset(d, 0, COOKIE_PIECE);
+    kfree(d);
+}
+static void storeCookie(Browser& b, const Doc* d, const char* host, const char* path, bool https, const char* line, bool script) {
+    takeCookies(b);
+    Buffer r;
+    const char* top = d->frame && strcmp(d->site, d->top) ? d->top : "";
+    r.append(top, strlen(top) + 1);
+    const size_t head = r.len;
+    jarOf(b, d).store(host, path, https, line, clockUnixTime(), script, &r);
+    if (r.len > head && r.len <= COOKIE_PIECE && shares(b)) {
+        uint64_t key = 1469598103934665603ull; // of all but the value, which stands last
+        const char* t = r.data + head;
+        auto count = [&](const char* s) { do key = (key ^ static_cast<uint8_t>(*s)) * 1099511628211ull; while (*s++); };
+        count(top);
+        t += strlen(t) + 1;
+        for (int i = 0; i < 3; i++) { count(t); t += strlen(t) + 1; }
+        cookiesPut(key ? key : 1, reinterpret_cast<const uint8_t*>(r.data), static_cast<uint32_t>(r.len));
+    }
+    wipe(r);
 }
 static void clearCookies(Browser& b) {
     b.jar.clear();
@@ -473,6 +526,7 @@ static bool fetchIt(Doc* d, Want want, char* url, WebSession* session, WebResult
             size_t before = head.len;
             head.append("Cookie: ");
             size_t empty = head.len;
+            takeCookies(*b);
             jarOf(*b, d).header(u->host, u->path, u->https, clockUnixTime(), head);
             if (head.len == empty) { head.len = before; head.data[before] = '\0'; } else head.append("\r\n");
         }
@@ -523,7 +577,7 @@ static bool fetchIt(Doc* d, Want want, char* url, WebSession* session, WebResult
                 while (from < to && l[from] == ' ') from++;
                 while (to > from && (l[to - 1] == '\r' || l[to - 1] == ' ')) to--;
                 char* c = static_cast<char*>(kmallocAny(to - from + 1));
-                if (c) { memcpy(c, l + from, to - from); c[to - from] = '\0'; jarOf(*b, d).store(u->host, u->path, u->https, c, clockUnixTime()); kfree(c); }
+                if (c) { memcpy(c, l + from, to - from); c[to - from] = '\0'; storeCookie(*b, d, u->host, u->path, u->https, c, false); kfree(c); }
             }
             l += n + (l[n] ? 1 : 0);
         }
@@ -1510,6 +1564,7 @@ static void identity(Ui& u) {
     dropPage(u);
     setShown(u, nullptr);
     clearCookies(u.b);
+    if (shares(u.b)) { static const uint8_t ALL = 0; cookiesPut(0, &ALL, 1); takeCookies(u.b); } // of all tabs without Tor
     clearKept(u.b);
     torModeForget(u.b.id);
     rng_bytes(reinterpret_cast<uint8_t*>(&u.b.identity), 4);
@@ -1851,9 +1906,9 @@ static void onCookie(void* o, const char* set, Buffer* get) {
     Ui& u = *static_cast<Ui*>(o);
     WebUrl* w = static_cast<WebUrl*>(kmallocAny(sizeof(WebUrl)));
     if (w && webParseUrl(u.shown->url, w)) {
-        CookieJar& jar = jarOf(rootOf(u).b, u.shown);
-        if (set) jar.store(w->host, w->path, w->https, set, clockUnixTime(), true);
-        else jar.header(w->host, w->path, w->https, clockUnixTime(), *get, true);
+        Browser& b = rootOf(u).b;
+        if (set) storeCookie(b, u.shown, w->host, w->path, w->https, set, true);
+        else { takeCookies(b); jarOf(b, u.shown).header(w->host, w->path, w->https, clockUnixTime(), *get, true); }
     }
     kfree(w);
 }
@@ -3378,6 +3433,7 @@ static void textTask(void* arg) {
     if (!u) return;
     memset(static_cast<void*>(u), 0, sizeof(*u));
     u->b.jar = CookieJar();
+    u->b.alone = true;
     do g_nextId++; while (!g_nextId);
     u->b.id = g_nextId;
     rng_bytes(reinterpret_cast<uint8_t*>(&u->b.identity), 4);

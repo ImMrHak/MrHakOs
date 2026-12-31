@@ -340,7 +340,56 @@ static bool below(const char* host, const char* domain) { // host is the domain 
 }
 void CookieJar::clear() { while (first) { Cookie* c = first; first = c->next; drop(c); } count = 0; }
 int CookieJar::forSite(const char* site) const { int n = 0; for (Cookie* c = first; c; c = c->next) n += below(c->domain, site); return n; }
-void CookieJar::store(const char* host, const char* path, bool https, const char* line, int64_t now, bool script) {
+int64_t cookieDate(const char* t) { // RFC 6265, 5.1.1: the parts may stand in any order
+    static const char MONTH[] = "janfebmaraprmayjunjulaugsepoctnovdec";
+    int day = 0, month = 0, h = -1, m = 0, s = 0;
+    int64_t year = -1;
+    while (*t) {
+        if (*t >= '0' && *t <= '9') {
+            int64_t v = 0;
+            int digits = 0;
+            for (; *t >= '0' && *t <= '9'; t++) if (++digits < 6) v = v * 10 + *t - '0';
+            if (*t == ':' && h < 0) {
+                h = static_cast<int>(v);
+                int* const part[2] = {&m, &s};
+                for (int i = 0; i < 2 && *t == ':'; i++) { t++; int k = 0, n = 0; for (; *t >= '0' && *t <= '9'; t++) if (++n < 4) k = k * 10 + *t - '0'; *part[i] = k; }
+            } else if (digits < 3 && !day) day = static_cast<int>(v);
+            else if (digits >= 2 && digits <= 4 && year < 0) year = digits > 2 ? v : v < 70 ? v + 2000 : v + 1900;
+        } else if (lowerChar(*t) >= 'a' && lowerChar(*t) <= 'z') {
+            char w[3] = {};
+            int n = 0;
+            for (; lowerChar(*t) >= 'a' && lowerChar(*t) <= 'z'; t++) if (n < 3) w[n++] = lowerChar(*t);
+            for (int i = 0; i < 12 && !month && n == 3; i++) if (!memcmp(MONTH + i * 3, w, 3)) month = i + 1;
+        } else t++;
+    }
+    if (!day || day > 31 || !month || year < 1601 || h > 23 || m > 59 || s > 60) return -1;
+    const int64_t y = year - (month < 3), era = y / 400, e = y - era * 400, d = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1; // days of a year that begins in March
+    const int64_t days = era * 146097 + e * 365 + e / 4 - e / 100 + d - 719468, at = days * 86400 + (h < 0 ? 0 : h) * 3600 + m * 60 + s;
+    return at < 0 ? 0 : at;
+}
+// A change as text: one letter for each yes or no, when it ends, and the four parts, each with its zero.
+static void recordOf(const Cookie& c, bool gone, Buffer& out) {
+    char head[40];
+    formatText(head, sizeof(head), "%c%c%c%c%lld", gone ? 'g' : '-', c.whole ? 'w' : '-', c.secure ? 's' : '-', c.http ? 'h' : '-', static_cast<long long>(c.until));
+    out.append(head, strlen(head) + 1);
+    const char* const all[4] = {c.domain, c.path, c.name, gone ? "" : c.value};
+    for (const char* t : all) out.append(t, strlen(t) + 1);
+}
+void CookieJar::apply(const char* r, size_t n) {
+    const char* part[5];
+    const char* const end = r + n;
+    for (const char*& p : part) { p = r; while (r < end && *r) r++; if (r == end) return; r++; }
+    if (strlen(part[0]) < 5) return;
+    Cookie* c = static_cast<Cookie*>(kmallocAny(sizeof(Cookie)));
+    if (!c) return;
+    memset(c, 0, sizeof(*c));
+    c->domain = keep(part[1], strlen(part[1])); c->path = keep(part[2], strlen(part[2])); c->name = keep(part[3], strlen(part[3])); c->value = keep(part[4], strlen(part[4]));
+    c->whole = part[0][1] == 'w'; c->secure = part[0][2] == 's'; c->http = part[0][3] == 'h';
+    for (const char* p = part[0] + 4; *p >= '0' && *p <= '9' && c->until < int64_t{1} << 50; p++) c->until = c->until * 10 + *p - '0';
+    if (!c->domain || !c->path || !c->name || !c->value) { drop(c); return; }
+    put(c, part[0][0] == 'g');
+}
+void CookieJar::store(const char* host, const char* path, bool https, const char* line, int64_t now, bool script, Buffer* record) {
     size_t end = 0, eq = 0;
     while (line[end] && line[end] != ';') { if (line[end] == '=' && !eq) eq = end; end++; }
     if (!eq || eq > 256 || end > 4096) return;
@@ -355,7 +404,7 @@ void CookieJar::store(const char* host, const char* path, bool https, const char
     size_t cut = 0;
     for (size_t i = 0; path[i] && path[i] != '?'; i++) if (path[i] == '/') cut = i;
     c->path = keep(path, cut ? cut : 1);
-    bool bad = !c->name || !c->value || !c->domain || !c->path, gone = false;
+    bool bad = !c->name || !c->value || !c->domain || !c->path, gone = false, aged = false; // aged: "max-age" counts more than a date
     for (const char* p = line + end; !bad && *p == ';';) {
         p++;
         while (*p == ' ') p++;
@@ -381,14 +430,18 @@ void CookieJar::store(const char* host, const char* path, bool https, const char
             c->whole = true;
             bad = !c->domain;
         } else if (sameNoCase(part, "path")) { if (*v == '/') { kfree(c->path); c->path = keep(v, strlen(v)); bad = !c->path; } }
-        else if (sameNoCase(part, "max-age")) { uint32_t s; if (*v == '-' || *v == '0') gone = true; else if (parseNumber(v, &s)) c->until = now + s; }
-        else if (sameNoCase(part, "expires") && !c->until) { const char* y = findText(v, " 19"); if (y && y[3] >= '0' && y[3] <= '9' && y[4] >= '0' && y[4] <= '9') gone = true; } // 1970: delete
+        else if (sameNoCase(part, "max-age")) { uint32_t s; aged = true; gone = false; c->until = 0; if (*v == '-' || *v == '0') gone = true; else if (parseNumber(v, &s)) c->until = now + s; }
+        else if (sameNoCase(part, "expires") && !aged) { const int64_t when = cookieDate(v); if (when >= 0 && now) { if (when <= now) gone = true; else c->until = when; }  const char* y = findText(v, " 19"); if (y && y[3] >= '0' && y[3] <= '9' && y[4] >= '0' && y[4] <= '9') gone = true; } // 1970: delete
     }
     if (c->secure && !https) bad = true;
     if (!bad && startsWith(c->name, "__Secure-") && !c->secure) bad = true;
     if (!bad && startsWith(c->name, "__Host-") && (!c->secure || c->whole || strcmp(c->path, "/"))) bad = true;
     if (script) for (Cookie* o = first; o && !bad; o = o->next) bad = o->http && strcmp(o->name, c->name) == 0 && strcmp(o->domain, c->domain) == 0;
     if (bad) { drop(c); return; }
+    if (record) recordOf(*c, gone, *record);
+    put(c, gone);
+}
+void CookieJar::put(Cookie* c, bool gone) { // instead of the one before it
     for (Cookie** p = &first; *p; p = &(*p)->next) if (strcmp((*p)->name, c->name) == 0 && strcmp((*p)->domain, c->domain) == 0 && strcmp((*p)->path, c->path) == 0) { Cookie* old = *p; *p = old->next; drop(old); count--; break; }
     if (gone) { drop(c); return; }
     if (count >= 300) { // the one not used for longest goes
@@ -410,7 +463,7 @@ void CookieJar::header(const char* host, const char* path, bool https, int64_t n
         size_t n = strlen(c->path);
         if ((c->whole ? !below(host, c->domain) : strcmp(host, c->domain) != 0) || (c->secure && !https) || (script && c->http) || (c->until && c->until < now)) continue;
         if (strlen(path) < n || memcmp(path, c->path, n) || (n && c->path[n - 1] != '/' && path[n] && path[n] != '/' && path[n] != '?')) continue;
-        if (out.len - start > 7000) break;
+        if (out.len - start > 16000) break;
         c->used = ++turn;
         if (out.len > start) out.append("; ");
         out.append(c->name); out.append("="); out.append(c->value);

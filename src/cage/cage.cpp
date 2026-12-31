@@ -1,4 +1,5 @@
 #include <letters.hpp>
+#include <cookie_store.hpp>
 #include <privacy.hpp>
 #include <cage.hpp>
 
@@ -93,6 +94,7 @@ static void refresh(Cage* c) { // what the program can see
     n.full = deskFull(); n.sound = soundHere();
     n.columns = g_termCols;
     n.letters = lettersVersion();
+    n.cookies = cookiesVersion();
     if (v) { n.wantW = v->wantW; n.wantH = v->wantH; n.scale = v->scale; n.mouseX = v->mouseX; n.mouseY = v->mouseY; }
     const uint32_t colours[CAGE_COLOURS] = {ui::BAR, ui::TITLE, ui::BODY, ui::SIDE, ui::FIELD, ui::HOT, ui::PANEL, ui::LINE, ui::EDGE, ui::KNOB, ui::STRONG, ui::TEXT, ui::SOFT, ui::FAINT, ui::ACCENT, ui::PICK, ui::PICK_HOT};
     for (int i = 0; i < CAGE_COLOURS; i++) n.colour[i] = colours[i];
@@ -414,6 +416,18 @@ static int64_t answer(Cage* c, Space* s, const Regs* r) {
             return static_cast<int64_t>(t.count | static_cast<uint64_t>(keys) << 32);
         }
         case CAGE_PATH: { TorRelay t[3]; Site site(c, a); memset(static_cast<void*>(t), 0, sizeof(t)); return torModePath(t) && copyOut(s, b, t, sizeof(t)); }
+        case CAGE_COOKIE: { // only tabs that go without Tor
+            if (c->tor || c->text || torModeActive()) return 0;
+            uint8_t* t = static_cast<uint8_t*>(kmallocAny(COOKIE_PIECE));
+            int64_t got = 0;
+            if (t && d >> 32) {
+                uint32_t since;
+                if (copyIn(s, &since, a, 4)) { const uint32_t n = cookiesNext(&since, t, COOKIE_PIECE); if (n && copyOut(s, b, t, n)) got = n; copyOut(s, a, &since, 4); }
+            } else if (t && d <= COOKIE_PIECE && copyIn(s, t, b, d)) { cookiesPut(a, t, static_cast<uint32_t>(d)); got = 1; }
+            if (t) memset(t, 0, COOKIE_PIECE);
+            kfree(t);
+            return got;
+        }
         case CAGE_LETTERS: { // each one is shown to a program once and then stays
             const uint8_t* q;
             size_t n;

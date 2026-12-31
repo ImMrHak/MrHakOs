@@ -33,10 +33,16 @@ struct CookieJar {
     Cookie* first = nullptr;
     int count = 0;
     uint32_t turn = 0;
-    void store(const char* host, const char* path, bool https, const char* line, int64_t now, bool script = false);
+    void store(const char* host, const char* path, bool https, const char* line, int64_t now, bool script = false, Buffer* record = nullptr); // record: what changed, for apply()
+    void apply(const char* record, size_t n); // the same change in another tab
     void header(const char* host, const char* path, bool https, int64_t now, Buffer& out, bool script = false); // "a=b; c=d"
     int forSite(const char* site) const;
     void clear();
+private:
+    void put(Cookie* c, bool gone);
 };
+
+// The day in a date such as "Wed, 21 Oct 2026 07:28:00 GMT", in seconds since 1970; -1: none.
+int64_t cookieDate(const char* text);
 
 #endif

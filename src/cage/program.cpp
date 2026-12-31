@@ -1,6 +1,7 @@
 // The browser as a program of its own: what browser.cpp and the page engine expect
 // of the kernel, made of the calls in cage.hpp. This runs in the unprivileged mode.
 #include <letters.hpp>
+#include <cookie_store.hpp>
 #include <cage.hpp>
 #include <clock.hpp>
 #include <console.hpp>
@@ -152,6 +153,9 @@ bool deskKey(int key) { return key == DESK_FULL && ask(CAGE_FULL); }
 void deskPaste(bool lines) { ask(CAGE_PASTE, lines); }
 void deskSay(const char* text) { ask(CAGE_SAY, at(text)); }
 void deskBrowser(const char* url, bool) { ask(CAGE_TAB, at(url)); }
+uint32_t cookiesVersion() { return g_now->cookies; }
+void cookiesPut(uint64_t key, const uint8_t* d, uint32_t n) { ask(CAGE_COOKIE, key, at(d), n); }
+uint32_t cookiesNext(uint32_t* since, uint8_t* to, uint32_t) { return static_cast<uint32_t>(ask(CAGE_COOKIE, at(since), at(to), 1ull << 32)); } // room is COOKIE_PIECE
 uint32_t lettersVersion() { return g_now->letters; }
 bool lettersData(int font, const uint8_t** d, size_t* n) {
     uint64_t len = 0;
