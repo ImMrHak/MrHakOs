@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Build a USB stick image that starts in legacy BIOS and in UEFI mode.
 
-    make_usb.py OUTPUT LONGMODE_ELF KERNEL32_ELF UEFI_LOADER VERSION
+    make_usb.py OUTPUT LONGMODE_ELF KERNEL32_ELF UEFI_LOADER VERSION [CERTIFICATE.cer]
+
+With a certificate the loader has to be signed by its key. Then the image also starts with
+Secure Boot, by way of shim (secureboot/), once its owner has allowed that certificate.
 
 Needs grub-mkimage (GRUB with the i386-pc and x86_64-efi platforms), mtools and
 mkfs.vfat. No root, no mounting. GRUB_DIR names another GRUB module directory.
@@ -44,7 +47,7 @@ menuentry "MrHakOS, safe start (no USB, no network, simple screen)" {
 
 
 def main():
-    if len(sys.argv) != 6:
+    if len(sys.argv) not in (6, 7):
         sys.exit(__doc__)
     out, kernels = sys.argv[1], dict(zip(("new64", "new32"), sys.argv[2:4]))
     grub = os.environ.get("GRUB_DIR", "/usr/lib/grub")
@@ -66,8 +69,17 @@ def main():
             subprocess.run(["grub-mkimage", "-d", f"{grub}/{platform}", "-O", platform, "-c", f"{t}/early",
                             "-p", "/boot/grub", "-o", target, *MODULES, *extra], check=True)
 
-        shutil.copy(sys.argv[4], f"{t}/tree/EFI/BOOT/BOOTX64.EFI")
-        image("x86_64-efi", f"{t}/tree/EFI/BOOT/GRUBX64.EFI", ["efi_gop"])
+        # The loader reads there where it lies; the installer changes the word (markPlace in install.cpp).
+        open(f"{t}/tree/boot/place.txt", "w").write("mrhakos.from=stick\n")
+        if len(sys.argv) == 7:
+            here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "secureboot")
+            shutil.copy(f"{here}/shimx64.efi", f"{t}/tree/EFI/BOOT/BOOTX64.EFI")
+            shutil.copy(f"{here}/mmx64.efi", f"{t}/tree/EFI/BOOT/mmx64.efi")
+            shutil.copy(sys.argv[4], f"{t}/tree/EFI/BOOT/grubx64.efi")
+            shutil.copy(sys.argv[6], f"{t}/tree/mrhakos.cer")
+        else:
+            shutil.copy(sys.argv[4], f"{t}/tree/EFI/BOOT/BOOTX64.EFI")
+        image("x86_64-efi", f"{t}/tree/EFI/BOOT/GRUBFULL.EFI", ["efi_gop"])
         if os.path.isdir(f"{grub}/i386-efi"):
             image("i386-efi", f"{t}/tree/EFI/BOOT/BOOTIA32.EFI", ["efi_gop"])
         image("i386-pc", f"{t}/core", ["biosdisk", "vbe"])
@@ -77,7 +89,7 @@ def main():
             f.truncate((SECTORS - START) * SECTOR)
         subprocess.run(["mkfs.vfat", "-F", "32", "-s", "2", "-n", "MRHAKOS", "-i", f"4D48{major * 100 + minor:04X}", "-h", str(START), fat],
                        check=True, stdout=subprocess.DEVNULL)
-        subprocess.run(["mcopy", "-s", "-i", fat, f"{t}/tree/EFI", f"{t}/tree/boot", "::/"], check=True)
+        subprocess.run(["mcopy", "-s", "-i", fat, *(f"{t}/tree/{n}" for n in sorted(os.listdir(f"{t}/tree"))), "::/"], check=True)
 
         # The boot sector loads the sector after it, which loads the rest of
         # GRUB from the free space before the partition.

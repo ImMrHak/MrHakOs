@@ -9,7 +9,7 @@
 
 Starts from a USB stick or a hard disk. Runs in memory and forgets everything when you switch it off, unless you ask it to keep your files, encrypted.
 
-[![Version 14.1](https://img.shields.io/badge/version-14.1-2563eb)](https://github.com/ImMrHak/MrHakOs/releases/latest)
+[![Version 14.2](https://img.shields.io/badge/version-14.2-2563eb)](https://github.com/ImMrHak/MrHakOs/releases/latest)
 [![License: all rights reserved](https://img.shields.io/badge/license-all%20rights%20reserved-b91c1c)](LICENSE)
 [![C++17 and Assembly](https://img.shields.io/badge/C%2B%2B17-Assembly-2563eb)](docs/DEVELOPMENT.md)
 [![x86: 32 and 64-bit](https://img.shields.io/badge/x86-32%20%7C%2064--bit-0f766e)](#requirements)
@@ -100,7 +100,8 @@ flowchart LR
 **To run it**
 
 - A PC with an Intel or AMD processor, or [QEMU](https://www.qemu.org) to try it in a window.
-- For a real PC: a USB stick, and Secure Boot switched off.
+- For a real PC: a USB stick. Secure Boot can stay on: the first start then asks you once to
+  [allow the key of MrHakOS](docs/USER-GUIDE.md#secure-boot).
 
 **To build it**
 
@@ -199,7 +200,8 @@ download them yourself. `sudo mrhak install` can get them too, when it can't rea
 
 | You see | What to do |
 |---|---|
-| The stick isn't in the boot menu | Switch off Secure Boot and Fast Boot, and shut Windows down with **Shift** held. Plug the stick in before you switch on. |
+| A blue page with "Security Violation" | Secure Boot doesn't know the key yet: [allow it](docs/USER-GUIDE.md#secure-boot), or switch Secure Boot off. |
+| The stick isn't in the boot menu | Switch off Fast Boot, and shut Windows down with **Shift** held. Plug the stick in before you switch on. |
 | It starts, then stops | Press **Esc** (UEFI) or hold **Shift** (BIOS) right at the start and choose the safe start. |
 | The installer finds no disk | Set the storage mode to AHCI in the firmware setup (not Intel RST or RAID). A Windows on that computer may no longer start then. |
 | No Wi-Fi card found | Run `make wifi-firmware` before `make usb-image`. A phone with USB tethering works too. |

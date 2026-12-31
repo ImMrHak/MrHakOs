@@ -582,7 +582,7 @@ lsblk -o NAME,SIZE,MODEL,TRAN       # find the stick
 sudo python3 scripts/write_usb.py /dev/sdX bin/mrhakos-usb.img
 ```
 
-Turn Secure Boot off and choose the stick in the boot menu. There is no menu: it starts by itself.
+Choose the stick in the boot menu. There is no menu: it starts by itself.
 
 | Computer | What starts |
 |---|---|
@@ -590,7 +590,22 @@ Turn Secure Boot off and choose the stick in the boot menu. There is no menu: it
 | Legacy BIOS | GRUB, hidden; it picks the 64-bit or 32-bit kernel for the processor |
 | UEFI, 32-bit | GRUB |
 
-If something goes wrong, press Esc just as it starts (UEFI) or hold Shift (BIOS). That shows a safe start without USB and network.
+If something goes wrong, press Esc just as it starts (UEFI) or hold Shift (BIOS). That shows a safe start without USB and network. With Secure Boot on there is no menu: Esc makes the safe start at once.
+
+#### Secure Boot
+
+The releases start with Secure Boot on. The first time, your PC doesn't know the key of MrHakOS and shows a blue page:
+
+1. "Verification failed: Security Violation": press Enter.
+2. "Press any key to perform MOK management": press a key within 10 seconds.
+3. Choose **Enroll key from disk**, then **MRHAKOS**, then **mrhakos.cer**.
+4. Choose **Continue**, **Yes** and **Reboot**.
+
+That is needed once for each PC, and it also counts for an installed system and its updates. From then on your PC starts everything signed with this key, until you reset the keys in its firmware setup. `sys security` shows whether Secure Boot is on.
+
+- Some PCs only accept systems from Microsoft at first. Their firmware setup has a switch such as "Allow Microsoft 3rd party UEFI CA".
+- The check covers the file with the 64-bit system. It does not cover a PC with a 32-bit UEFI or a BIOS.
+- An image you build yourself has no signature unless you make a key: `make secureboot-key`, then `make usb-image`. Without one, switch Secure Boot off.
 
 `make release-iso` makes the same thing as `bin/mrhakos.iso`, which also starts from a CD, real or virtual. That is the file attached to the releases. Written to a stick byte by byte it equals the stick image, and the system can be installed from it. In Rufus choose "DD image" mode. Started as a CD, `mrhak install` gets the system from the network.
 

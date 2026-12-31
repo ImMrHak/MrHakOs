@@ -12,6 +12,7 @@ int installDisks(DiskChoice* out, int most, bool* hidden); // looks for disks an
 enum InstallState : uint8_t { IN_REST, IN_WORKS, IN_DONE, IN_FAILED };
 struct InstallNews { volatile InstallState state; volatile int part; char text[160]; }; // part: of a thousand
 extern InstallNews g_install;
+extern bool g_secureBoot;               // the loader says so
 extern bool g_bootedUefi, g_bootedDisk;  // how this start came about; g_bootedDisk: from an installed system
 bool installStart(const char* disk);     // in a task of its own; false: it is at work already
 static const uint32_t KEEP_AT = 194u * 2048;  // sector where the storage begins

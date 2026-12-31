@@ -1,9 +1,12 @@
-// MrHakOS UEFI loader: \EFI\BOOT\BOOTX64.EFI
+// MrHakOS UEFI loader: \EFI\BOOT\GRUBX64.EFI, the name that shim (BOOTX64.EFI) starts. Shim is
+// signed by Microsoft and checks our signature on this file (docs/DEVELOPMENT.md, Secure Boot).
+// Without a key to sign with, this file is BOOTX64.EFI itself.
 //
 // Starts the 64-bit kernel without a menu, in the screen's own resolution. The
 // kernel and the Wi-Fi firmware are inside this file. It hands over the same
 // information as GRUB does (Multiboot2), so the kernel has one way in.
-// If anything is unusual, or Esc is held, it starts GRUB beside it instead.
+// If anything is unusual, or Esc is held, it starts GRUB beside it instead. GRUB would load any
+// kernel, so with Secure Boot it stays off, and Esc means the safe start.
 //
 // Reference: UEFI specification 2.10, chapters 4, 7, 9 and 12.
 #include <stdint.h>
@@ -17,6 +20,8 @@ static const Guid EDID_ACTIVE = {0xbd8c1056, 0x9f36, 0x44ec, {0x92, 0xa8, 0xa6, 
 static const Guid EDID_FOUND = {0x1c0c34f6, 0xd380, 0x41fa, {0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa}};
 static const Guid LOADED_IMAGE = {0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 static const Guid DEVICE_PATH = {0x09576e91, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+static const Guid FILE_SYSTEM = {0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+static const Guid GLOBAL = {0x8be4df61, 0x93ca, 0x11d2, {0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c}};
 static const Guid ACPI_2 = {0x8868e871, 0xe4f1, 0x11d3, {0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
 static const Guid ACPI_1 = {0xeb9d2d30, 0x2d88, 0x11d3, {0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
 
@@ -49,11 +54,21 @@ struct BootServices {
 static_assert(__builtin_offsetof(BootServices, handleProtocol) == 152 && __builtin_offsetof(BootServices, loadImage) == 200 &&
               __builtin_offsetof(BootServices, exitBootServices) == 232 && __builtin_offsetof(BootServices, setWatchdog) == 256 &&
               __builtin_offsetof(BootServices, locateHandleBuffer) == 312, "UEFI layout");
+struct Output { void* reset; EFI Status (*write)(Output*, const char16_t*); };
+struct Runtime { Header header; void* other[6]; EFI Status (*getVariable)(const char16_t*, const Guid*, uint32_t*, uint64_t*, void*); };
+struct File {
+    uint64_t revision;
+    EFI Status (*open)(File*, File**, const char16_t* name, uint64_t mode, uint64_t attributes);
+    EFI Status (*close)(File*);
+    void* erase;
+    EFI Status (*read)(File*, uint64_t* size, void* to);
+};
+struct FileSystem { uint64_t revision; EFI Status (*openVolume)(FileSystem*, File**); };
 struct SystemTable {
     Header header;
     uint16_t* vendor; uint32_t revision, pad;
-    Handle inHandle; Input* in; Handle outHandle; void* out; Handle errHandle; void* err;
-    void* runtime; BootServices* boot;
+    Handle inHandle; Input* in; Handle outHandle; Output* out; Handle errHandle; void* err;
+    Runtime* runtime; BootServices* boot;
     uint64_t tables; struct { Guid id; void* table; }* table;
 };
 struct ModeInfo { uint32_t version, width, height, format, red, green, blue, other, perLine; };
@@ -167,13 +182,22 @@ static Graphics* chooseScreen(BootServices* b, SystemTable* st) {
 // ---------------------------------------------------------------------------
 // GRUB, for everything unusual
 // ---------------------------------------------------------------------------
-static Status startGrub(Handle self, BootServices* b, char why) {
+static bool g_secure;
+static Status startGrub(Handle self, SystemTable* st, char why) {
+    BootServices* b = st->boot;
     // Shown on a serial cable, if there is one.
     asm volatile("outb %0, %1" :: "a"(why), "Nd"(static_cast<uint16_t>(0x3F8)));
+    if (g_secure) {
+        static char16_t text[] = u"\r\nMrHakOS cannot start on this PC with Secure Boot on (?). Switch it off in the firmware setup.\r\n";
+        for (char16_t& c : text) if (c == '?') c = static_cast<char16_t>(why);
+        if (st->out) st->out->write(st->out, text);
+        b->stall(10000000);
+        return 1;
+    }
     LoadedImage* me = nullptr;
     uint8_t* path = nullptr;
     if (b->handleProtocol(self, &LOADED_IMAGE, reinterpret_cast<void**>(&me)) || b->handleProtocol(me->device, &DEVICE_PATH, reinterpret_cast<void**>(&path))) return 1;
-    static const char16_t FILE[] = u"\\EFI\\BOOT\\GRUBX64.EFI";
+    static const char16_t FILE[] = u"\\EFI\\BOOT\\GRUBFULL.EFI";
     static uint8_t full[1024];
     uint32_t n = 0;
     while (path[n] != 0x7F && n < 900) n += path[n + 2] | path[n + 3] << 8;
@@ -190,8 +214,34 @@ static Status startGrub(Handle self, BootServices* b, char why) {
 }
 
 // ---------------------------------------------------------------------------
-// The installer changes the last word when it puts this file on a hard disk (install.cpp).
-extern "C" { extern const char start_words[] __attribute__((used)); const char start_words[] = "mrhakos.uefi mrhakos.from=stick"; }
+// What revocation lists know this file by (shim, SBAT.md): the number goes up when older versions must not start any more.
+extern "C" { __attribute__((used, section(".sbat"))) extern const char sbat[] =
+    "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
+    "mrhakos,1,MrHakOS,mrhakos,1,https://github.com/ImMrHak/MrHakOs\n"; }
+
+// Whether this lies on a stick or on a hard disk: the installer writes it into a small file
+// (markPlace in install.cpp), as this one is signed. The file is not, so it can only choose
+// between the two words that are here.
+static const char SAFE[] = " mrhakos.nousb mrhakos.nonet mrhakos.nogpu mrhakos.nopad mrhakos.nokeep mrhakos.noacpi";
+static char g_words[256];
+static uint32_t g_wordsSize;            // with the zero at the end
+static void addWord(const char* w) { while (*w) g_words[g_wordsSize++] = *w++; }
+static bool onDisk(BootServices* b, Handle device) {
+    FileSystem* fs = nullptr;
+    File *root = nullptr, *f = nullptr;
+    char text[18] = {}; // "mrhakos.from=disk "
+    uint64_t n = sizeof(text);
+    if (b->handleProtocol(device, &FILE_SYSTEM, reinterpret_cast<void**>(&fs)) || !fs || fs->openVolume(fs, &root) || !root) return false;
+    const bool ok = !root->open(root, &f, u"\\boot\\place.txt", 1, 0) && f && !f->read(f, &n, text) && n == sizeof(text);
+    if (f) f->close(f);
+    root->close(root);
+    return ok && text[12] == '=' && text[13] == 'd' && text[14] == 'i' && text[15] == 's' && text[16] == 'k';
+}
+static bool secureBoot(SystemTable* st) {
+    uint8_t on = 0;
+    uint64_t size = 1;
+    return !st->runtime->getVariable(u"SecureBoot", &GLOBAL, nullptr, &size, &on) && on == 1;
+}
 static uint8_t g_map[65536] __attribute__((aligned(16)));
 static uint32_t* g_out;
 static void tag(uint32_t type, uint32_t size) { g_out[0] = type; g_out[1] = size; }
@@ -204,9 +254,11 @@ static uint32_t kindOf(uint32_t type) {
 extern "C" EFI Status efi_main(Handle self, SystemTable* st) {
     BootServices* b = st->boot;
     b->setWatchdog(0, 0, 0, nullptr);
+    g_secure = secureBoot(st);
+    bool safe = false;
     Key key = {};
     for (int i = 0; i < 12 && st->in; i++) { // a quarter of a second to press Esc
-        while (!st->in->read(st->in, &key)) if (key.scan == 0x17) return startGrub(self, b, 'a');
+        while (!st->in->read(st->in, &key)) if (key.scan == 0x17) { if (!g_secure) return startGrub(self, st, 'a'); safe = true; }
         b->stall(20000);
     }
 
@@ -214,13 +266,18 @@ extern "C" EFI Status efi_main(Handle self, SystemTable* st) {
     asm volatile("mov %%cr4, %0; mov %%rsp, %1" : "=r"(cr4), "=r"(stack));
     LoadedImage* me = nullptr;
     // What must survive until the kernel runs may not lie where it goes.
-    if (cr4 & 1u << 12 || b->handleProtocol(self, &LOADED_IMAGE, reinterpret_cast<void**>(&me)) || me->base < INFO_LIMIT || stack < INFO_LIMIT) return startGrub(self, b, 'b');
+    if (cr4 & 1u << 12 || b->handleProtocol(self, &LOADED_IMAGE, reinterpret_cast<void**>(&me)) || me->base < INFO_LIMIT || stack < INFO_LIMIT) return startGrub(self, st, 'b');
+    addWord("mrhakos.uefi mrhakos.from=");
+    addWord(onDisk(b, me->device) ? "disk" : "stick");
+    if (g_secure) addWord(" mrhakos.secure");
+    if (safe) addWord(SAFE);
+    g_wordsSize++;
     // Page tables (18), a table of segments and the Wi-Fi firmware.
     uint64_t wifi = static_cast<uint64_t>(wifi_end - wifi_start), pages = 19 + (wifi + PAGE - 1) / PAGE, room = 0xFFFFFFFF;
-    if (b->allocatePages(1, 2, pages, &room)) return startGrub(self, b, 'c');
-    if (room < INFO_LIMIT) { b->freePages(room, pages); return startGrub(self, b, 'd'); }
+    if (b->allocatePages(1, 1, pages, &room)) return startGrub(self, st, 'c');
+    if (room < INFO_LIMIT) { b->freePages(room, pages); return startGrub(self, st, 'd'); }
     Graphics* g = chooseScreen(b, st);
-    if (!g) { b->freePages(room, pages); return startGrub(self, b, 'e'); }
+    if (!g) { b->freePages(room, pages); return startGrub(self, st, 'e'); }
 
     uint64_t* tables = reinterpret_cast<uint64_t*>(room); // the first 16 GiB, one to one
     memset(tables, 0, 19 * PAGE);
@@ -256,7 +313,7 @@ extern "C" EFI Status efi_main(Handle self, SystemTable* st) {
             for (uint64_t at = 0; at < size; at += each) {
                 const MemoryRange* r = reinterpret_cast<const MemoryRange*>(g_map + at);
                 uint64_t end = r->start + r->pages * PAGE;
-                if (r->start < INFO_LIMIT && end > KERNEL_AT && kindOf(r->type) != 1) { b->freePages(room, pages); return startGrub(self, b, 'f'); }
+                if (r->start < INFO_LIMIT && end > KERNEL_AT && kindOf(r->type) != 1) { b->freePages(room, pages); return startGrub(self, st, 'f'); }
             }
             checked = true;
         }
@@ -272,9 +329,7 @@ extern "C" EFI Status efi_main(Handle self, SystemTable* st) {
     info[-3] = static_cast<uint32_t>(room + 19 * PAGE);
     info[-2] = 0; // the memory map says that this is in use
     g_out = info + 2;
-    const char* words = start_words;
-    asm volatile("" : "+r"(words)); // read it as it is in the file
-    tag(1, 8 + sizeof(start_words)); memcpy(g_out + 2, words, sizeof(start_words)); endTag();
+    tag(1, 8 + g_wordsSize); memcpy(g_out + 2, g_words, g_wordsSize); endTag();
     const ModeInfo* m = g->mode->info;
     tag(8, 38);
     memcpy(g_out + 2, &g->mode->base, 8);

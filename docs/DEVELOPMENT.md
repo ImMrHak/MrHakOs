@@ -81,7 +81,7 @@ make run32-net
 When QEMU opens you will see the boot animation. With a graphical start the welcome page follows (press Enter to skip it); then the prompt:
 
 ```
-MrHakOS 14.1  64-bit, 128M memory
+MrHakOS 14.2  64-bit, 128M memory
 user@mrhakos:~$
 ```
 
@@ -182,6 +182,7 @@ MrHakOS/
 │   ├── udp_server.py               # Host-side UDP listener for manual testing
 │   ├── wait_log.py                 # Lets smoke tests follow the serial log
 │   └── gen_ca_roots.py             # Regenerate the built-in authority list
+├── secureboot/                      # shim and MokManager, signed by Microsoft and Debian (see Secure Boot)
 └── src/
     ├── cage/                        # The browser as a program (64-bit): its start, and the kernel functions it expects
     ├── boot/
@@ -916,7 +917,25 @@ MrHakOS is intended to behave more like a real Linux/Windows-style operating sys
 A disk has two places of 96 MiB for the system, at sectors 2048 and 198656, and two for GRUB. An update goes to
 the place not in use, is read back and compared, and then one sector is written: the GPT header, or the boot
 sector on disks set up from a BIOS computer. Before that sector the old system counts, after it the new one.
-The version is in the serial number of the FAT partition (`4D48` and 1401 for 14.1).
+The version is in the serial number of the FAT partition (`4D48` and 1402 for 14.2).
+
+### Secure Boot
+
+| File on the stick | What it is |
+|---|---|
+| `EFI/BOOT/BOOTX64.EFI` | shim 16.1 from Debian, signed by Microsoft (`secureboot/shimx64.efi`) |
+| `EFI/BOOT/grubx64.efi` | our `uefi_loader.cpp` with the kernel inside. Shim starts this name and checks its signature |
+| `EFI/BOOT/mmx64.efi` | MokManager, the blue page that allows a key; signed by Debian |
+| `mrhakos.cer` | the certificate to allow |
+| `EFI/BOOT/GRUBFULL.EFI` | GRUB, not signed. The loader starts it on Esc or in odd conditions, never with Secure Boot on |
+| `boot/place.txt` | `mrhakos.from=stick` or `disk `. The installer changes it, as it cannot change a signed file |
+
+`make secureboot-key` makes a key in `~/.config/mrhakos` (or `SB_DIR`). It must never get into the repository: whoever has it
+can sign other systems that these PCs start. `make usb-image` signs with it if it is there; without it the loader is `BOOTX64.EFI` itself.
+
+- What shim starts is the whole 64-bit system in one file, so nothing unsigned is loaded after it. `place.txt` can only choose between two words.
+- If an old version must not start any more, raise the number of `mrhakos` in the `.sbat` text of the loader.
+- Test with OVMF: `OVMF_CODE.secboot.4m.fd` on `-M q35,smm=on`, and variables from `virt-fw-vars --enroll-generate test --secure-boot`.
 
 ### Encrypted storage
 

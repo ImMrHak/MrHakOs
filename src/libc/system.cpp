@@ -154,6 +154,7 @@ static int sysSecurity(int, char**) {
     outLabel("Kernel code"); out("%s\n", verifyKernelWx() ? "cannot be changed, and data cannot run (W^X enforced, checked now)" : "W^X NOT enforced");
     outLabel("Interrupts"); out("tables are %s\n", m.idtSealed ? "sealed" : "writable");
     outLabel("Processor"); out("write protection %s, no-execute %s, SMEP %s, SMAP %s, UMIP %s\n", m.writeProtectEnabled ? "on" : "off", m.nxEnabled ? "on" : "off", m.smepEnabled ? "on" : "off", m.smapEnabled ? "on" : "off", m.umipEnabled ? "on" : "off");
+    outLabel("Secure Boot"); out("%s\n", g_secureBoot ? "on: the firmware has checked this system before it started" : g_bootedUefi ? "off" : "not with this way of starting");
     outLabel("Spoof"); out(getSpoofMode() == SPOOF_MODE_PERMANENT
             ? "identity is permanent, stored on disk sector %u\n" : "identity is new at every start\n", SPOOF_SECTOR);
     return 0;

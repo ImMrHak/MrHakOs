@@ -39,7 +39,7 @@ static const uint8_t UPDATE_KEY[32] = {
 };
 
 InstallNews g_install = {IN_REST, 0, ""};
-bool g_bootedUefi = false, g_bootedDisk = false;
+bool g_bootedUefi = false, g_bootedDisk = false, g_secureBoot = false;
 
 struct System { // a whole one in memory
     uint8_t boot[512];
@@ -288,7 +288,8 @@ bool installClaim(Drive& d, uint64_t sectors) {
     return ok;
 }
 
-// The loaders tell the kernel where it was started from: a word in them, always of the same length.
+// The loaders tell the kernel where it was started from: a word in grub.cfg and place.txt, always of the
+// same length. The signed files do not hold it, so they stay as they are.
 static void markPlace(System& s, bool stick) {
     static const char WORD[] = "mrhakos.from=";
     const uint32_t n = s.partN * 512 - 32;

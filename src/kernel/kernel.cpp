@@ -156,6 +156,7 @@ extern "C" void kernel_main(unsigned int mb_magic, unsigned int mb_info_addr) {
     if (!(have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.nonet")) && kernelNetwork.getInfo().rtl8139Present && kernelNetwork.refreshLink()) kernelNetwork.startDhcp();
     splashStage("Painting the desktop");
     g_bootedDisk = have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.from=disk");
+    g_secureBoot = have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.secure");
     g_bootedUefi = have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.uefi");
     if (vga.graphical() && !(have_mb2 && mb2_cmdline_has(mb_info_addr, "mrhakos.nogpu"))) {
         const Glass s = vga.glass(0);

@@ -404,7 +404,7 @@ $(BUILD_DIR)/desktop.o $(BUILD_DIR)/desktop64.o: $(SRC_DIR)/libc/desktop_pane.in
 $(BUILD_DIR)/tune.o $(BUILD_DIR)/tune64.o: $(SRC_DIR)/libc/mp3_tables.inc
 $(BUILD_DIR)/pdf.o $(BUILD_DIR)/pdf64.o: $(wildcard $(SRC_DIR)/libc/pdf_*.inc)
 
-.PHONY: all wifi-firmware usb-image release-iso all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
+.PHONY: all wifi-firmware usb-image secureboot-key release-iso all32 all64 run run32 run32-net run64 run64-net run-grub run-uefi check-tools check-grub-tools doctor install-deps-help check-sizes32 check-sizes64 smoke smoke32 smoke64 smoke32-net smoke32-net-e1000 smoke64-net smoke32-tor smoke32-tor-anon smoke32-https smoke32-curl-socks5 iso grubiso secureboot-files iso-checksum boot-report grub-menu-config grub-assets clean
 
 all: all32
 
@@ -644,8 +644,24 @@ iso: boot-report iso-checksum
 	@echo "=> SHA256: $$(cut -d' ' -f1 $(GRUB_ISO_SHA))"
 
 # A stick that starts in legacy BIOS and in UEFI mode.
-usb-image: $(KERNEL_ELF) $(LONGBOOT_ELF) $(UEFI_LOADER)
-	@python3 scripts/make_usb.py $(BUILD_DIR)/mrhakos-usb.img $(LONGBOOT_ELF) $(KERNEL_ELF) $(UEFI_LOADER) $(shell sed -n 's/.*MRHAKOS_VERSION "\(.*\)"/\1/p' $(SRC_DIR)/libc/include/kernel.hpp)
+# With a key of your own (make secureboot-key) the image also starts with Secure Boot.
+# The key stays out of the repository: whoever has it can sign other systems that such PCs accept.
+SB_DIR ?= $(HOME)/.config/mrhakos
+SB_FILES := $(and $(wildcard $(SB_DIR)/secureboot.key),$(wildcard $(SB_DIR)/secureboot.crt))
+UEFI_SIGNED := $(BUILD_DIR)/BOOTX64.signed.EFI
+$(UEFI_SIGNED): $(UEFI_LOADER) $(wildcard $(SB_DIR)/secureboot.*)
+	@echo "=> Signing the UEFI loader"
+	@sbsign --key $(SB_DIR)/secureboot.key --cert $(SB_DIR)/secureboot.crt --output $@ $< 2>&1 | grep -v "^Signing Unsigned\|gaps in the section table\|gap in section table" || true
+	@sbverify --cert $(SB_DIR)/secureboot.crt $@ >/dev/null
+	@openssl x509 -in $(SB_DIR)/secureboot.crt -outform der -out $(BUILD_DIR)/mrhakos.cer
+secureboot-key:
+	@test ! -e $(SB_DIR)/secureboot.key || { echo "There is a key already: $(SB_DIR)/secureboot.key"; exit 1; }
+	@mkdir -p $(SB_DIR); umask 077; openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 7300 -subj "/CN=MrHakOS Secure Boot" \
+		-addext basicConstraints=critical,CA:FALSE -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=codeSigning \
+		-keyout $(SB_DIR)/secureboot.key -out $(SB_DIR)/secureboot.crt 2>/dev/null
+	@echo "=> $(SB_DIR)/secureboot.key. Keep a copy: without it, PCs have to allow a new key"
+usb-image: $(KERNEL_ELF) $(LONGBOOT_ELF) $(if $(SB_FILES),$(UEFI_SIGNED),$(UEFI_LOADER))
+	@python3 scripts/make_usb.py $(BUILD_DIR)/mrhakos-usb.img $(LONGBOOT_ELF) $(KERNEL_ELF) $(if $(SB_FILES),$(UEFI_SIGNED),$(UEFI_LOADER)) $(shell sed -n 's/.*MRHAKOS_VERSION "\(.*\)"/\1/p' $(SRC_DIR)/libc/include/kernel.hpp) $(if $(SB_FILES),$(BUILD_DIR)/mrhakos.cer)
 
 # The same as a file that also starts from a CD, for virtual machines and for releases.
 release-iso: usb-image

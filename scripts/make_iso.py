@@ -26,7 +26,11 @@ README = b"""MrHakOS
 Write this file to a USB stick byte by byte, for example with
   sudo dd if=mrhakos.iso of=/dev/sdX bs=4M conv=fsync
 or with Rufus in "DD image" mode. That erases the stick. Copying the files
-is not enough. Switch Secure Boot off to start it.
+is not enough.
+
+With Secure Boot on, the first start shows a blue page: press a key, choose
+"Enroll key from disk", MRHAKOS, mrhakos.cer, Continue, Yes, Reboot.
+Or switch Secure Boot off.
 
 https://github.com/ImMrHak/MrHakOs
 """
