@@ -1725,7 +1725,7 @@ static void submit(Ui& u, Elem* form, Elem* by) {
             add(name, v ? v : text.text(), v ? strlen(v) : text.len);
             text.release();
         } else if (isType(n, "checkbox") || isType(n, "radio")) { if (f->checked) add(name, value ? value : "on", value ? strlen(value) : 2); }
-        else if (!f->changed) { const char* v = n->tag == T_TEXTAREA ? n->first ? n->first->text : "" : value ? value : ""; add(name, v, strlen(v)); } // may be longer than a field holds
+        else if (!f->changed) { const char* v = attrOf(n, LONG_VALUE) ? attrOf(n, LONG_VALUE) : n->tag == T_TEXTAREA ? n->first ? n->first->text : "" : value ? value : ""; add(name, v, strlen(v)); } // may be longer than a field holds
         else add(name, f->text, f->len);
     }
     if (parts) appendFormat(q, "--%s--\r\n", EDGE);

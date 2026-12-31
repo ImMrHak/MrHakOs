@@ -608,7 +608,7 @@ void htmlWrite(const Elem* top, Buffer& b, bool self) {
         } else if (n->tag == T_COMMENT) { b.append("<!--"); b.append(n->text, n->len); b.append("-->"); }
         else if (n->tag != T_FRAGMENT) {
             b.append("<"); b.append(n->name);
-            for (const Attr* a = n->attrs; a; a = a->next) { b.append(" "); b.append(a->name); b.append("=\""); escaped(a->value, strlen(a->value), b, true); b.append("\""); }
+            for (const Attr* a = n->attrs; a; a = a->next) if (*a->name != ' ') { b.append(" "); b.append(a->name); b.append("=\""); escaped(a->value, strlen(a->value), b, true); b.append("\""); }
             b.append(">");
         }
         if (isElement(n->tag) || n->tag == T_FRAGMENT) if (const Elem* k = inside(n)) { n = k; continue; }

@@ -523,7 +523,7 @@ static JsV nodeDo(Vm& vm, Args& a) {
             g_cssScope = nullptr;
             return what == D_MATCHES ? ofBool(hit) : hit ? wrap(d, k) : NUL;
         }
-        case D_NAMES: { Obj* r = jsArray(vm); for (const Attr* k = n->attrs; k; k = k->next) if (!jsPush(vm, r, textOf(vm, k->name))) break; return of(r); }
+        case D_NAMES: { Obj* r = jsArray(vm); for (const Attr* k = n->attrs; k; k = k->next) if (*k->name != ' ' && !jsPush(vm, r, textOf(vm, k->name))) break; return of(r); }
         default: break;
     }
     Text t(vm, a[0]);
@@ -801,7 +801,7 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
             if (what == 1) return ofBool(f->checked);
             if (what == 2) return ofInt(f->chosen == 0xFFFF ? -1 : f->chosen);
             if (what == 3) return ofInt(f->cursor);
-            const char* v = f->changed ? nullptr : n->tag == T_TEXTAREA ? n->first && !n->first->tag ? n->first->text : "" : attrOf(n, "value");
+            const char* v = f->changed ? nullptr : attrOf(n, LONG_VALUE) ? attrOf(n, LONG_VALUE) : n->tag == T_TEXTAREA ? n->first && !n->first->tag ? n->first->text : "" : attrOf(n, "value");
             return v ? textOf(vm, v) : textOf(vm, f->text, f->len);
         }
         if (what == 1) { bool on = jsTrue(a[2]); if (f->checked != on) { f->checked = on; if (inPage(d, n)) stale(d, n, C_TREE); } }
@@ -810,7 +810,7 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
         else {
             Text t(vm, a[2]);
             if (!t.ok) return UNDEF;
-            if (t.b.len >= sizeof(f->text)) { putAttr(*d.p, n, "value", t.c()); f->changed = false; } else f->changed = true;
+            if (t.b.len >= sizeof(f->text)) { putAttr(*d.p, n, LONG_VALUE, t.c()); f->changed = false; } else f->changed = true;
             copyText(f->text, sizeof(f->text), t.c());
             f->len = f->cursor = static_cast<uint16_t>(strlen(f->text));
             if (inPage(d, n)) touch(d);
@@ -1241,7 +1241,7 @@ static void look(Vm& vm, JsV v, Buffer& out, int depth) {
         if (e->tag == T_NONE) { out.append("#text "); out.append(e->text ? e->text : "", e->len > 200 ? 200 : e->len); return; }
         if (!isElement(e->tag)) { out.append(e->name ? e->name : "#fragment"); return; }
         out.append("<"); out.append(e->name ? e->name : "?");
-        for (const Attr* a = e->attrs; a; a = a->next) { out.append(" "); out.append(a->name); if (a->value && *a->value) { out.append("=\""); size_t n = strlen(a->value); out.append(a->value, n > 80 ? 80 : n); out.append("\""); } }
+        for (const Attr* a = e->attrs; a; a = a->next) if (*a->name != ' ') { out.append(" "); out.append(a->name); if (a->value && *a->value) { out.append("=\""); size_t n = strlen(a->value); out.append(a->value, n > 80 ? 80 : n); out.append("\""); } }
         out.append(">");
         return;
     }

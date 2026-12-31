@@ -43,6 +43,9 @@ struct Picture32 { uint32_t* px; int w, h, ownW, ownH; bool clear; uint8_t* sour
 
 // What the user typed or chose. Lives outside the arena's zeroed copies, so it
 // survives a new layout.
+// A value that a script has set and that is too long for `text` lies in the attribute LONG_VALUE, a name
+// no page can write; then `changed` is false and `text` holds only its beginning.
+static const char LONG_VALUE[] = " value";
 struct Field { char text[1024]; uint16_t len; uint16_t cursor; bool checked; uint16_t chosen; bool changed; };
 
 enum : uint8_t { E_HOT = 1, E_FOCUS = 2, E_WITHIN = 4 }; // the mouse is over it; it, or something in it, gets the keys
