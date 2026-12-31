@@ -97,6 +97,7 @@ struct TcpConn {
     bool send(const uint8_t* data, uint32_t len);
     // Exactly `needed` bytes, or fewer on timeout, interrupt or close.
     uint32_t read(uint8_t* out, uint32_t needed, uint32_t timeoutMs);
+    uint32_t room() const;          // bytes that send() takes without waiting
     // Whatever is there, up to cap, waiting for at least one byte.
     uint32_t readSome(uint8_t* out, uint32_t cap, uint32_t timeoutMs);
 #if defined(CAGE)
@@ -125,16 +126,33 @@ struct TcpConn {
     struct Range { uint32_t from, to; };
     Range held[4];                  // data that arrived ahead of a gap, already in rx
     TcpConn* next;
+    bool inside;                    // to a program on this computer: nothing of it reaches a network card
+    TcpConn* mate;                  // its other end; null: closed there
 
     static const uint32_t RX_SIZE = 32768, TX_SIZE = 16384;
 private:
     friend class Network;
     uint32_t window() const;
     bool segment(uint8_t flags, uint32_t seq, const uint8_t* data, uint32_t len);
+    bool give(const uint8_t* data, uint32_t len);
     void compact();
     void retransmit();
     void input(const uint8_t* tcp, uint32_t len);
     bool wait(uint32_t needed, uint32_t timeoutMs);
+};
+
+// A program that offers a service. Only other programs on this computer reach it: what comes
+// from the network is never let in.
+struct TcpListener {
+    static TcpListener* open(uint16_t port, const void* owner); // null: the port is taken. 0: any
+    static TcpListener* at(uint16_t port);
+    TcpConn* take();                // the next one who has called, or null
+    void close();                   // frees it
+    uint16_t port;
+    const void* owner;              // the rules of the program (fence.hpp)
+    TcpConn* waiting[16];
+    int count;
+    TcpListener* next;
 };
 inline void closeTcp(TcpConn*& c) { if (c) c->close(); c = nullptr; }
 

@@ -576,8 +576,74 @@ bool TcpConn::segment(uint8_t flags, uint32_t seq, const uint8_t* data, uint32_t
     return g_net->sendIp(local, remote, TCP, h, head, data, len);
 }
 
+// ---- Between programs on this computer ----
+static TcpListener* g_listeners = nullptr;
+TcpListener* TcpListener::at(uint16_t port) { for (TcpListener* l = g_listeners; l; l = l->next) if (l->port == port) return l; return nullptr; }
+TcpListener* TcpListener::open(uint16_t port, const void* owner) {
+    if (!port) do port = freePort(); while (at(port));
+    if (at(port)) return nullptr;
+    TcpListener* l = static_cast<TcpListener*>(kmalloc(sizeof(TcpListener)));
+    if (!l) return nullptr;
+    memset(l, 0, sizeof(*l));
+    l->port = port; l->owner = owner;
+    l->next = g_listeners;
+    g_listeners = l;
+    return l;
+}
+TcpConn* TcpListener::take() {
+    if (!count) return nullptr;
+    TcpConn* c = waiting[0];
+    for (int i = 1; i < count; i++) waiting[i - 1] = waiting[i];
+    count--;
+    return c;
+}
+void TcpListener::close() {
+    while (TcpConn* c = take()) c->close();
+    for (TcpListener** l = &g_listeners; *l; l = &(*l)->next) if (*l == this) { *l = next; break; }
+    kfree(this);
+}
+static TcpConn* insideEnd(const IpAddr& local, uint16_t localPort, const IpAddr& remote, uint16_t remotePort) {
+    TcpConn* c = static_cast<TcpConn*>(kmalloc(sizeof(TcpConn)));
+    uint8_t* rx = static_cast<uint8_t*>(kmalloc(TcpConn::RX_SIZE));
+    if (!c || !rx) { kfree(c); kfree(rx); return nullptr; }
+    memset(c, 0, sizeof(*c));
+    c->rx = rx;
+    c->local = local; c->localPort = localPort; c->remote = remote; c->remotePort = remotePort;
+    c->inside = c->established = true;
+    return c;
+}
+static TcpConn* openInside(const IpAddr& to, uint16_t port, bool* refused) {
+    TcpListener* l = TcpListener::at(port);
+    if (!l || l->count == 16) { if (refused) *refused = true; return nullptr; }
+    const uint16_t mine = freePort();
+    TcpConn *c = insideEnd(to, mine, to, port), *d = insideEnd(to, port, to, mine);
+    if (!c || !d) { if (c) { kfree(c->rx); kfree(c); } if (d) { kfree(d->rx); kfree(d); } return nullptr; }
+    c->mate = d; d->mate = c;
+    l->waiting[l->count++] = d;
+    return c;
+}
+uint32_t TcpConn::room() const {
+    if (inside) return mate ? RX_SIZE - (mate->rxLen - mate->rxUsed) : 1; // closed: send() says so at once
+    return TX_SIZE - txLen;
+}
+bool TcpConn::give(const uint8_t* data, uint32_t len) {
+    while (len) {
+        if (!mate || reset || closing) return false;
+        const uint32_t space = room();
+        if (!space) { if (!patient && interruptRequested()) return false; cpuRelax(); continue; }
+        const uint32_t n = len < space ? len : space;
+        mate->compact();
+        memcpy(mate->rx + mate->rxLen, data, n);
+        mate->rxLen += n;
+        mate->sawData = true;
+        data += n; len -= n;
+    }
+    return true;
+}
+
 TcpConn* TcpConn::open(const IpAddr& to, uint16_t port, bool* refused, uint32_t timeoutMs) {
     if (refused) *refused = false;
+    if (ipIsLocal(to)) return openInside(to, port, refused);
     IpAddr from;
     if (!g_net->sourceFor(to, &from)) return nullptr;
     TcpConn* c = static_cast<TcpConn*>(kmalloc(sizeof(TcpConn)));
@@ -715,6 +781,7 @@ void TcpConn::retransmit() {
 }
 
 bool TcpConn::send(const uint8_t* data, uint32_t len) {
+    if (inside) return give(data, len);
     uint32_t start = timerMillis();
     while (len) {
         if (!established || reset || closing) return false;
@@ -746,7 +813,7 @@ bool TcpConn::wait(uint32_t needed, uint32_t timeoutMs) {
         if (rxLen - rxUsed >= needed) { taskSlice(); return true; } // a fast download never waits
         if (reset || finished || timerMillis() - start >= timeoutMs || interruptRequested()) return false;
         // Tell the peer about room it does not know of yet.
-        if (window() >= advertised + 8192) { compact(); segment(ACK, sendNext, nullptr, 0); }
+        if (!inside && window() >= advertised + 8192) { compact(); segment(ACK, sendNext, nullptr, 0); }
         cpuRelax();
     }
 }
@@ -756,7 +823,7 @@ uint32_t TcpConn::readSome(uint8_t* out, uint32_t cap, uint32_t timeoutMs) {
     if (n > cap) n = cap;
     memcpy(out, rx + rxUsed, n);
     rxUsed += n;
-    if (established && !reset && !finished && window() >= advertised + 8192) { compact(); segment(ACK, sendNext, nullptr, 0); }
+    if (!inside && established && !reset && !finished && window() >= advertised + 8192) { compact(); segment(ACK, sendNext, nullptr, 0); }
     return n;
 }
 uint32_t TcpConn::read(uint8_t* out, uint32_t needed, uint32_t timeoutMs) {
@@ -770,6 +837,12 @@ uint32_t TcpConn::read(uint8_t* out, uint32_t needed, uint32_t timeoutMs) {
     return got;
 }
 void TcpConn::close() {
+    if (inside) { // the other end still reads what was sent
+        if (mate) { mate->mate = nullptr; mate->finished = true; if (rxLen > rxUsed) mate->reset = true; }
+        kfree(rx);
+        kfree(this);
+        return;
+    }
     closing = true;
     closedMs = timerMillis();
     if (!established || reset) return; // freed by the next service()

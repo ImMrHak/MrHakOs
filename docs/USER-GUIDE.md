@@ -212,7 +212,8 @@ cargo new demo && cd demo && cargo run
 - The list of packages is accepted only with Alpine's signature, and every package has to match the list.
 - An installed program comes before a command of the system with the same name, such as `nano`. Commands that control the system stay its own.
 - With `tor on`, programs reach the internet through Tor or not at all. Names are looked up by the system, encrypted or through Tor.
-- Not possible: programs with windows of their own, programs that wait for connections (web servers, `tmux`), UDP other than name lookups, debuggers, and hard links (you get a copy). `htop` shows no tasks: use the task manager.
+- A program can offer a service, such as `python3 -m http.server 8000`. Only programs on this computer reach it, with `http://127.0.0.1:8000` in the browser or `curl`; from the network nobody gets in.
+- Not possible: programs with windows of their own, sockets as files (`tmux`), UDP other than name lookups, debuggers, and hard links (you get a copy). `ps` shows the programs of the same start; for all of them there is the task manager.
 - Programs run in user mode, each with memory of its own, and their threads on all cores of the processor.
 - `/etc/pkg.conf` can name another Alpine mirror in its first line.
 

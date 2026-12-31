@@ -35,7 +35,7 @@ enum { SIGHUP = 1, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SI
 enum Kind : uint8_t { K_NODE, K_DIR, K_TTY, K_NULL, K_ZERO, K_FULL, K_RANDOM, K_PIPE_R, K_PIPE_W, K_PAIR, K_OUT, K_IN, K_SNAP, K_EVENT, K_EPOLL, K_SOCK };
 struct Pipe { uint32_t id, head, len; int readers, writers; char data[65536]; };
 struct Answer { Buffer b; Answer* next; };
-struct Sock { bool stream, v6, on; TcpConn* tcp; TorStream* tor; IpAddr peer; uint16_t port; Answer* answers; uint8_t asked[4][24]; int asks; };
+struct Sock { bool stream, v6, on; TcpConn* tcp; TorStream* tor; IpAddr peer; uint16_t port; Answer* answers; uint8_t asked[4][24]; int asks; TcpListener* listens; uint16_t bound; };
 struct Watch { int fd; uint32_t events; uint64_t data; struct File* file; Watch* next; };
 struct File {
     int refs;
@@ -386,11 +386,13 @@ static void dropPipe(Pipe* p, bool reader) { if (reader) p->readers--; else p->w
 // ask for names with DNS packets of their own: these are not sent, the system's
 // resolver answers them, encrypted or over Tor like all others.
 static bool sockHas(const Sock* s) {
+    if (s->listens) return s->listens->count > 0;
     if (s->tcp) return s->tcp->rxLen > s->tcp->rxUsed || !s->tcp->alive();
     if (s->tor) return s->tor->rx.len > s->tor->used || s->tor->state == TorStream::ENDED || !s->tor->circuit->alive();
     return s->answers != nullptr;
 }
 static void sockFree(Sock* s) {
+    if (s->listens) s->listens->close();
     if (s->tcp) s->tcp->close();
     if (s->tor) torModeClose(s->tor);
     while (Answer* a = s->answers) { s->answers = a->next; a->b.release(); kfree(a); }
@@ -399,6 +401,15 @@ static void sockFree(Sock* s) {
 static bool sockLeaks(const Sock* s) { return s->tcp && torModeActive() && !ipIsLocal(s->peer); } // it was opened before Tor was switched on
 static int64_t sockConnect(Sock* s, const IpAddr& to, uint16_t port) {
     if (s->tcp || s->tor) return -106;
+    if (s->listens) return -EINVAL;
+    if (s->stream && ipIsLocal(to)) { // a program on this computer. Those without network reach only their own
+        const TcpListener* l = TcpListener::at(port);
+        if (!l || (g_fence && g_fence->offline && l->owner != g_fence)) return -111;
+        s->peer = to; s->port = port;
+        s->tcp = TcpConn::open(to, port);
+        s->on = s->tcp != nullptr;
+        return s->on ? 0 : -111;
+    }
     if (g_fence && g_fence->offline) { g_fence->wanted = true; return -ENETUNREACH; }
     s->peer = to; s->port = port;
     IpAddr from;
@@ -449,11 +460,15 @@ static int64_t sockAsk(Sock* s, const uint8_t* d, size_t n) { // one DNS questio
     *end = a;
     return static_cast<int64_t>(n);
 }
-static int64_t sockWrite(Sock* s, const char* d, size_t n) {
+static int64_t sockWrite(Sock* s, const char* d, size_t n, bool wait) {
     const uint8_t* b = reinterpret_cast<const uint8_t*>(d);
     if (!s->stream) return s->port == 53 ? sockAsk(s, b, n) : -ENETUNREACH;
     if (!s->on) return -107;
     if (sockLeaks(s)) return -104;
+    if (s->tcp && s->tcp->inside) { // both ends may be the same program
+        while (n && !s->tcp->room()) { if (!wait) return -EAGAIN; if (relax()) return -RESTART; }
+        if (n > s->tcp->room()) n = s->tcp->room();
+    }
     if (s->tcp ? s->tcp->send(b, static_cast<uint32_t>(n)) : s->tor && s->tor->send(b, static_cast<uint32_t>(n))) return static_cast<int64_t>(n);
     if (!due(me())) sendTo(me()->proc, nullptr, SIGPIPE);
     return -EPIPE;
@@ -506,7 +521,7 @@ static int procFile(Thread* t, const char* path, Buffer* out) {
     Proc* p = nullptr;
     if (startsWith(s, "self/")) { p = t->proc; s += 5; }
     else if (startsWith(s, "thread-self/")) { p = t->proc; s += 12; }
-    else { int n = 0; const char* q = s; while (*q >= '0' && *q <= '9' && n < 100000000) n = n * 10 + *q++ - '0'; if (q != s && *q == '/') { p = procOf(n); s = q + 1; } }
+    else { int n = 0; const char* q = s; while (*q >= '0' && *q <= '9' && n < 100000000) n = n * 10 + *q++ - '0'; if (q != s && *q == '/') { p = procOf(n); s = q + 1; if (p && !reaches(t->proc, p)) p = nullptr; } }
     if (!p) return 0;
     char line[1200];
     if (!strcmp(s, "exe")) { out->append(p->path); return 2; }
@@ -687,7 +702,7 @@ static int64_t writeFile(File* f, const char* d, size_t n, int64_t at) {
             }
             return static_cast<int64_t>(k);
         }
-        case K_SOCK: return sockWrite(f->sock, d, n);
+        case K_SOCK: return sockWrite(f->sock, d, n, !(f->flags & 04000));
         case K_EVENT: { uint64_t v; if (n < 8) return -EINVAL; memcpy(&v, d, 8); f->count += v; kick(); return 8; }
         default: return -EBADF;
     }
@@ -724,7 +739,7 @@ static uint32_t readyFor(File* f, uint32_t want) { // POLLIN 1, POLLOUT 4, POLLE
         case K_PIPE_W: if (sizeof(f->pipe->data) - f->pipe->len >= 4096) r |= 4; if (!f->pipe->readers) r |= 8; break;
         case K_PAIR: if (f->pipe->len || !f->pipe->writers) r |= 1; if (!f->pipe->writers) r |= 16; if (sizeof(f->back->data) - f->back->len >= 4096) r |= 4; break;
         case K_EVENT: if (f->count) r |= 1; r |= 4; break;
-        case K_SOCK: netTick(); if (f->sock->stream && !f->sock->on) { r |= 16; break; } if (sockHas(f->sock)) r |= 1; r |= 4; break;
+        case K_SOCK: netTick(); if (f->sock->listens) { if (sockHas(f->sock)) r |= 1; break; } if (f->sock->stream && !f->sock->on) { r |= 16; break; } if (sockHas(f->sock)) r |= 1; if (!f->sock->tcp || !f->sock->tcp->inside || f->sock->tcp->room()) r |= 4; break;
         case K_EPOLL: for (Watch* w = f->watches; w; w = w->next) if (readyFor(w->file, w->events)) r |= 1; break;
         default: r = 5;
     }
@@ -770,6 +785,7 @@ static bool infoAt(Thread* t, const char* path, bool follow, Info* i, int64_t* e
         text.release();
         return ok;
     }
+    if (uint32_t id; startsWith(full, "/proc/") && parseNumber(full + 6, &id)) if (const Proc* o = procOf(static_cast<int>(id)); o && reaches(t->proc, o)) { *i = {4, 0, 0040555, g_cred.uid, g_cred.gid, 2, clockUnixTime(), 0}; return true; }
     if (!strcmp(full, "/proc/self")) { *i = {4, 0, 0040555, 0, 0, 2, clockUnixTime(), 0}; return true; }
     Node* n = g_fs.find(path, follow);
     if (!n) { *error = done(g_fs.missing()); return false; }
@@ -1198,6 +1214,7 @@ static int64_t readDir(Thread* t, File* f, uint64_t at, uint64_t size) {
         };
         add(".", f->node->ino, 4); add("..", f->node->parent->ino, 4);
         for (Node* n = f->node->child; n; n = n->next) add(n->name, n->ino, n->dir ? 4 : n->link ? 10 : 8);
+        if (f->node == g_fs.find("/proc")) for (const Proc* o = g_procs; o; o = o->next) if (reaches(t->proc, o)) { char id[16]; formatText(id, sizeof(id), "%d", o->id); add(id, 100000u + static_cast<uint32_t>(o->id), 4); }
     }
     uint64_t end = f->pos;
     while (end < f->snap.len) { uint16_t len; memcpy(&len, f->snap.data + end + 16, 2); if (end + len - f->pos > size) break; end += len; }
@@ -1416,12 +1433,42 @@ static int64_t sockCall(Thread* t, Regs* r) {
             }
             return v;
         }
-        case 48: case 49: case 54: return 0;
-        case 50: case 43: case 288: return -95; // programs cannot offer services yet
-        case 51: { if (!q) return -95; IpAddr from = {}; if (q->tcp) from = q->tcp->local; else if (!torModeActive() && q->on) g_net->sourceFor(q->peer, &from); return nameOut(t, b, c, q, from, q->tcp ? q->tcp->localPort : 40000); }
+        case 48: case 54: return 0;
+        case 49: { // bind
+            IpAddr ip;
+            uint16_t port;
+            const int64_t v = q ? nameIn(t, b, c, &ip, &port) : -EINVAL;
+            if (v || !q->stream) return v;
+            if (port && port < 1024 && g_cred.uid) return -EACCES;
+            if (q->listens || q->tcp || q->tor) return -EINVAL;
+            if (port && TcpListener::at(port)) return -98;
+            q->peer = ip; q->bound = port;
+            return 0;
+        }
+        case 50: // listen: only programs on this computer can call
+            if (!q || !q->stream || q->tcp || q->tor) return -EINVAL;
+            if (!q->listens && !(q->listens = TcpListener::open(q->bound, t->proc->fence))) return -98;
+            q->bound = q->listens->port;
+            return 0;
+        case 43: case 288: { // accept
+            if (!q || !q->listens) return -EINVAL;
+            while (!q->listens->count) { if (old & 04000) return -EAGAIN; if (relax()) return -RESTART; }
+            const uint64_t how = r->ax == 288 ? d : 0;
+            File* n = newFile(K_SOCK, 2 | static_cast<int>(how & 04000));
+            Sock* k = n ? static_cast<Sock*>(kmalloc(sizeof(Sock))) : nullptr;
+            if (!k) { kfree(n); return -ENOMEM; }
+            memset(static_cast<void*>(k), 0, sizeof(Sock));
+            k->stream = k->on = true; k->v6 = q->v6;
+            k->tcp = q->listens->take();
+            k->peer = k->tcp->remote; k->port = k->tcp->remotePort;
+            n->sock = k;
+            if (b) { const int64_t v = nameOut(t, b, c, k, k->peer, k->port); if (v) { closeFile(n); return v; } }
+            return putFile(t->proc->files, n, how & 02000000);
+        }
+        case 51: { if (!q) return -95; if (q->listens || q->bound) return nameOut(t, b, c, q, q->peer, q->bound); IpAddr from = {}; if (q->tcp) from = q->tcp->local; else if (!torModeActive() && q->on) g_net->sourceFor(q->peer, &from); return nameOut(t, b, c, q, from, q->tcp ? q->tcp->localPort : 40000); }
         case 52: return !q || !q->on ? -107 : nameOut(t, b, c, q, q->peer, q->port);
         case 55: {
-            uint32_t v = b == 1 && c == 3 ? (q && !q->stream ? 2u : 1u) : b == 1 && (c == 7 || c == 8) ? 65536u : b == 6 && c == 2 ? 1460u : 0u, four = 4;
+            uint32_t v = b == 1 && c == 30 ? (q && q->listens ? 1u : 0u) : b == 1 && c == 3 ? (q && !q->stream ? 2u : 1u) : b == 1 && (c == 7 || c == 8) ? 65536u : b == 6 && c == 2 ? 1460u : 0u, four = 4;
             return copyOut(s, d, &v, 4) && copyOut(s, e, &four, 4) ? 0 : -EFAULT;
         }
         default: return -ENOSYS;

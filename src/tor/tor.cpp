@@ -902,27 +902,70 @@ static bool parseDescriptor(const uint8_t* doc, int len, const TorRelay& relay, 
     return base64_decode(reinterpret_cast<const char*>(doc + k), e - k, key, 32) == 32;
 }
 
-bool torFetchNtorKey(const TorRelay& relay, uint8_t key[32], bool* offline, const TorRelay* path, bool* listed) {
-    int unreachable = 0;
-    if (offline) *offline = false;
+// Some of the directory servers are slow or gone. So the next one is asked before the last
+// one has answered, each by a task of its own; the first good answer counts.
+struct KeyRace {
+    int users;                  // the one who asks, and each task
+    int running, unreachable, reached;
+    bool ok, over, wantFamily, listed[3];
+    uint8_t key[32];
+    TorRelay relay, path[3];
+};
+static void leaveRace(KeyRace* r) { if (!--r->users) kfree(r); }
+struct KeyAsk { KeyRace* race; const TorAuthority* from; };
+static void askForKey(void* arg) {
+    KeyAsk* a = static_cast<KeyAsk*>(arg);
+    KeyRace* r = a->race;
     char req[96];
-    descriptorRequest(relay, req);
+    descriptorRequest(r->relay, req);
     uint8_t* doc = static_cast<uint8_t*>(kmalloc(DOC));
-    uint32_t firstAuth = rand32() % AUTHORITY_COUNT;
-    bool ok = false;
-    for (int n = 0; doc && n < AUTHORITY_COUNT && !ok && !interruptRequested(); n++) {
-        TcpConn* c = openAndRequest(AUTHORITIES[(firstAuth + n) % AUTHORITY_COUNT], req);
-        if (!c) { // three dead authorities in a row mean our own network is down
-            if (++unreachable < 3) continue;
-            if (offline) *offline = true;
-            break;
-        }
-        unreachable = 0;
-        uint32_t len = c->read(doc, DOC, 8000);
+    TcpConn* c = doc ? openAndRequest(*a->from, req) : nullptr;
+    if (!c) r->unreachable++;
+    else {
+        r->reached++;
+        uint8_t key[32];
+        bool listed[3] = {};
+        const uint32_t len = r->over ? 0 : c->read(doc, DOC, 8000);
         c->close();
-        ok = parseDescriptor(doc, static_cast<int>(len), relay, key, path, listed);
+        if (!r->over && parseDescriptor(doc, static_cast<int>(len), r->relay, key, r->wantFamily ? r->path : nullptr, listed)) {
+            memcpy(r->key, key, 32);
+            memcpy(r->listed, listed, sizeof(listed));
+            r->ok = r->over = true;
+        }
     }
     kfree(doc);
+    kfree(a);
+    r->running--;
+    leaveRace(r);
+}
+bool torFetchNtorKey(const TorRelay& relay, uint8_t key[32], bool* offline, const TorRelay* path, bool* listed) {
+    if (offline) *offline = false;
+    KeyRace* r = static_cast<KeyRace*>(kmalloc(sizeof(KeyRace)));
+    if (!r) return false;
+    memset(static_cast<void*>(r), 0, sizeof(*r));
+    r->users = 1;
+    r->relay = relay;
+    r->wantFamily = path && listed;
+    if (r->wantFamily) for (int i = 0; i < 3; i++) r->path[i] = path[i];
+    const uint32_t first = rand32() % AUTHORITY_COUNT;
+    uint32_t asked = 0, lastMs = 0;
+    while (!r->ok && !interruptRequested()) {
+        if (!r->reached && r->unreachable >= 3) { if (offline) *offline = true; break; } // our own network is down
+        if (asked < AUTHORITY_COUNT && r->running < 4 && (!r->running || timerMillis() - lastMs > 1200)) {
+            KeyAsk* a = static_cast<KeyAsk*>(kmalloc(sizeof(KeyAsk)));
+            if (!a) break;
+            *a = {r, &AUTHORITIES[(first + asked) % AUTHORITY_COUNT]};
+            r->users++; r->running++; asked++;
+            lastMs = timerMillis();
+            if (!taskStart(askForKey, a, "tor-key")) { kfree(a); r->users--; r->running--; break; }
+        }
+        if (asked == AUTHORITY_COUNT && !r->running) break;
+        cpuRelax();
+    }
+    const bool ok = r->ok;
+    if (ok) { memcpy(key, r->key, 32); if (r->wantFamily) memcpy(listed, r->listed, sizeof(r->listed)); }
+    r->over = true;
+    leaveRace(r);
     return ok;
 }
 

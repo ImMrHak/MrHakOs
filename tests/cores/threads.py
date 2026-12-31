@@ -45,12 +45,12 @@ try:
             time.sleep(0.05)
     until(b"entering terminal", 60)
     time.sleep(3)
-    line.sendall(f"curl -s -o /tmp/t http://10.0.2.2:{server.server_port}/threads; chmod +x /tmp/t; /tmp/t\n".encode())
+    line.sendall(f"curl -s -o /tmp/t http://10.0.2.2:{server.server_port}/threads; chmod +x /tmp/t; curl -s -o /tmp/s http://10.0.2.2:{server.server_port}/sockets; chmod +x /tmp/s; /tmp/s; /tmp/t\n".encode())
     until(b"ALL DONE bad ", 60)
     while b"\n" not in text.split(b"ALL DONE")[1]:
         text += line.recv(65536)
     got = text.decode("latin1").replace("\r", "")
-    print("\n".join(k for k in got.split("\n") if k.startswith(("cpus", "one ", "forks", "ALL DONE"))))
-    sys.exit(0 if f"cpus {cores}" in got and "ALL DONE bad 0" in got else "cores: something went wrong")
+    print("\n".join(k for k in got.split("\n") if k.startswith(("sockets", "cpus", "one ", "forks", "ALL DONE"))))
+    sys.exit(0 if f"cpus {cores}" in got and "ALL DONE bad 0" in got and "sockets bad 0" in got else "cores: something went wrong")
 finally:
     vm.kill()
