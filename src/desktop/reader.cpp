@@ -379,8 +379,8 @@ void showSheet(const Sheet* s, int page) {
     }
 }
 void field(const Rect& r, const char* t, bool here, const char* hint, bool stars = false) {
-    box(r, 4 * U, here ? ACCENT : EDGE);
-    box(r.x + U, r.y + U, r.w - 2 * U, r.h - 2 * U, 3 * U, FIELD);
+    box(r, 8 * U, here ? ACCENT : EDGE);
+    box(r.x + U, r.y + U, r.w - 2 * U, r.h - 2 * U, 7 * U, FIELD);
     char dots[sizeof(g_typed)];
     if (stars) { size_t n = strlen(t); memset(dots, '*', n); dots[n] = '\0'; t = dots; }
     const int x = r.x + F / 2, room = r.w - F, base = baseIn(r.y, r.h);
@@ -390,7 +390,7 @@ void field(const Rect& r, const char* t, bool here, const char* hint, bool stars
     const int end = say(x, base, t, here && g_all ? WHITE : STRONG, r.x + r.w - F / 4);
     if (here) V->fill(end + U, r.y + F / 4, U, r.h - F / 2, ACCENT);
 }
-void button(const Rect& r, bool hot, bool on = false) { if (r.w && (hot || on)) box(r, 4 * U, on ? PICK : HOT); }
+void button(const Rect& r, bool hot, bool on = false) { if (r.w && (hot || on)) box(r, 8 * U, on ? PICK : HOT); }
 void arrow(const Rect& r, int dy, int dx, uint32_t rgb) {
     const int s = F / 4, cx = r.x + r.w / 2, cy = r.y + r.h / 2;
     for (int i = -s; i <= s; i++) { const int k = i < 0 ? -i : i; V->fill(cx + (dx ? dx * (s / 2 - k) : i), cy + (dy ? dy * (s / 2 - k) : i), 2 * U, 2 * U, rgb); }
@@ -520,7 +520,7 @@ void readerDraw(const Rect& c, int hot) {
             const PdfTitle& q = g_titles[g_listTop + i];
             const Rect k = {l.x + F / 4, l.y + i * rowH(), l.w - F / 2, rowH()};
             if (k.y + k.h > l.y + l.h) break;
-            if (g_listTop + i == here) box(k, 4 * U, PICK); else if (hot == R_TITLE + i) box(k, 4 * U, HOT);
+            if (g_listTop + i == here) box(k, 8 * U, PICK); else if (hot == R_TITLE + i) box(k, 8 * U, HOT);
             const int in = F / 2 + least(q.level, 6) * F * 2 / 3;
             sayIn(k.x + in, baseIn(k.y, k.h), q.text, g_listTop + i == here ? WHITE : TEXT, k.w - in - F / 3);
         }
@@ -569,7 +569,7 @@ void readerDraw(const Rect& c, int hot) {
     if (say1[0]) {
         const int w = least(width(say1) + F * 3 / 2, v.w - F), h = F * 7 / 4;
         const Rect k = {v.x + F / 2, v.y + v.h - h - F / 2, w, h};
-        panel(k, 5 * U, PANEL);
+        panel(k, 9 * U, PANEL);
         sayIn(k.x + F * 3 / 4, baseIn(k.y, k.h), say1, TEXT, k.w - F * 3 / 2);
     }
 }

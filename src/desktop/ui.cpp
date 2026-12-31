@@ -72,9 +72,81 @@ void box(int x, int y, int w, int h, int r, uint32_t rgb, int corners, int alpha
         V->blend(px, py, rgb, cover * alpha / 255);
     }
 }
+// How much of a corner pixel lies inside, 0 to 255; i, j: from the two edges.
+static int coverAt(int i, int j, int r) {
+    const int dx = 2 * (r - i) - 1, dy = 2 * (r - j) - 1, over = root(static_cast<uint32_t>(dx * dx + dy * dy) * 64) - r * 16;
+    return over <= -8 ? 255 : over >= 8 ? 0 : (8 - over) * 255 / 16;
+}
+int cornerCover(int i, int j, int r) { return i >= r || j >= r ? 255 : coverAt(i, j, r); }
+static const int CELL = 16;             // dots of the screen for one of the soft picture
+static uint32_t *g_soft = nullptr, *g_line = nullptr;
+static int g_softW, g_softH;
+void frostFrom(const uint32_t* wall) {
+    g_softW = (W + CELL - 1) / CELL; g_softH = (H + CELL - 1) / CELL;
+    const size_t n = static_cast<size_t>(g_softW) * static_cast<size_t>(g_softH);
+    if (!g_soft) { g_soft = static_cast<uint32_t*>(kmallocAny(n * 4)); g_line = static_cast<uint32_t*>(kmallocAny(static_cast<size_t>(W + CELL) * 4)); }
+    uint32_t* other = static_cast<uint32_t*>(kmallocAny(n * 4));
+    if (!g_soft || !g_line || !other) { kfree(g_soft); kfree(g_line); kfree(other); g_soft = g_line = nullptr; return; }
+    for (int y = 0; y < g_softH; y++) for (int x = 0; x < g_softW; x++) { // sixteen dots of each cell are enough
+        uint32_t sum[3] = {};
+        for (int k = 0; k < 16; k++) {
+            int px = x * CELL + (k & 3) * 4 + 2, py = y * CELL + (k >> 2) * 4 + 2;
+            const uint32_t c = wall[static_cast<size_t>(py < H ? py : H - 1) * static_cast<size_t>(W) + static_cast<size_t>(px < W ? px : W - 1)];
+            for (int i = 0; i < 3; i++) sum[i] += c >> i * 8 & 255;
+        }
+        g_soft[y * g_softW + x] = sum[0] / 16 | sum[1] / 16 << 8 | sum[2] / 16 << 16;
+    }
+    for (int round = 0; round < 4; round++) { // along, down, along, down
+        const bool down = round & 1;
+        const uint32_t* from = down ? other : g_soft;
+        uint32_t* to = down ? g_soft : other;
+        for (int y = 0; y < g_softH; y++) for (int x = 0; x < g_softW; x++) {
+            uint32_t sum[3] = {};
+            for (int k = -2; k <= 2; k++) {
+                int u = down ? x : x + k, v = down ? y + k : y;
+                u = u < 0 ? 0 : u >= g_softW ? g_softW - 1 : u; v = v < 0 ? 0 : v >= g_softH ? g_softH - 1 : v;
+                for (int i = 0; i < 3; i++) sum[i] += from[v * g_softW + u] >> i * 8 & 255;
+            }
+            to[y * g_softW + x] = sum[0] / 5 | sum[1] / 5 << 8 | sum[2] / 5 << 16;
+        }
+    }
+    kfree(other);
+}
+static inline uint32_t between2(uint32_t a, uint32_t b, uint32_t t) { // t: 0 to 256
+    return ((((a & 0xFF00FF) * (256 - t) + (b & 0xFF00FF) * t) >> 8) & 0xFF00FF) | ((((a & 0xFF00) * (256 - t) + (b & 0xFF00) * t) >> 8) & 0xFF00);
+}
+void frost(const Rect& r, int radius, uint32_t rgb, int tint, int corners) {
+    if (!g_soft) { box(r.x, r.y, r.w, r.h, radius, rgb, corners); return; }
+    const Rect& c = V->clipped();
+    const int x0 = r.x > c.x ? r.x : c.x, y0 = r.y > c.y ? r.y : c.y, x1 = r.x + r.w < c.x + c.w ? r.x + r.w : c.x + c.w, y1 = r.y + r.h < c.y + c.h ? r.y + r.h : c.y + c.h;
+    if (x0 >= x1 || y0 >= y1 || x0 < 0 || y0 < 0 || x1 > W || y1 > H) return;
+    if (radius > r.w / 2) radius = r.w / 2;
+    if (radius > r.h / 2) radius = r.h / 2;
+    for (int y = y0; y < y1; y++) {
+        const int v = y - CELL / 2 < 0 ? 0 : y - CELL / 2, row = v / CELL, next = row + 1 < g_softH ? row + 1 : row;
+        const uint32_t down = static_cast<uint32_t>(v % CELL) * 256 / CELL;
+        for (int x = x0; x < x1;) {
+            const int u = x - CELL / 2 < 0 ? 0 : x - CELL / 2, col = u / CELL, beside = col + 1 < g_softW ? col + 1 : col;
+            const uint32_t a = between2(between2(g_soft[row * g_softW + col], g_soft[next * g_softW + col], down), rgb, static_cast<uint32_t>(tint)),
+                b = between2(between2(g_soft[row * g_softW + beside], g_soft[next * g_softW + beside], down), rgb, static_cast<uint32_t>(tint));
+            int end = (col + 1) * CELL + CELL / 2;
+            if (end > x1) end = x1;
+            if (a == b) for (; x < end; x++) g_line[x] = a;
+            else for (; x < end; x++) g_line[x] = between2(a, b, x < CELL / 2 ? 0 : static_cast<uint32_t>((x - CELL / 2) % CELL) * 256 / CELL);
+        }
+        const int fromTop = y - r.y, fromEnd = r.y + r.h - 1 - y, j = fromTop < fromEnd ? fromTop : fromEnd;
+        int left = x0, right = x1;
+        if (j < radius) {
+            const bool top = fromTop < fromEnd;
+            if (corners & (top ? 1 : 4)) for (; left < r.x + radius && left < x1; left++) V->blend(left, y, g_line[left], coverAt(left - r.x, j, radius));
+            if (corners & (top ? 2 : 8)) for (; right > r.x + r.w - radius && right > left; right--) V->blend(right - 1, y, g_line[right - 1], coverAt(r.x + r.w - right, j, radius));
+        }
+        if (right > left) V->blit(left, y, right - left, 1, g_line + left, W);
+    }
+}
 void panel(const Rect& r, int radius, uint32_t rgb) {
     box(r, radius, LINE);
-    box(r.x + U, r.y + U, r.w - 2 * U, r.h - 2 * U, radius - U, rgb);
+    frost({r.x + U, r.y + U, r.w - 2 * U, r.h - 2 * U}, radius - U, rgb, g_dark ? 212 : 234);
 }
 void ring(int cx, int cy, int radius2, int thick2, uint32_t a, uint32_t b, int from, int to) {
     int n = (radius2 + thick2) / 2 + 2;
@@ -194,10 +266,10 @@ struct Art { uint32_t* px; int n; };        // 0xAARRGGBB
 template <class In> static void stamp(Art& a, In in, uint32_t top, uint32_t low, int alpha = 255) {
     for (int y = 0; y < a.n; y++) for (int x = 0; x < a.n; x++) {
         int hits = 0;
-        for (int k = 0; k < 16; k++) if (in((x * 8 + (k & 3) * 2 + 1) * 32 / a.n, (y * 8 + (k >> 2) * 2 + 1) * 32 / a.n)) hits++;
+        for (int k = 0; k < 36; k++) if (in((x * 12 + k % 6 * 2 + 1) * 64 / (3 * a.n), (y * 12 + k / 6 * 2 + 1) * 64 / (3 * a.n))) hits++;
         if (!hits) continue;
         uint32_t& d = a.px[y * a.n + x], rgb = mix(top, low, y * 255 / a.n);
-        int s = hits * alpha / 16, was = static_cast<int>(d >> 24), all = s + was * (255 - s) / 255;
+        int s = hits * alpha / 36, was = static_cast<int>(d >> 24), all = s + was * (255 - s) / 255;
         d = static_cast<uint32_t>(all) << 24 | mix(d & 0xFFFFFF, rgb, all ? s * 255 / all : 0);
     }
 }
@@ -225,17 +297,23 @@ struct Tri { int x0, y0, x1, y1, x2, y2; bool operator()(int u, int v) const { /
 } };
 
 
-// Pictures: flat, with few colours that all of them share.
-static const uint32_t MANILA = 0xE3B04B, MANILA_DARK = 0xB98527, PAPER = 0xF3F2EC, PAPER_DARK = 0xCFCDC2, INK = 0x3A3F42, PENCIL = 0x8E9494, MOSS = 0x2F8460, RUST = 0xC4602B, SEA = 0x2F72B4, STEEL = 0x8A9296, STEEL_DARK = 0x5C6468;
+// Pictures: soft gradients from the top down, light from above. Programs stand on tiles.
+static const uint32_t MANILA = 0xFFC94D, PAPER = 0xF7F8FA, PAPER_DARK = 0xCDD3DA, INK = 0x3A3F42, PENCIL = 0x9AA3AD, MOSS = 0x2F9A6B, RUST = 0xE0653A, SEA = 0x2F7FE0, STEEL = 0xA4AEB8, STEEL_DARK = 0x66707A;
 template <class In> static void flatly(Art& a, In in, uint32_t rgb) { stamp(a, in, rgb, rgb); }
+static void tile(Art& a, uint32_t top, uint32_t low) {
+    const Round shape{16, 16, 224, 224, 56};
+    stamp(a, shape, top, low);
+    flatly(a, [&](int u, int v) { return v < 90 && shape(u, v) && !Round{16, 21, 224, 224, 56}(u, v); }, mix(top, 0xFFFFFF, 90)); // light on the upper edge
+}
 static void folderArt(Art& a) {
-    flatly(a, Round{20, 46, 104, 60, 12}, MANILA_DARK);
-    flatly(a, Round{20, 66, 216, 146, 12}, MANILA_DARK);
-    flatly(a, Round{20, 88, 216, 124, 12}, MANILA);
+    stamp(a, Round{18, 42, 112, 70, 20}, 0xF0A32E, 0xD9861A);
+    stamp(a, Round{18, 62, 220, 150, 22}, 0xF0A32E, 0xD07A14);
+    stamp(a, Round{34, 76, 188, 60, 10}, 0xFFFFFF, 0xE6E9EE);
+    stamp(a, Round{18, 94, 220, 122, 22}, 0xFFE08A, 0xF7AE35);
 }
 static void sheetArt(Art& a) {
-    flatly(a, [](int u, int v) { return Round{52, 20, 152, 216, 10}(u, v) && u - v <= 132; }, PAPER);
-    flatly(a, Tri{152, 20, 204, 72, 152, 72}, PAPER_DARK);
+    stamp(a, [](int u, int v) { return Round{48, 18, 160, 220, 24}(u, v) && u - v <= 130; }, 0xFFFFFF, 0xE2E6EC);
+    stamp(a, [](int u, int v) { return Tri{150, 20, 208, 78, 150, 78}(u, v) && !(u < 158 && v > 70 && !Disc{160, 68, 10}(u, v)); }, 0xBCC5D0, 0xD6DCE4);
 }
 static void globeArt(Art& a, int x, int y, int r, uint32_t rgb, int t) {
     flatly(a, Hoop{x, y, r, t}, rgb);
@@ -284,30 +362,28 @@ static void drawArt(Art& a, Icon k) {
         case I_CODE: sheetArt(a);
             for (int i = 0; i < 2; i++) { int s = i ? 1 : -1, x = 128 + s * 26; flatly(a, Stick{x, 112, x + s * 26, 144, 8}, SEA); flatly(a, Stick{x + s * 26, 144, x, 176, 8}, SEA); }
             flatly(a, Stick{136, 104, 120, 184, 6}, RUST); break;
-        case I_EDIT: flatly(a, Round{28, 28, 200, 200, 16}, INK); // lines of a program, and the pencil
-            flatly(a, Stick{62, 78, 120, 78, 8}, 0x7DB3E2); flatly(a, Stick{84, 112, 150, 112, 8}, PAPER_DARK); flatly(a, Stick{84, 146, 124, 146, 8}, 0x7CC2A0); flatly(a, Stick{62, 180, 100, 180, 8}, 0x7DB3E2);
-            flatly(a, Stick{212, 88, 146, 176, 20}, MANILA); flatly(a, Stick{222, 74, 214, 85, 20}, RUST); flatly(a, Tri{130, 164, 162, 188, 124, 204}, PAPER); break;
+        case I_EDIT: tile(a, 0x9B7BF7, 0x5B35CF); // lines of a program, and the pencil
+            flatly(a, Stick{68, 84, 128, 84, 9}, WHITE); stamp(a, Stick{68, 122, 108, 122, 9}, WHITE, WHITE, 190); stamp(a, Stick{68, 160, 92, 160, 9}, WHITE, WHITE, 140);
+            stamp(a, Stick{192, 96, 138, 166, 17}, 0xFFD66B, 0xF7AE35); flatly(a, Stick{201, 84, 196, 91, 17}, 0xFF8A65); flatly(a, Tri{124, 156, 152, 177, 118, 192}, PAPER); break;
         case I_IMAGE: flatly(a, Round{22, 44, 212, 172, 8}, PAPER); hills(a, 38, 60, 180, 140); break;
         case I_SOUND: sheetArt(a); noteArt(a, RUST, 0, 0); break;
-        case I_FILM: flatly(a, Round{22, 48, 212, 164, 8}, INK);
-            for (int i = 0; i < 6; i++) { flatly(a, Round{36 + i * 32, 60, 18, 13, 2}, PAPER_DARK); flatly(a, Round{36 + i * 32, 187, 18, 13, 2}, PAPER_DARK); }
-            flatly(a, Tri{106, 92, 164, 130, 106, 168}, PAPER); break;
-        case I_WEB: flatly(a, Disc{128, 128, 106}, SEA); globeArt(a, 128, 128, 76, PAPER, 7); break;
-        case I_TERM: flatly(a, Round{20, 36, 216, 184, 16}, STEEL_DARK); flatly(a, Round{30, 46, 196, 164, 8}, 0x141617);
-            flatly(a, Stick{66, 92, 104, 126, 10}, PAPER); flatly(a, Stick{104, 126, 66, 160, 10}, PAPER); flatly(a, Stick{122, 164, 172, 164, 9}, 0x7CC2A0); break;
-        case I_TASKS: flatly(a, Round{20, 36, 216, 184, 16}, PAPER);
-            for (int i = 0; i < 4; i++) { static const int HIGH[4] = {50, 96, 70, 124}; static const uint32_t OF[4] = {STEEL, SEA, MOSS, RUST}; flatly(a, Round{52 + i * 40, 196 - HIGH[i], 28, HIGH[i], 2}, OF[i]); } break;
-        case I_TOOLS: flatly(a, gearAt, STEEL); flatly(a, Hoop{128, 128, 44, 10}, STEEL_DARK); break;
+        case I_FILM: tile(a, 0xFF6B7D, 0xC62350); stamp(a, [](int u, int v) { return Disc{128, 128, 66}(u, v); }, WHITE, WHITE, 60); flatly(a, Tri{108, 92, 170, 128, 108, 164}, WHITE); flatly(a, Hoop{128, 128, 66, 6}, WHITE); break;
+        case I_WEB: tile(a, 0x4FB4FF, 0x1A5FE0); globeArt(a, 128, 128, 68, WHITE, 6); break;
+        case I_TERM: tile(a, 0x47505C, 0x15191F);
+            flatly(a, Stick{76, 88, 114, 124, 11}, WHITE); flatly(a, Stick{114, 124, 76, 160, 11}, WHITE); flatly(a, Stick{130, 166, 182, 166, 10}, 0x5FE0A6); break;
+        case I_TASKS: tile(a, 0x3ED6A0, 0x0E8A66);
+            for (int i = 0; i < 4; i++) { static const int HIGH[4] = {46, 88, 64, 116}; stamp(a, Round{62 + i * 35, 188 - HIGH[i], 25, HIGH[i], 9}, WHITE, WHITE, i & 1 ? 255 : 200); } break;
+        case I_TOOLS: tile(a, 0xA7B2BF, 0x55606D); flatly(a, [](int u, int v) { return gearAt(128 + (u - 128) * 108 / 74, 128 + (v - 128) * 108 / 74); }, WHITE); break;
         case I_TRASH: case I_TRASHFULL:
-            if (k == I_TRASHFULL) { flatly(a, Round{86, 24, 56, 70, 4}, PAPER); flatly(a, Stick{150, 46, 176, 84, 16}, PAPER_DARK); }
-            flatly(a, [](int u, int v) { int in = (v - 76) / 9; return v >= 76 && Round{58 + in, 60, 140 - 2 * in, 172, 12}(u, v); }, STEEL);
-            for (int i = 0; i < 3; i++) flatly(a, Stick{98 + i * 30, 108, 101 + i * 27, 204, 6}, STEEL_DARK);
-            flatly(a, Round{44, 62, 168, 22, 6}, PAPER_DARK);
-            if (k == I_TRASH) flatly(a, [](int u, int v) { return Round{100, 42, 56, 30, 8}(u, v) && !Round{113, 55, 30, 30, 2}(u, v); }, PAPER_DARK);
+            if (k == I_TRASHFULL) { flatly(a, Round{82, 22, 60, 80, 8}, PAPER); flatly(a, Stick{152, 44, 178, 84, 18}, PAPER_DARK); }
+            stamp(a, [](int u, int v) { int in = (v - 76) / 9; return v >= 70 && Round{54 + in, 50, 148 - 2 * in, 188, 26}(u, v); }, 0xD5DCE4, 0x8D99A6);
+            for (int i = 0; i < 3; i++) flatly(a, Stick{98 + i * 30, 112, 101 + i * 27, 200, 6}, 0x77828F);
+            stamp(a, Round{38, 58, 180, 26, 13}, 0xF4F6F9, 0xB4BEC9);
+            if (k == I_TRASH) flatly(a, [](int u, int v) { return v < 60 && Round{98, 32, 60, 40, 14}(u, v) && !Round{112, 46, 32, 40, 4}(u, v); }, 0xDDE3EA);
             break;
-        case I_DRIVE: flatly(a, Round{26, 70, 204, 116, 12}, STEEL); flatly(a, Round{26, 134, 204, 52, 12}, STEEL_DARK); flatly(a, Disc{198, 160, 9}, 0x7CC2A0); flatly(a, Stick{54, 160, 120, 160, 5}, STEEL); break;
-        case I_USER: flatly(a, Round{22, 22, 212, 212, 16}, STEEL_DARK); flatly(a, Disc{128, 104, 42}, PAPER);
-            flatly(a, [](int u, int v) { return Oval{128, 226, 42, 34, 42}(u, v) && v < 216; }, PAPER); break;
+        case I_DRIVE: stamp(a, Round{24, 62, 208, 132, 28}, 0xE4E9EF, 0x9AA6B3); stamp(a, Round{24, 128, 208, 66, 28}, 0x8D99A6, 0x66717E); flatly(a, Disc{196, 160, 10}, 0x5FE0A6); flatly(a, Stick{58, 160, 118, 160, 6}, 0xC6CFD9); break;
+        case I_USER: tile(a, 0x6EC6B0, 0x2B7F78); flatly(a, Disc{128, 104, 38}, WHITE);
+            flatly(a, [](int u, int v) { return Round{66, 154, 124, 90, 52}(u, v) && v < 206; }, WHITE); break;
         // ---- Signs: only where there is ink counts ----
         case G_LOGO: { // an M of two peaks
             static const int P[5][2] = {{22, 204}, {86, 66}, {128, 142}, {170, 66}, {234, 204}};

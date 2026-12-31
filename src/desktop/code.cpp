@@ -679,7 +679,7 @@ static void drawTree(const Lay& l, int hot) {
     V->fill(l.side.x, l.side.y, l.side.w, l.side.h, SIDE);
     V->fill(l.side.x + l.side.w - U, l.side.y, U, l.side.h, LINE);
     tree();
-    if (hot == W_ROOT) box(l.side.x + F / 3, l.side.y + F / 4, l.side.w - F * 2 / 3, F * 7 / 4, 3 * U, HOT);
+    if (hot == W_ROOT) box(l.side.x + F / 3, l.side.y + F / 4, l.side.w - F * 2 / 3, F * 7 / 4, 7 * U, HOT);
     const char* name = !strcmp(g_root, HOME_DIR) ? "Home" : g_root[1] ? FileSystem::baseName(g_root) : "Computer";
     int x = l.side.x + F * 2 / 3, y = l.side.y + F / 4;
     if (g_root[1]) for (int i = 0; i < F / 3; i++) V->fill(x + F / 3 - i, y + F * 5 / 8 + i, 2 * i + 1, U, SOFT); // up
@@ -697,7 +697,7 @@ static void drawTree(const Lay& l, int hot) {
         char path[1024];
         rowPath(i, path);
         if (!r.n->dir && d) on = !strcmp(d->path, path);
-        if (on || hot == W_TREE + i) box(l.side.x + F / 3, y, l.side.w - F * 2 / 3, rowH(), 3 * U, on ? PICK : HOT);
+        if (on || hot == W_TREE + i) box(l.side.x + F / 3, y, l.side.w - F * 2 / 3, rowH(), 7 * U, on ? PICK : HOT);
         uint32_t ink = on ? WHITE : TEXT;
         if (r.n->dir) {
             bool wide = isWide(path);
@@ -719,7 +719,7 @@ static void drawTabs(const Lay& l, int hot) {
         V->fill(r.x + r.w - U, r.y, U, r.h, LINE);
         sayIn(r.x + F * 2 / 3, baseIn(r.y, r.h), g_doc[i]->title, on ? STRONG : SOFT, r.w - F * 5 / 2);
         int cx = r.x + r.w - F, cy = r.y + r.h / 2;
-        if (hot == W_SHUTS + i) box(cx - F * 2 / 3, cy - F * 2 / 3, F * 4 / 3, F * 4 / 3, 3 * U, KNOB);
+        if (hot == W_SHUTS + i) box(cx - F * 2 / 3, cy - F * 2 / 3, F * 4 / 3, F * 4 / 3, 7 * U, KNOB);
         if (changed(*g_doc[i]) && !over) box(cx - F / 4, cy - F / 4, F / 2, F / 2, F / 4, on ? ACCENT : SOFT);
         else if (on || over) cross(cx, cy, F / 4, on ? TEXT : SOFT);
     }
@@ -730,12 +730,12 @@ static void drawTabs(const Lay& l, int hot) {
         bool can = k == 3 || (d && (k != 0 || runner(*d)));
         int s = F * 6 / 5;
         if (k == 0) {
-            box(r, 4 * U, !can ? HOT : hot == W_RUN ? PICK_HOT : PICK);
+            box(r, 8 * U, !can ? HOT : hot == W_RUN ? PICK_HOT : PICK);
             glyph(G_PLAY, r.x + F / 2, r.y + (r.h - s) / 2, s, can ? WHITE : FAINT);
             say(r.x + F * 9 / 5, baseIn(r.y, r.h), "Run", can ? WHITE : FAINT);
             continue;
         }
-        if (can && hot == W_RUN + k) box(r, 4 * U, HOT);
+        if (can && hot == W_RUN + k) box(r, 8 * U, HOT);
         glyph(SIGN[k], r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, s, can ? hot == W_RUN + k ? STRONG : TEXT : FAINT);
     }
 }
@@ -814,7 +814,7 @@ static void drawAsk(const Lay& l, int hot) {
         formatText(t, sizeof(t), "Save the changes in %s?", g_closing >= 0 && g_closing < g_docs ? g_doc[g_closing]->title : "");
         sayIn(x, base, t, STRONG, l.ask.w - F * 22);
         static const char* const T[3] = {"Save", "Do not save", "Cancel"};
-        for (int k = 0; k < 3; k++) { Rect r = answer(l, k); bool on = hot == W_YES + k; box(r, 4 * U, k == 0 ? on ? PICK_HOT : PICK : on ? KNOB : HOT); center(T[k], r.x + r.w / 2, baseIn(r.y, r.h), k == 0 ? WHITE : TEXT); }
+        for (int k = 0; k < 3; k++) { Rect r = answer(l, k); bool on = hot == W_YES + k; box(r, 8 * U, k == 0 ? on ? PICK_HOT : PICK : on ? KNOB : HOT); center(T[k], r.x + r.w / 2, baseIn(r.y, r.h), k == 0 ? WHITE : TEXT); }
         return;
     }
     static const char* const T[] = {"", "Find", "Find", "Line", "Save as", "Open"};
@@ -822,8 +822,8 @@ static void drawAsk(const Lay& l, int hot) {
     for (int k = 0; k <= (g_askFor == ASK_SWAP); k++) {
         Rect f = lineBox(l, k);
         bool here = g_typedOn == k;
-        box(f, 4 * U, here ? ACCENT : EDGE);
-        box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 3 * U, FIELD);
+        box(f, 8 * U, here ? ACCENT : EDGE);
+        box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 7 * U, FIELD);
         const char* p = g_typed[k];
         int tx = f.x + F / 2, limit = f.w - F * 3 / 2;
         while (*p && width(p) > limit) p++;
@@ -839,7 +839,7 @@ static void drawAsk(const Lay& l, int hot) {
         char t[40];
         if (!g_typed[0][0]) t[0] = '\0'; else if (all) formatText(t, sizeof(t), "%d of %d", which, all); else copyText(t, sizeof(t), "Nothing");
         say(rx, base, t, all || !g_typed[0][0] ? SOFT : RED);
-        if (g_askFor == ASK_SWAP) { Rect r = answer(l, 2); box(r, 4 * U, hot == W_STAY ? KNOB : HOT); center("Replace all", r.x + r.w / 2, baseIn(r.y, r.h), TEXT); }
+        if (g_askFor == ASK_SWAP) { Rect r = answer(l, 2); box(r, 8 * U, hot == W_STAY ? KNOB : HOT); center("Replace all", r.x + r.w / 2, baseIn(r.y, r.h), TEXT); }
     } else say(rx, base, "Enter", FAINT);
 }
 void codeDraw(const Rect& c, int hot) {
@@ -855,7 +855,7 @@ void codeDraw(const Rect& c, int hot) {
         center("Begin with a new program, or choose a file on the left", l.text.x + l.text.w / 2, top.y - F * 2, SOFT);
         for (int i = 0; i < FRESHES; i++) {
             Rect r = fresh(l, i);
-            if (hot == W_FRESH + i) box(r, 4 * U, HOT);
+            if (hot == W_FRESH + i) box(r, 8 * U, HOT);
             V->fill(r.x, r.y + r.h, r.w, U, LINE);
             say(r.x + F * 2 / 3, baseIn(r.y, r.h), FRESH[i].name, TEXT);
             const char* f = FRESH[i].file;
@@ -884,7 +884,7 @@ void codeDraw(const Rect& c, int hot) {
     if (d && g_wordCount && !g_askFor) {
         Rect w = wordsBox(l, *d);
         shadow(w);
-        panel(w, 4 * U, PANEL);
+        panel(w, 8 * U, PANEL);
         for (int i = 0; i < g_wordCount; i++) {
             int y = w.y + 4 * U + i * l.ch;
             bool on = i == g_wordPick || hot == W_WORDS + i;

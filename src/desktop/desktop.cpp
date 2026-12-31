@@ -119,7 +119,7 @@ static int partOf(int w) { return g_spot >= S_WIN && g_spot < S_ICON && g_spot /
 // ---------------------------------------------------------------------------
 static int g_theme = 0;
 static bool g_ownWall = false;          // a picture of the user
-static void makeWallpaper(int i) { landPaint(LANDS[i], g_wall, W, H, W, 16 * U); }
+static void makeWallpaper(int i) { landPaint(LANDS[i], g_wall, W, H, W, 16 * U); frostFrom(g_wall); }
 static bool room(const Vga* s) { return s->graphical() && s->pixelWidth() >= 640 && s->pixelHeight() >= 400; }
 void deskPrepare(Vga* screen) {
     if (!room(screen)) return;
@@ -203,24 +203,36 @@ static void linkIcon(int cx, int cy, Link link, uint32_t rgb) {
 // Processor and memory, as two small gauges.
 static void drawMeters() {
     if (!g_meters.w || !g_load.count) return;
-    int now = g_load.at(0), one = g_meters.w / 2, cy = g_bar.y + g_bar.h / 2, thick = 4 * U;
+    int now = g_load.at(0), one = (g_meters.w - F / 2) / 2, cy = g_meters.y + g_meters.h / 2, thick = 4 * U;
     const int value[2] = {g_load.cpu[now], g_load.memory[now]};
     static const char* const NAME[2] = {"CPU", "RAM"};
     for (int i = 0; i < 2; i++) {
-        int x = say(g_meters.x + i * one, baseIn(g_bar.y, g_bar.h), NAME[i], g_spot == S_METERS ? STRONG : SOFT) + F * 2 / 5, w = F * 2, full = w * value[i] / 1000;
-        V->fill(x, cy - thick / 2, w, thick, KNOB);
-        if (value[i] && full < U) full = U;
-        V->fill(x, cy - thick / 2, full, thick, value[i] > 850 ? RED : ACCENT);
+        int x = say(g_meters.x + F / 2 + i * one, baseIn(g_meters.y, g_meters.h), NAME[i], g_spot == S_METERS ? STRONG : SOFT) + F * 2 / 5, w = F * 5 / 3, full = w * value[i] / 1000;
+        box(x, cy - thick / 2, w, thick, thick / 2, STRONG, 15, 52);
+        if (value[i] && full < thick) full = thick;
+        box(x, cy - thick / 2, full, thick, thick / 2, value[i] > 850 ? RED : ACCENT);
     }
 }
 static bool airOpen();
 static bool slideOpen();
 enum App { D_FILES, D_TERM, D_WEB, D_CODE, D_TASKS, D_SETTINGS, D_TRASH, APPS };
 static const struct { const char* name; Icon icon; } DOCK[APPS] = {{"Files", I_FOLDER}, {"Terminal", I_TERM}, {"Browser", I_WEB}, {"MrHakEditor", I_EDIT}, {"Task manager", I_TASKS}, {"Settings", I_TOOLS}, {"Trash", I_TRASH}};
-static Rect dockItem(int i) { int w = g_bar.h + F / 3; return {g_bar.h + F / 2 + i * w, g_bar.y, w, g_bar.h}; }
+// The bar is a strip of the wallpaper with two things floating on it: the dock in the middle,
+// and on the right a tray with what one wants to know at a glance.
+static Rect g_tray, g_powerAt;
+static bool g_trayMoved = false;       // it has another width, and with it perhaps the dock another place
+static Rect floating() { return {0, g_bar.y + F / 8, W, F * 3}; } // where both of them stand; the rest is air
+static int dockSlot() { return F * 3 + F / 5; }
+static int dockLeft() { // in the middle, unless the tray needs the room
+    const int all = dockSlot() * (APPS + 1) + F / 2, middle = (W - all) / 2, most = g_tray.w ? g_tray.x - F / 2 - all : middle;
+    return middle < most ? middle : most < F / 3 ? F / 3 : most;
+}
+static Rect menuSlot() { const Rect p = floating(); return {dockLeft() + F / 4, p.y, dockSlot(), p.h}; } // the sign of the system
+static Rect dockItem(int i) { Rect c = menuSlot(); c.x += (i + 1) * c.w; return c; }
 static Rect dockRect() { Rect a = dockItem(0), b = dockItem(APPS - 1); return {a.x, a.y, b.x + b.w - a.x, a.h}; }
+static bool onBar(int x, int y) { const Rect d = dockRect(), all = {dockLeft(), d.y, d.x + d.w + F / 4 - dockLeft(), H - d.y}; return inside(all, x, y) || (x >= g_tray.x && y >= g_tray.y); }
 static Rect workRect() { return {0, 0, W, g_bar.y}; }
-static void barHot(int x, int w) { box(x, g_bar.y + 4 * U, w, g_bar.h - 7 * U, 4 * U, HOT); }
+static void barHot(int x, int w) { const Rect p = floating(); box(x, p.y + 5 * U, w, p.h - 10 * U, 10 * U, STRONG, 15, 28); }
 
 static bool openKind(Kind k) { for (const Win& w : g_wins) if (w.open && w.kind == k) return true; return false; }
 static Kind kindOf(int app) { static const Kind K[APPS] = {W_FILES, W_TERM, W_WEB, W_CODE, W_TASKS, W_SETTINGS, W_FILES}; return K[app]; }
@@ -234,74 +246,83 @@ static int g_lift[APPS];                // how much each one is lit under the po
 static uint32_t g_hopMs[APPS];          // since when its program starts, 0 = it does not
 static const uint32_t HOP = 700;
 static void drawDock() {
+    const Rect p = floating(), last = dockItem(APPS - 1);
+    const Rect all = {dockLeft(), p.y, last.x + last.w + F / 4 - dockLeft(), p.h};
+    panel(all, F, BAR);
+    const Rect m = menuSlot();
+    if ((g_menu.on && g_menu.main) || g_spot == S_MENU) box(m.x + 3 * U, m.y + 5 * U, m.w - 6 * U, m.h - 10 * U, 10 * U, STRONG, 15, 28);
+    logo(m.x + m.w / 2, m.y + m.h / 2, F * 2, ACCENT);
     for (int i = 0; i < APPS; i++) {
-        Rect c = dockItem(i);
-        const int s = F * 8 / 5;
-        if (inFront(i)) box(c.x + U, c.y + 4 * U, c.w - 2 * U, c.h - 4 * U, 0, HOT);
-        if (g_lift[i]) box(c.x + U, c.y + 4 * U, c.w - 2 * U, c.h - 4 * U, 0, STRONG, 15, 22 * g_lift[i] / 256);
-        icon(i == D_TRASH && trashFull() ? I_TRASHFULL : DOCK[i].icon, c.x + (c.w - s) / 2, c.y + (c.h - s) / 2 + U, s);
-        if (running(i)) {
-            int most = c.w - 2 * U, w = inFront(i) ? most : F * 2 / 3;
-            if (g_hopMs[i]) { int t = static_cast<int>(timerMillis() - g_hopMs[i]) * 1024 / static_cast<int>(HOP); if (t < 1024) w = w * glide(t, 1024) / 1024; }
-            V->fill(c.x + (c.w - w) / 2, c.y + c.h - 3 * U, w, 3 * U, inFront(i) ? ACCENT : SOFT);
-        }
-        if (g_spot == S_DOCK + i && !g_menu.on && !g_pane.on && !airOpen() && !slideOpen()) { Rect l = dockLabel(i); panel(l, 4 * U, PANEL); center(DOCK[i].name, l.x + l.w / 2, baseIn(l.y, l.h), TEXT); }
+        const Rect c = dockItem(i);
+        if (inFront(i)) box(c.x + 2 * U, c.y + 5 * U, c.w - 4 * U, c.h - 10 * U, 10 * U, STRONG, 15, 24);
+        const int lift = g_lift[i] * (512 - g_lift[i]) / 256, size = F * 21 / 10 + F * 3 / 4 * lift / 256; // it grows under the pointer
+        int hop = 0;
+        if (g_hopMs[i]) if (const int t = static_cast<int>(timerMillis() - g_hopMs[i]); t < static_cast<int>(HOP)) { const int wave = sine(t * 1024 / static_cast<int>(HOP)); hop = F * (wave < 0 ? -wave : wave) / 1024 * (static_cast<int>(HOP) - t) / static_cast<int>(HOP); }
+        icon(i == D_TRASH && trashFull() ? I_TRASHFULL : DOCK[i].icon, c.x + (c.w - size) / 2, c.y + c.h - F * 11 / 20 - size - F / 3 * lift / 256 - hop, size);
+        if (running(i)) { const int w = inFront(i) ? F : 4 * U; box(c.x + (c.w - w) / 2, c.y + c.h - 6 * U, w, 4 * U, 2 * U, inFront(i) ? ACCENT : SOFT); }
+        if (g_spot == S_DOCK + i && !g_menu.on && !g_pane.on && !airOpen() && !slideOpen()) { Rect l = dockLabel(i); panel(l, 9 * U, PANEL); center(DOCK[i].name, l.x + l.w / 2, baseIn(l.y, l.h), TEXT); }
     }
 }
-static void drawBar() {
-    if (!seen({g_bar.x, g_bar.y - F * 3, g_bar.w, g_bar.h + F * 3})) return;
-    V->fill(0, g_bar.y, W, g_bar.h, BAR);
-    V->fill(0, g_bar.y, W, U, LINE);
-    int base = baseIn(g_bar.y, g_bar.h), cy = g_bar.y + g_bar.h / 2;
+// From the right to the left. The first time only the places are worked out, as what lies below comes first.
+static void tray(bool ink) {
+    const Rect p = floating();
+    const int base = baseIn(p.y, p.h), cy = p.y + p.h / 2;
     const bool wide = W >= F * 68;
-    if ((g_menu.on && g_menu.main) || g_spot == S_MENU) barHot(4 * U, g_bar.h - 2 * U);
-    logo(3 * U + g_bar.h / 2, cy + U, F * 3 / 2, ACCENT);
-    drawDock();
-    int x = W - F * 3 / 2;
-    if (g_spot == S_POWER) barHot(x - F, 2 * F);
-    powerIcon(x, cy, F * 4 / 5, TEXT);
+    int x = W - F / 3 - F * 3 / 2;
+    g_powerAt = {x - F * 5 / 4, p.y, F * 5 / 2, p.h};
+    if (ink) { if (g_spot == S_POWER) barHot(g_powerAt.x, g_powerAt.w); powerIcon(x, cy, F * 4 / 5, TEXT); }
     x -= F * 7 / 4 + width(g_status.clock);
-    g_clockAt = {x - F / 2, g_bar.y, width(g_status.clock) + F, g_bar.h};
-    if ((g_pane.on && g_pane.kind == PANE_NEWS) || g_spot == S_CLOCK) barHot(g_clockAt.x, g_clockAt.w);
-    say(x, base, g_status.clock, TEXT);
-    if (g_newsFresh) box(g_clockAt.x + g_clockAt.w - F / 2, g_bar.y + F / 2, F / 2, F / 2, F / 4, ACCENT); // something new in the list
+    g_clockAt = {x - F / 2, p.y, width(g_status.clock) + F, p.h};
+    if (ink) {
+        if ((g_pane.on && g_pane.kind == PANE_NEWS) || g_spot == S_CLOCK) barHot(g_clockAt.x, g_clockAt.w);
+        say(x, base, g_status.clock, TEXT);
+        if (g_newsFresh) box(g_clockAt.x + g_clockAt.w - F / 2, p.y + F / 2, F / 2, F / 2, F / 4, ACCENT); // something new in the list
+    }
     g_cell = {};
     if (g_status.cell > -2) {
         char t[8] = "";
         if (g_status.cell >= 0) formatText(t, sizeof(t), "%d%%", g_status.cell);
         const int w = F * 12 / 5 + (wide && t[0] ? width(t) + F / 2 : 0);
-        x -= F + w;
-        g_cell = {x, g_bar.y, w, g_bar.h};
-        if ((slideOpen() && g_slideCell) || g_spot == S_CELL) barHot(g_cell.x, g_cell.w);
-        cellIcon(x + F * 6 / 5, cy, g_status.cell, g_status.plugged, TEXT);
-        if (wide) say(x + F * 11 / 5, base, t, TEXT);
+        x -= F / 2 + w;
+        g_cell = {x, p.y, w, p.h};
+        if (ink) {
+            if ((slideOpen() && g_slideCell) || g_spot == S_CELL) barHot(g_cell.x, g_cell.w);
+            cellIcon(x + F * 6 / 5, cy, g_status.cell, g_status.plugged, TEXT);
+            if (wide) say(x + F * 11 / 5, base, t, TEXT);
+        }
     }
     const char* name = wide ? g_status.net : "";
-    x -= F * 3 / 2 + width(name);
-    g_netAt = {x - F * 9 / 5, g_bar.y, width(name) + F * 9 / 5 + (wide ? F / 2 : F * 3 / 4), g_bar.h};
-    if (airOpen() || g_spot == S_NET) barHot(g_netAt.x, g_netAt.w);
-    say(x, base, name, TEXT);
+    x -= F + width(name);
+    g_netAt = {x - F * 9 / 5, p.y, width(name) + F * 9 / 5 + (wide ? F / 2 : F * 3 / 4), p.h};
+    if (ink) { if (airOpen() || g_spot == S_NET) barHot(g_netAt.x, g_netAt.w); say(x, base, name, TEXT); }
     x -= F * 9 / 10;
-    linkIcon(x, cy, g_status.link, g_status.link == L_NONE ? SOFT : TEXT);
+    if (ink) linkIcon(x, cy, g_status.link, g_status.link == L_NONE ? SOFT : TEXT);
     x -= F;
     g_loud = {};
     if (g_status.volume > -2) {
         x -= F * 11 / 5;
-        g_loud = {x, g_bar.y, F * 11 / 5, g_bar.h};
-        if ((slideOpen() && !g_slideCell) || g_spot == S_VOLUME) barHot(g_loud.x, g_loud.w);
-        speakerIcon(x + F, cy, g_status.volume, TEXT);
+        g_loud = {x, p.y, F * 11 / 5, p.h};
+        if (ink) { if ((slideOpen() && !g_slideCell) || g_spot == S_VOLUME) barHot(g_loud.x, g_loud.w); speakerIcon(x + F, cy, g_status.volume, TEXT); }
     }
     if (g_status.tor[0]) {
         x -= F * 3 / 4 + width(g_status.tor);
-        say(x, base, g_status.tor, ACCENT);
-        for (int k = 1; k <= 3; k++) ring(x - F * 3 / 4, cy, F * k / 3, 2 * U, ACCENT, ACCENT); // an onion
+        if (ink) { say(x, base, g_status.tor, ACCENT); for (int k = 1; k <= 3; k++) ring(x - F * 3 / 4, cy, F * k / 3, 2 * U, ACCENT, ACCENT); } // an onion
         x -= F * 3 / 2;
     }
-    int w = 2 * (width("RAM") + F * 13 / 4);
-    g_meters = {x - F - w, g_bar.y, w, g_bar.h};
-    Rect d = dockRect();
-    if (g_meters.x < d.x + d.w + F) g_meters.w = 0;
-    drawMeters();
+    const int w = 2 * (width("RAM") + F * 13 / 5) + F / 2, dock = dockSlot() * (APPS + 1) + F / 2;
+    g_meters = {x - w, p.y, w, p.h};
+    if (g_meters.x - F < W / 2 + dock / 2 - F * 5) g_meters.w = 0; else x -= w; // the dock may move a little for them
+    if (ink) { if (g_meters.w && g_spot == S_METERS) barHot(g_meters.x, g_meters.w); drawMeters(); }
+    g_tray = {x - F / 3, p.y, W - F / 3 - x + F / 3, p.h};
+}
+static void drawBar() {
+    if (!seen({g_bar.x, g_bar.y - F * 3, g_bar.w, g_bar.h + F * 3})) return;
+    const Rect was = g_tray;
+    tray(false);
+    if (was.x != g_tray.x) g_trayMoved = true;
+    panel(g_tray, F, BAR);
+    tray(true);
+    drawDock();
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +344,7 @@ static void drawButtons(int at) {
     for (int k = 0; k < 3; k++) {
         Rect b = winButton(w, k);
         bool hot = partOf(at) == P_MIN + k;
-        if (hot) box(b, 4 * U, k == 2 ? RED : HOT);
+        if (hot) box(b, b.h / 2, k == 2 ? RED : HOT);
         int cx = b.x + b.w / 2, cy = b.y + b.h / 2, s = F / 4 + U;
         uint32_t ink = hot ? k == 2 ? WHITE : STRONG : SOFT;
         if (k == 0) V->fill(cx - s, cy + s / 2, 2 * s, U, ink);
@@ -344,9 +365,9 @@ static void drawTabs(int win) {
         Rect t = tabRect(win, at);
         bool mine = &c == g_shows[win], shut = part == P_TABSHUT + at;
         const uint32_t paper = win == WEB ? BODY : C_DARK;
-        if (mine) { box(t.x, t.y, t.w, t.h, 5 * U, LINE, 3); box(t.x + U, t.y + U, t.w - 2 * U, t.h - U, 4 * U, paper, 3); } else if (part == P_TAB + at || shut) box(t.x, t.y, t.w, t.h - 3 * U, 4 * U, HOT);
+        if (mine) { box(t.x, t.y, t.w, t.h, 9 * U, LINE, 3); box(t.x + U, t.y + U, t.w - 2 * U, t.h - U, 8 * U, paper, 3); } else if (part == P_TAB + at || shut) box(t.x, t.y, t.w, t.h - 3 * U, 8 * U, HOT);
         int close = t.x + t.w - F;
-        if (shut) box(close - F / 2, t.y + t.h / 2 - F / 2, F + 1, F + 1, 3 * U, RED);
+        if (shut) box(close - F / 2, t.y + t.h / 2 - F / 2, F + 1, F + 1, 7 * U, RED);
         if (mine && front) V->fill(t.x + 5 * U, t.y, t.w - 10 * U, 2 * U, ACCENT);
         uint32_t ink = !mine ? SOFT : win != WEB ? 0xE4E5E3 : front ? STRONG : TEXT;
         say(t.x + F * 3 / 4, baseIn(t.y, t.h), win == WEB && (!c.view || startsWith(c.title, "browser")) ? "New tab" : c.title[0] ? c.title : "Terminal", ink, close - F / 2);
@@ -355,7 +376,7 @@ static void drawTabs(int win) {
     }
     if (tabRoom()) {
         Rect p = tabRect(win, at);
-        if (part == P_PLUS) box(p, 4 * U, HOT);
+        if (part == P_PLUS) box(p, 8 * U, HOT);
         V->fill(p.x + p.w / 2 - F / 3, p.y + p.h / 2 - U / 2, F / 3 * 2 + 1, U, TEXT);
         V->fill(p.x + p.w / 2, p.y + p.h / 2 - F / 3 - U / 2, U, F / 3 * 2 + 1, TEXT);
     }
@@ -529,26 +550,26 @@ static void drawPath(int at) {
     Rect b = pathBox(w);
     int part = partOf(at), base = baseIn(b.y, b.h);
     if (g_path.win == at) {
-        box(b, 6 * U, ACCENT);
-        box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 5 * U, FIELD);
+        box(b, 10 * U, ACCENT);
+        box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 9 * U, FIELD);
         char t[1024];
         copyText(t, sizeof(t), g_path.text);
         t[g_path.at] = '\0';
         const char* from = t; // what does not fit is left out in front
         while (*from && width(from) > b.w - F * 2) from++;
         int x = b.x + F * 2 / 3, line = x + width(from);
-        if (g_path.all && g_path.len) box(x - 2 * U, b.y + F / 4, width(from) + 4 * U, b.h - F / 2, 3 * U, PICK);
+        if (g_path.all && g_path.len) box(x - 2 * U, b.y + F / 4, width(from) + 4 * U, b.h - F / 2, 7 * U, PICK);
         say(x, base, from, g_path.all && g_path.len ? WHITE : STRONG);
         say(line, base, g_path.text + g_path.at, STRONG, b.x + b.w - F / 2);
         V->fill(line, b.y + F / 3, U, b.h - F * 2 / 3, ACCENT);
         return;
     }
-    box(b, 4 * U, part == P_PATH ? EDGE : LINE); box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 3 * U, FIELD);
+    box(b, 8 * U, part == P_PATH ? EDGE : LINE); box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 7 * U, FIELD);
     static Crumb c[CRUMBS];
     int n = crumbs(w, c);
     for (int i = 0; i < n; i++) if (c[i].w) {
         bool last = i == n - 1;
-        if (part == P_CRUMB + i) box(c[i].x, b.y + F / 6, c[i].w, b.h - F / 3, 5 * U, HOT);
+        if (part == P_CRUMB + i) box(c[i].x, b.y + F / 6, c[i].w, b.h - F / 3, 9 * U, HOT);
         sayIn(c[i].x + F / 2, base, c[i].name, last ? STRONG : TEXT, b.x + b.w - c[i].x - F);
         if (!last) for (int k = 0, s = F / 4; k < s; k++) { V->fill(c[i].x + c[i].w + F / 3 + k, b.y + b.h / 2 - s + k, 2 * U, U, SOFT); V->fill(c[i].x + c[i].w + F / 3 + k, b.y + b.h / 2 + s - k, 2 * U, U, SOFT); }
     }
@@ -569,7 +590,7 @@ static void drawFiles(int at) {
     for (int k = 0; k < 2; k++) {
         Rect b = toolButton(w, k);
         bool can = k ? strcmp(f.path, "/") != 0 : f.befores > 0;
-        if (part == P_BACK + k && can) box(b, 6 * U, HOT);
+        if (part == P_BACK + k && can) box(b, 10 * U, HOT);
         arrow(b.x + b.w / 2, b.y + b.h / 2, k ? 0 : -1, k ? -1 : 0, can ? TEXT : FAINT);
     }
     drawPath(at);
@@ -579,14 +600,14 @@ static void drawFiles(int at) {
             Rect p = placeRect(w, i);
             if (p.y + p.h > c.y + c.h - F / 2) break;
             bool here = strcmp(placePath(i), f.path) == 0;
-            if (here) box(p, 4 * U, PICK); else if (part == P_PLACE + i) box(p, 4 * U, HOT);
+            if (here) box(p, 8 * U, PICK); else if (part == P_PLACE + i) box(p, 8 * U, HOT);
             const char* name = i < PLACE_COUNT ? PLACES[i].name : stickName(i - PLACE_COUNT);
             if (i == PLACE_COUNT) V->fill(p.x, p.y - F / 3, p.w, U, LINE);
             glyph(i < PLACE_COUNT ? PLACES[i].icon : G_DRIVE, p.x + F / 2, p.y + (p.h - F * 6 / 5) / 2, F * 6 / 5, here ? WHITE : SOFT);
             say(p.x + F * 9 / 4, baseIn(p.y, p.h), name ? name : "", here ? WHITE : TEXT, p.x + p.w - (i < PLACE_COUNT ? 0 : F * 2));
             if (i >= PLACE_COUNT) { // to pull it out: an arrow up over a line
                 const Rect e = ejectRect(w, i);
-                if (part == P_EJECT + i - PLACE_COUNT) box(e, 4 * U, HOT);
+                if (part == P_EJECT + i - PLACE_COUNT) box(e, 8 * U, HOT);
                 const int s = F / 3, cx = e.x + e.w / 2, cy = e.y + e.h / 2;
                 for (int k = 0; k <= s; k++) V->fill(cx - k, cy - s + k, 2 * k + 1, 1, here ? WHITE : SOFT);
                 V->fill(cx - s, cy + s / 2 + U, 2 * s + 1, 2 * U, here ? WHITE : SOFT);
@@ -600,7 +621,7 @@ static void drawFiles(int at) {
     if (f.scroll < 0) f.scroll = 0;
     folderDraw(f, g_front_ == at, part >= P_ITEM ? part - P_ITEM : -1);
     Rect s = folderBar(w);
-    if (s.w) box(s, 3 * U, KNOB);
+    if (s.w) box(s, 7 * U, KNOB);
     char t[96];
     int n = pickedCount(f);
     if (n) {
@@ -627,17 +648,22 @@ static void drawPicture(int at) {
     if (!w.fit->clear) { V->blit(x0, y0, pw, ph, w.fit->px, w.fit->w); return; }
     for (int y = 0; y < ph; y++) for (int x = 0; x < pw; x++) { uint32_t p = w.fit->px[y * w.fit->w + x]; V->blend(x0 + x, y0 + y, p & 0xFFFFFF, static_cast<int>(p >> 24)); }
 }
-static void drawWindow(int at) {
+// The content of a window is square: its lower corners are given back to what lies behind.
+static uint32_t g_behind[2][32 * 32];
+static void lowerCorners(const Rect& r, int round, bool keep, uint32_t edge) {
+    const Rect& c = V->clipped();
+    for (int side = 0; side < 2; side++) for (int j = 0; j < round; j++) for (int i = 0; i < round; i++) {
+        const int x = side ? r.x + r.w - 1 - i : r.x + i, y = r.y + r.h - 1 - j;
+        if (x < c.x || y < c.y || x >= c.x + c.w || y >= c.y + c.h) continue;
+        uint32_t &px = g_canvas[static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x)], &old = g_behind[side][j * 32 + i];
+        if (keep) { old = px; continue; }
+        const int whole = cornerCover(i, j, round), in = i < U || j < U ? 0 : cornerCover(i - U, j - U, round - U);
+        if (whole < 255 || in < 255) px = mix(old, mix(edge, px, in), whole);
+    }
+}
+static void drawInside(int at) {
     Win& w = g_wins[at];
     const Rect& r = w.r;
-    if (!seen({r.x - 24 * U, r.y - 24 * U, r.w + 48 * U, r.h + 56 * U})) return;
-    if (!w.max) shadow(r);
-    int round = w.max ? 0 : 7 * U;
-    if (!seen(r)) return;
-    box(r, round ? round + U : 0, g_front_ == at ? EDGE : LINE, 3);
-    box(r.x + U, r.y + U, r.w - 2 * U, r.h - 2 * U, round, w.kind == W_TERM ? C_DARK : BODY, 3);
-    box(r.x + U, r.y + U, r.w - 2 * U, g_titleH - U, round, TITLE, 3);
-    if (at >= TABBED) V->fill(r.x + U, r.y + g_titleH - U, r.w - 2 * U, U, LINE);
     drawButtons(at);
     if (at < TABBED) {
         drawTabs(at);
@@ -645,11 +671,28 @@ static void drawWindow(int at) {
         return;
     }
     const char* title = w.kind == W_FILES ? folderTitle(*w.folder) : w.title;
-    int s = F * 5 / 4, x = r.x + F * 3 / 4;
+    int s = F * 3 / 2, x = r.x + F * 3 / 4;
     icon(w.kind == W_PICTURE ? I_IMAGE : w.kind == W_TASKS ? I_TASKS : w.kind == W_SETTINGS ? I_TOOLS : w.kind == W_CODE ? I_EDIT : w.kind == W_READ ? I_PDF : w.kind == W_PLAY ? I_FILM : folderIsTrash(*w.folder) ? I_TRASH : I_FOLDER, x, r.y + (g_titleH - s) / 2, s);
     sayIn(x + s + F / 2, baseIn(r.y, g_titleH), title, g_front_ == at ? STRONG : SOFT, winButton(w, 0).x - x - s - F * 3 / 2);
     int part = partOf(at);
     if (w.kind == W_FILES) drawFiles(at); else if (w.kind == W_PICTURE) drawPicture(at); else appDraw(appOf(w), within(w), part >= P_ITEM ? part - P_ITEM : 0);
+}
+static int windowRound(const Win& w) { return w.max ? 0 : 11 * U; }
+static void drawWindow(int at) {
+    Win& w = g_wins[at];
+    const Rect& r = w.r;
+    if (!seen({r.x - 24 * U, r.y - 24 * U, r.w + 48 * U, r.h + 56 * U})) return;
+    if (!w.max) shadow(r);
+    if (!seen(r)) return;
+    const int round = windowRound(w);
+    const uint32_t edge = g_front_ == at ? EDGE : LINE;
+    lowerCorners(r, round, true, edge);
+    box(r, round, edge, 3);
+    V->fill(r.x + U, r.y + g_titleH, r.w - 2 * U, r.h - g_titleH - U, w.kind == W_TERM ? C_DARK : BODY);
+    frost({r.x + U, r.y + U, r.w - 2 * U, g_titleH - U}, round ? round - U : 0, TITLE, !g_dark ? 236 : g_front_ == at ? 200 : 228, 3);
+    if (at >= TABBED) V->fill(r.x + U, r.y + g_titleH - U, r.w - 2 * U, U, LINE);
+    drawInside(at);
+    lowerCorners(r, round, false, edge);
 }
 
 static void drawPane();
@@ -663,27 +706,63 @@ static Rect g_shootAt;
 static int itemH() { return F * 19 / 10; }
 static int fieldH() { return F * 5 / 2; } // of the main menu: what is typed there searches
 static void drawField(const Rect& r, const char* text) {
-    box(r.x, r.y, r.w, r.h, 4 * U, EDGE);
-    box(r.x + U, r.y + U, r.w - 2 * U, r.h - 2 * U, 3 * U, BODY);
+    box(r.x, r.y, r.w, r.h, 8 * U, EDGE);
+    box(r.x + U, r.y + U, r.w - 2 * U, r.h - 2 * U, 7 * U, BODY);
     glyph(G_FIND, r.x + F / 2, r.y + (r.h - F) / 2, F, SOFT);
     const int x = r.x + F * 2, end = say(x, baseIn(r.y, r.h), text[0] ? text : "Type to search", text[0] ? TEXT : FAINT, r.x + r.w - F / 2);
     if (g_pane.on) V->fill((text[0] ? end : x) + U, r.y + r.h / 5, 2 * U, r.h * 3 / 5, ACCENT);
 }
-static int itemY(int i) { int y = g_menu.r.y + F / 2 + (g_menu.main ? fieldH() + F / 4 : 0); for (int k = 0; k < i; k++) y += itemH() + (g_menu.item[k + 1].flags & M_LINE ? F / 2 : 0); return y; }
+static int itemY(int i) { int y = g_menu.r.y + F / 2; for (int k = 0; k < i; k++) y += itemH() + (g_menu.item[k + 1].flags & M_LINE ? F / 2 : 0); return y; }
+// The main menu: a field for the search, the programs as icons, and what else there is below.
+static const int MAIN_APPS = 6, MAIN_ROW = 3;
+static int mainW() { return F * 27; }
+static int mainBig() { return F * 27 / 5; }
+static int mainLow() { return itemH() + F / 4; }
+static int mainH() { return F * 5 / 4 + fieldH() + 2 * mainBig() + F / 2 + 2 * mainLow(); }
+static Rect itemRect(int i) {
+    const Rect& m = g_menu.r;
+    if (!g_menu.main) return {m.x + 5 * U, itemY(i), m.w - 10 * U, itemH()};
+    const int w = (m.w - F) / MAIN_ROW, y = m.y + F * 3 / 4 + fieldH(), x = m.x + F / 2 + i % MAIN_ROW * w;
+    return i < MAIN_APPS ? Rect{x, y + i / MAIN_ROW * mainBig(), w, mainBig()} : Rect{x, y + 2 * mainBig() + F / 2 + (i - MAIN_APPS) / MAIN_ROW * mainLow(), w, mainLow()};
+}
+static void padlock(int cx, int cy, uint32_t rgb);
+static void drawMain() {
+    static const Icon SIGN[6] = {G_WHOLE, G_PICS, G_INFO, G_SHIELD, G_AGAIN, G_LOGO};
+    const Rect& m = g_menu.r;
+    drawField({m.x + F / 2, m.y + F / 2, m.w - F, fieldH() - F / 4}, "");
+    for (int i = 0; i < g_menu.count; i++) {
+        const MenuItem& k = g_menu.item[i];
+        const Rect c = itemRect(i);
+        const bool on = i == g_menu.pick, red = k.flags & M_RED;
+        if (on) box(c.x + 2 * U, c.y + U, c.w - 4 * U, c.h - 2 * U, i < MAIN_APPS ? 12 * U : 8 * U, red ? RED : STRONG, 15, red ? 255 : 30);
+        if (i < MAIN_APPS) {
+            const int size = on ? F * 3 : F * 27 / 10;
+            icon(DOCK[i].icon, c.x + (c.w - size) / 2, c.y + F * 19 / 10 - size / 2 + F / 4, size);
+            center(k.label, c.x + c.w / 2, baseIn(c.y + F * 18 / 5, F * 3 / 2), on ? STRONG : TEXT);
+            continue;
+        }
+        const int size = F * 11 / 10, x = c.x + F * 3 / 5, cy = c.y + c.h / 2;
+        const uint32_t ink = red ? on ? WHITE : RED : on ? STRONG : TEXT;
+        if (red) powerIcon(x + size / 2, cy, F * 7 / 10, ink); else if (SIGN[i - MAIN_APPS] == G_SHIELD) padlock(x + size / 2, cy, on ? STRONG : SOFT); else glyph(SIGN[i - MAIN_APPS], x, cy - size / 2, size, on ? STRONG : SOFT);
+        say(x + size + F / 2, baseIn(c.y, c.h), k.label, ink);
+    }
+    const int y = itemRect(MAIN_APPS).y - F / 4;
+    V->fill(m.x + F, y, m.w - 2 * F, U, LINE);
+}
 static void drawMenu() {
     const Rect& m = g_menu.r;
     if (!seen({m.x - 24 * U, m.y - 24 * U, m.w + 48 * U, m.h + 56 * U})) return;
     shadow(m);
-    panel(m, 5 * U, PANEL);
-    if (g_menu.main) drawField({m.x + F / 2, m.y + F / 2, m.w - F, fieldH() - F / 4}, "");
+    panel(m, g_menu.main ? 16 * U : 11 * U, PANEL);
+    if (g_menu.main) { drawMain(); return; }
     for (int i = 0; i < g_menu.count; i++) {
         const MenuItem& k = g_menu.item[i];
-        int y = itemY(i);
+        const Rect c = itemRect(i);
         bool on = i == g_menu.pick, off = k.flags & M_OFF;
-        if (on) box(m.x + 4 * U, y, m.w - 8 * U, itemH(), 3 * U, k.flags & M_RED ? RED : PICK);
-        if (k.flags & M_LINE && i) V->fill(m.x + U, y - F / 4 - U / 2, m.w - 2 * U, U, LINE);
-        say(m.x + F, baseIn(y, itemH()), k.label, off ? FAINT : on ? WHITE : k.flags & M_RED ? RED : TEXT);
-        say(m.x + m.w - F - width(k.hint), baseIn(y, itemH()), k.hint, on ? WHITE : off ? FAINT : SOFT);
+        if (on) box(c, 7 * U, k.flags & M_RED ? RED : PICK);
+        if (k.flags & M_LINE && i) V->fill(m.x + F, c.y - F / 4 - U / 2, m.w - 2 * F, U, LINE);
+        say(m.x + F, baseIn(c.y, c.h), k.label, off ? FAINT : on ? WHITE : k.flags & M_RED ? RED : TEXT);
+        say(m.x + m.w - F - width(k.hint), baseIn(c.y, c.h), k.hint, on ? WHITE : off ? FAINT : SOFT);
     }
 }
 static Dialog g_ask;
@@ -702,7 +781,7 @@ static void drawDialog() {
     box(0, 0, W, H, 0, 0, 15, 110);
     Rect r = askRect();
     shadow(r);
-    panel(r, 7 * U, PANEL);
+    panel(r, 12 * U, PANEL);
     icon(g_ask.icon, r.x + F, r.y + F, F * 3);
     int x = r.x + F * 5, y = r.y + F * 5 / 2, room = r.x + r.w - F - x;
     if (width(g_ask.title, LARGE) <= room) say(x, y, g_ask.title, STRONG, 1 << 20, LARGE); else sayIn(x, y, g_ask.title, STRONG, room);
@@ -715,7 +794,7 @@ static void drawDialog() {
     for (int k = 0; k <= (g_ask.yes ? 1 : 0); k++) {
         Rect b = askButton(k);
         bool hot = g_spot == S_NO + k;
-        if (k) box(b, 4 * U, hot ? RED_HOT : RED); else { box(b, 4 * U, EDGE); box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 3 * U, hot ? HOT : PANEL); }
+        if (k) box(b, 8 * U, hot ? RED_HOT : RED); else { box(b, 8 * U, EDGE); box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 7 * U, hot ? HOT : PANEL); }
         center(k ? g_ask.yes : g_ask.yes ? "Cancel" : "Close", b.x + b.w / 2, baseIn(b.y, b.h), k ? WHITE : TEXT);
     }
 }
@@ -734,8 +813,8 @@ static void drawNote() { // it comes in from the right and leaves there
         if (t > 1024) t = 1024;
         n.x += (W - n.x) * (g_noteEndMs ? t * t / 1024 : t) / 1024;
     }
-    panel(n, 4 * U, PANEL);
-    V->fill(n.x + U, n.y + U, 4 * U, n.h - 2 * U, ACCENT);
+    panel(n, 8 * U, PANEL);
+    box(n.x + F / 2, n.y + F * 3 / 5, 4 * U, n.h - F * 6 / 5, 2 * U, ACCENT);
     sayIn(n.x + F * 5 / 4, baseIn(n.y, n.h), g_note, TEXT, g_noteBox.w - F * 2);
 }
 
@@ -757,7 +836,7 @@ static struct { KeepJob job; volatile bool done; const char* why; char word[65];
 static void storeStart(KeepJob job);
 // A panel at the left edge, from top to bottom; the clock stands on the background beside it.
 static Rect loginCard() { int w = F * 24; return {0, 0, W < F * 40 ? W : w, H}; }
-static int loginPad() { return F * 5 / 2; }
+static int loginPad() { return F * 3; }
 static int loginTop() { return H < F * 42 ? F * 7 / 2 : H * 30 / 100; }
 static Rect loginLine(int down, int h) { return {loginPad(), loginTop() + down, loginCard().w - 2 * loginPad(), h}; }
 static Rect loginField() { return loginLine(F * 21 / 2, F * 12 / 5); }
@@ -770,14 +849,14 @@ static Rect setupSkip() { Rect f = setupGo(); f.x += f.w + F / 2; f.w = F * 5; r
 static Rect loginGo() { Rect f = loginField(); int s = f.h - 6 * U; return {f.x + f.w - s - 3 * U, f.y + 3 * U, s, s}; }
 static Rect loginEye() { Rect g = loginGo(); return {g.x - g.w, g.y, g.w, g.h}; }
 static Rect loginPower(int k) { return {loginPad() - F / 2 + k * F * 8, H - F * 7, F * 15 / 2, F * 2}; }
-static Rect loginBand() { return loginCard(); }
-static void typeHere(const Rect& f, bool here, bool wrong) { box(f, 4 * U, wrong ? RED : here ? ACCENT : EDGE); box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 3 * U, FIELD); }
+static Rect loginBand() { Rect c = loginCard(); if (c.w < W) c.w += 24 * U; return c; } // with its shadow
+static void typeHere(const Rect& f, bool here, bool wrong) { box(f, 8 * U, wrong ? RED : here ? ACCENT : EDGE); box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 7 * U, FIELD); }
 static int dots(int x, const Rect& f, int limit, int n) {
     int gap = F * 6 / 10, dot = F * 4 / 10, most = (limit - x) / gap;
     for (int i = 0; i < n && i < most; i++, x += gap) box(x, f.y + (f.h - dot) / 2, dot, dot, dot / 2, STRONG);
     return x;
 }
-static void action(const Rect& r, const char* text, bool can, bool hot) { box(r, 4 * U, !can ? HOT : hot ? PICK_HOT : PICK); center(text, r.x + r.w / 2, baseIn(r.y, r.h), can ? WHITE : FAINT); }
+static void action(const Rect& r, const char* text, bool can, bool hot) { box(r, 8 * U, !can ? HOT : hot ? PICK_HOT : PICK); center(text, r.x + r.w / 2, baseIn(r.y, r.h), can ? WHITE : FAINT); }
 static Rect installLink();
 static void drawSetup(int left, int shake) {
     for (int k = 0; k < 2; k++) {
@@ -797,19 +876,19 @@ static void drawSetup(int left, int shake) {
         Rect b = setupKeep();
         b.x += left;
         const int s = F * 6 / 5, y = b.y + (b.h - s) / 2;
-        box(b.x, y, s, s, 3 * U, g_onBox ? STRONG : g_wantKeep ? ACCENT : g_spot == S_KEEP ? SOFT : EDGE);
+        box(b.x, y, s, s, 7 * U, g_onBox ? STRONG : g_wantKeep ? ACCENT : g_spot == S_KEEP ? SOFT : EDGE);
         if (g_onBox && g_wantKeep) box(b.x + 2 * U, y + 2 * U, s - 4 * U, s - 4 * U, 2 * U, ACCENT);
         if (!g_wantKeep) box(b.x + U, y + U, s - 2 * U, s - 2 * U, 2 * U, FIELD);
         else for (int i = 0; i < s / 2; i++) { const int d = i < s / 6 ? s / 6 - i : i - s / 6; V->fill(b.x + s / 4 + i, y + s * 2 / 3 - d, U, 3 * U, WHITE); }
         sayIn(b.x + s + F * 2 / 3, baseIn(b.y, b.h), g_bootedDisk ? "Keep my files on this disk, encrypted" : "Keep my files on this stick, encrypted", TEXT, b.w - s - F * 2 / 3);
     }
     action(g, "Start", g_nameLen > 0 && !g_store.job, g_spot == S_GO);
-    if (g_spot == S_SKIP) box(k, 4 * U, HOT);
+    if (g_spot == S_SKIP) box(k, 8 * U, HOT);
     center("Skip", k.x + k.w / 2, baseIn(k.y, k.h), g_spot == S_SKIP ? STRONG : SOFT);
     if (g_bootedDisk || g_message[0]) return;
     Rect q = installLink();
     q.x += left;
-    if (g_spot == S_INSTALL) box(q, 4 * U, HOT);
+    if (g_spot == S_INSTALL) box(q, 8 * U, HOT);
     say(q.x + F * 3 / 4, baseIn(q.y, q.h), "Install on this computer...", g_spot == S_INSTALL ? STRONG : ACCENT);
 }
 // Instead of the name: putting the system on a hard disk (install.cpp does the work).
@@ -844,7 +923,7 @@ static void stepTo(Setup to) {
     if (to == ST_LOOKS && !taskStart(looksTask, nullptr, "disks", 128u << 10)) g_step = ST_NAME;
     paint(loginBand());
 }
-static void plain(const Rect& r, const char* text, bool hot) { if (hot) box(r, 4 * U, HOT); center(text, r.x + r.w / 2, baseIn(r.y, r.h), hot ? STRONG : SOFT); }
+static void plain(const Rect& r, const char* text, bool hot) { if (hot) box(r, 8 * U, HOT); center(text, r.x + r.w / 2, baseIn(r.y, r.h), hot ? STRONG : SOFT); }
 static int words(int x, int y, const char* t, uint32_t ink, int room) { // over as many lines as it needs; returns the next
     char line[160];
     while (*t) {
@@ -900,8 +979,8 @@ static void drawInstall(int left, int shake) {
         if (!g_diskCount) words(x, top + F * 5, g_disksHidden ? "The disks of this computer are managed by Intel RST or RAID. Set the storage mode to AHCI in its firmware setup." : "No disk was found that can be used.", TEXT, room);
         for (int i = 0; i < g_diskCount; i++) {
             const Rect q = moved(diskRow(i));
-            box(q, 4 * U, g_spot == S_DISK + i ? PICK : EDGE);
-            box(q.x + U, q.y + U, q.w - 2 * U, q.h - 2 * U, 3 * U, g_spot == S_DISK + i ? HOT : FIELD);
+            box(q, 8 * U, g_spot == S_DISK + i ? PICK : EDGE);
+            box(q.x + U, q.y + U, q.w - 2 * U, q.h - 2 * U, 7 * U, g_spot == S_DISK + i ? HOT : FIELD);
             sayIn(q.x + F, q.y + F * 5 / 4, g_disks[i].model, STRONG, q.w - 2 * F);
             char t[80];
             formatText(t, sizeof(t), "%s \xC2\xB7 %s%s%s", g_disks[i].size, g_disks[i].usb ? "USB" : "inside this computer", g_disks[i].holds[0] ? " \xC2\xB7 " : "", g_disks[i].holds);
@@ -923,7 +1002,7 @@ static void drawInstall(int left, int shake) {
         at = say(at, baseIn(f.y, f.h), g_eraseWord[0] ? g_eraseWord : "Type ERASE to go on", g_eraseWord[0] ? STRONG : SOFT);
         if (g_eraseWord[0]) V->fill(at + U, f.y + f.h / 4, U, f.h / 2, ACCENT);
         const Rect g = moved(sureGo());
-        box(g, 4 * U, !eraseTyped() ? HOT : g_spot == S_GO ? RED_HOT : RED);
+        box(g, 8 * U, !eraseTyped() ? HOT : g_spot == S_GO ? RED_HOT : RED);
         center("Erase and install", g.x + g.w / 2, baseIn(g.y, g.h), eraseTyped() ? WHITE : FAINT);
         plain(moved(sureBack()), "Back", g_spot == S_BACK);
         return;
@@ -958,8 +1037,8 @@ static void drawLogin() {
     }
     const int left = (a - 255) * c.w / 255, x = loginPad() + left, top = loginTop();
     if (left <= -c.w) return;
-    V->fill(left, 0, c.w, H, SIDE);
-    V->fill(left + c.w - U, 0, U, H, LINE);
+    if (c.w == W) V->fill(left, 0, c.w, H, SIDE);
+    else { const Rect card = {left + F * 2 / 3, F * 2 / 3, c.w - F * 2 / 3, H - F * 4 / 3}; shadow(card); panel(card, 18 * U, SIDE); }
     int shake = 0;
     if (g_shakeMs) { int q = static_cast<int>(timerMillis() - g_shakeMs); if (q < 420) shake = sine(q * 1024 / 105) * F / 1024 * (420 - q) / 840; }
     logo(x + F, F * 5 / 2, F * 2, ACCENT);
@@ -969,7 +1048,7 @@ static void drawLogin() {
     const int s = F * 7 / 2;
     char first[2] = {g_setup && g_nameLen ? g_name[0] : userShown()[0], '\0'};
     if (first[0] >= 'a' && first[0] <= 'z') first[0] = static_cast<char>(first[0] - 32);
-    box(x, top, s, s, 4 * U, PICK);
+    box(x, top, s, s, 8 * U, PICK);
     if (g_setup && !g_nameLen) glyph(G_USER, x + s / 5, top + s / 5, s * 3 / 5, WHITE); else center(first, x + s / 2, top + s / 2 + 9 * U, WHITE, LARGE);
     const char* hello = g_setup || !now ? "Welcome" : d.hour < 5 ? "Good night" : d.hour < 12 ? "Good morning" : d.hour < 18 ? "Good afternoon" : "Good evening";
     say(x - U, top + F * 13 / 2, hello, STRONG, 1 << 20, LARGE);
@@ -996,7 +1075,7 @@ static void drawLogin() {
                 box(ex - r / 3, ey - r / 3, r * 2 / 3 + 1, r * 2 / 3 + 1, r / 3, ink);
                 if (g_show) for (int i = -r; i <= r; i++) V->fill(ex + i, ey - i, 2 * U, U, ink);
             }
-            box(g, 3 * U, g_spot == S_GO ? PICK_HOT : PICK);
+            box(g, 7 * U, g_spot == S_GO ? PICK_HOT : PICK);
             int gx = g.x + g.w / 2, gy = g.y + g.h / 2, r = F / 3;
             V->fill(gx - r, gy - U / 2, 2 * r, 2 * U, WHITE);
             for (int i = 0; i <= r; i++) { V->fill(gx + r - i, gy - i, 2 * U, 2 * U, WHITE); V->fill(gx + r - i, gy + i, 2 * U, 2 * U, WHITE); }
@@ -1011,7 +1090,7 @@ static void drawLogin() {
         Rect b = loginPower(k);
         b.x += left;
         bool hot = g_spot == S_AGAIN + k;
-        if (hot) box(b, 4 * U, HOT);
+        if (hot) box(b, 8 * U, HOT);
         int bx = b.x + F, ey = b.y + b.h / 2;
         uint32_t ink = hot ? k ? RED : STRONG : TEXT;
         if (k) powerIcon(bx, ey, F * 4 / 5, ink);
@@ -1058,9 +1137,9 @@ static void scene(const Rect& r) {
         V->blit(0, 0, W, H, g_wall, W);
         if (g_locked) { drawLogin(); return; }
         if (g_desk) folderDraw(*g_desk, g_front_ < 0, g_spot >= S_ICON ? g_spot - S_ICON : -1);
-        if (g_drag == D_BAND && g_dragFrom == g_desk && g_band.w) { box(g_band, 3 * U, ACCENT, 15, 50); }
+        if (g_drag == D_BAND && g_dragFrom == g_desk && g_band.w) { box(g_band, 7 * U, ACCENT, 15, 50); }
         for (int i = 0; i < g_orders; i++) if (!g_wins[g_order[i]].min) drawWindow(g_order[i]);
-        if (g_drag == D_BAND && g_dragFrom != g_desk && g_band.w) { box(g_band, 3 * U, ACCENT, 15, 50); }
+        if (g_drag == D_BAND && g_dragFrom != g_desk && g_band.w) { box(g_band, 7 * U, ACCENT, 15, 50); }
         drawBar();
         if (g_snap.w) { box(g_snap, 0, ACCENT, 15, 60); }
         if (g_frame.w) { const Rect& q = g_frame; int t = 3 * U; V->fill(q.x, q.y, q.w, t, ACCENT); V->fill(q.x, q.y + q.h - t, q.w, t, ACCENT); V->fill(q.x, q.y, t, q.h, ACCENT); V->fill(q.x + q.w - t, q.y, t, q.h, ACCENT); }
@@ -1087,12 +1166,12 @@ static Rect listCell(int i) { // -1: all of it
 static void drawList() {
     const Rect all = listCell(-1);
     shadow(all);
-    panel(all, 8 * U, PANEL);
+    panel(all, 13 * U, PANEL);
     for (int i = 0; i < g_list.count; i++) {
         const Win& w = g_wins[g_list.at[i]];
         const Rect c = listCell(i);
         const bool on = i == g_list.pick;
-        if (on) box(c, 5 * U, PICK);
+        if (on) box(c, 9 * U, PICK);
         const Icon sign = w.kind == W_WEB ? I_WEB : w.kind == W_TERM ? I_TERM : w.kind == W_PICTURE ? I_IMAGE : w.kind == W_TASKS ? I_TASKS : w.kind == W_SETTINGS ? I_TOOLS : w.kind == W_CODE ? I_EDIT : w.kind == W_READ ? I_PDF : w.kind == W_PLAY ? I_FILM : I_FOLDER;
         const char* name = w.kind == W_WEB ? "Browser" : w.kind == W_TERM ? "Terminal" : w.kind == W_FILES ? folderTitle(*w.folder) : w.title;
         icon(sign, c.x + (c.w - F * 3) / 2, c.y + F * 3 / 4, F * 3, w.min ? 130 : 255);
@@ -1265,6 +1344,7 @@ static bool g_viewHidden = false;       // the same for the page of the browser
 static bool isHidden(int win) {
     bool hidden = false;
     if (tabSeen(win)) {
+        if (win == WEB && !g_full && !g_wins[WEB].max) hidden = true; // its lower corners are round
         Rect a = win == WEB ? viewRect() : g_full ? Rect{0, 0, W, H} : g_area;
         if ((g_menu.on && meet(g_menu.r, a)) || (panelOpen() && meet(panelPlace(), a))) hidden = true;
         if (g_quiet || g_asking || g_list.on || g_drag == D_PULL || g_frame.w || g_snap.w || (g_noteMs && meet(noteArea(), a)) || g_shoot) hidden = true;
@@ -1800,6 +1880,7 @@ bool ui::wallpaperFrom(const char* path) { // fills the screen; what is too much
             uint32_t c = x + x0 < q->w && y + y0 < q->h ? q->px[(y + y0) * q->w + x + x0] : 0;
             g_wall[y * W + x] = q->clear ? mix(C_DARK, c & 0xFFFFFF, static_cast<int>(c >> 24)) : c & 0xFFFFFF;
         }
+        frostFrom(g_wall);
     }, 400);
     freeImage(q);
     g_ownWall = true;
@@ -2079,13 +2160,13 @@ static void drawAir() {
     const Rect& p = g_air.r;
     if (!seen(withShadow(p))) return;
     shadow(p);
-    panel(p, 5 * U, PANEL);
+    panel(p, 9 * U, PANEL);
     int x = p.x + F, right = p.x + p.w - F;
     say(x, baseIn(p.y + F / 2, F * 2), "Wi-Fi", STRONG, 1 << 20, BOLD);
     Rect again = airAgain();
     bool looking = g_air.job == WIFI_SCAN;
     if (!wifiProblem()) {
-        if (g_air.hot == AIR_AGAIN && !g_air.job) box(again, 6 * U, HOT);
+        if (g_air.hot == AIR_AGAIN && !g_air.job) box(again, 10 * U, HOT);
         center(looking ? "Looking..." : "Look again", again.x + again.w / 2, baseIn(again.y, again.h), looking ? SOFT : ACCENT);
     }
     V->fill(p.x + U, p.y + F * 14 / 5, p.w - 2 * U, U, LINE);
@@ -2098,8 +2179,8 @@ static void drawAir() {
         const AirRow& r = g_air.row[i];
         Rect b = airRow(i);
         bool open = i == g_air.pick;
-        if (open) box(b.x, b.y, b.w, b.h + airOpens(), 4 * U, HOT);
-        else if (g_air.hot == AIR_ROW + i) box(b, 4 * U, HOT);
+        if (open) box(b.x, b.y, b.w, b.h + airOpens(), 8 * U, HOT);
+        else if (g_air.hot == AIR_ROW + i) box(b, 8 * U, HOT);
         for (int k = 0; k < 4; k++) { int h = F * (k + 2) / 5; V->fill(b.x + F / 2 + k * F * 2 / 5, b.y + b.h / 2 + F / 2 - h, F / 4, h, k < r.bars ? r.refuse ? SOFT : ACCENT : KNOB); }
         int base = baseIn(b.y, b.h), end = b.x + b.w - F / 2;
         if (r.locked) { padlock(end - F / 2, b.y + b.h / 2, SOFT); end -= F * 3 / 2; }
@@ -2110,8 +2191,8 @@ static void drawAir() {
         Rect go = airGo(), f = airField();
         bool can = airCan();
         if (airAsks() && !r.refuse) {
-            box(f, 4 * U, EDGE);
-            box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 5 * U, FIELD);
+            box(f, 8 * U, EDGE);
+            box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 9 * U, FIELD);
             Rect s = airShow();
             int tx = f.x + F * 2 / 3;
             if (g_air.len) tx = drawSecret(tx, f, s.x - F / 3, g_air.word, g_air.len, g_air.show); else say(tx, baseIn(f.y, f.h), "Password", SOFT);
@@ -2119,7 +2200,7 @@ static void drawAir() {
             center(g_air.show ? "Hide" : "Show", s.x + s.w / 2, baseIn(s.y, s.h), g_air.hot == AIR_SHOW ? STRONG : SOFT);
         }
         if (r.joined || !r.refuse) {
-            box(go, 4 * U, !can ? LINE : r.joined ? 0x5C6468 : g_air.hot == AIR_GO ? PICK_HOT : PICK);
+            box(go, 8 * U, !can ? LINE : r.joined ? 0x5C6468 : g_air.hot == AIR_GO ? PICK_HOT : PICK);
             center(r.joined ? "Disconnect" : "Connect", go.x + go.w / 2, baseIn(go.y, go.h), can ? WHITE : SOFT);
         }
     }
@@ -2197,7 +2278,7 @@ static void drawSlide() {
     const Rect& p = g_slide.r;
     if (!seen(withShadow(p))) return;
     shadow(p);
-    panel(p, 5 * U, PANEL);
+    panel(p, 9 * U, PANEL);
     int base = baseIn(p.y + F / 2, F * 2);
     if (g_slideCell) {
         const PowerState& s = g_power;
@@ -2224,7 +2305,7 @@ static void drawSlide() {
     if (g_mute) copyText(t, sizeof(t), "Off"); else formatText(t, sizeof(t), "%d%%", g_volume);
     say(p.x + p.w - F - width(t), base, t, g_mute ? SOFT : TEXT);
     Rect m = slideMute(), s = slideTrack();
-    if (g_slide.hot == 1) box(m, 8 * U, HOT);
+    if (g_slide.hot == 1) box(m, 13 * U, HOT);
     speakerIcon(m.x + m.w / 2 - F / 6, m.y + m.h / 2, g_mute ? -1 : g_volume, TEXT);
     int cy = s.y + s.h / 2, thick = F * 2 / 5, at = s.w * g_volume / 100, knob = g_slide.hot == 2 || g_drag == D_LOUD ? F * 13 / 10 : F * 11 / 10;
     box(s.x, cy - thick / 2, s.w, thick, thick / 2, KNOB);
@@ -2239,7 +2320,7 @@ static bool g_mainNext = false;
 void ui::popup(const MenuItem* items, int n, int x, int y) {
     closeMenu();
     g_menu.count = n > 12 ? 12 : n;
-    int w = 0, h = F + (g_mainNext ? fieldH() + F / 4 : 0);
+    int w = 0, h = F;
     for (int i = 0; i < g_menu.count; i++) {
         g_menu.item[i] = items[i];
         int l = width(items[i].label) + width(items[i].hint) + F * 4;
@@ -2247,6 +2328,7 @@ void ui::popup(const MenuItem* items, int n, int x, int y) {
         h += itemH() + (i && items[i].flags & M_LINE ? F / 2 : 0);
     }
     if (w < F * 13) w = F * 13;
+    if (g_mainNext) { w = mainW(); h = mainH(); }
     if (x + w > W - F / 4) x = x - w > 0 ? x - w : W - F / 4 - w;
     if (y + h > g_bar.y) y = y - h > 0 ? y - h : g_bar.y - F / 4 - h;
     if (y < 0) y = 0;
@@ -2265,12 +2347,12 @@ void ui::popup(const MenuItem* items, int n, int x, int y) {
 }
 static void mainMenu() {
     static const MenuItem M[] = {{"Files", "", A_FILES, 0}, {"Terminal", "Ctrl+T", A_TERM, 0}, {"Browser", "", A_WEB, 0}, {"MrHakEditor", "", A_CODE, 0}, {"Task manager", "Ctrl+Shift+Esc", A_TASKS, 0}, {"Settings", "", A_SETTINGS, 0},
-        {"Full screen", "F11", A_FULL, M_LINE}, {"Screenshot", "PrtSc", A_SHOT, 0}, {"About MrHakOS", "", A_ABOUT, 0}, {"Lock", "Ctrl+Alt+L", A_LOCK, M_LINE}, {"Restart", "", A_RESTART, 0}, {"Switch off", "", A_OFF, M_RED}};
+        {"Full screen", "F11", A_FULL, M_LINE}, {"Screenshot", "PrtSc", A_SHOT, 0}, {"About", "", A_ABOUT, 0}, {"Lock", "Ctrl+Alt+L", A_LOCK, M_LINE}, {"Restart", "", A_RESTART, 0}, {"Switch off", "", A_OFF, M_RED}};
     g_keepKeys = true;
     closeMenu();
     moving([] {
         g_mainNext = true;
-        popup(M, 12, F / 3, g_bar.y - F / 3 + 1);
+        popup(M, 12, (W - mainW()) / 2, g_bar.y - F / 3 + 1);
         g_mainNext = false;
         g_menu.pick = 0;
         paint(g_bar);
@@ -2543,7 +2625,7 @@ static void act(int a) {
     else if (a == A_OFFNOW) systemOff();
 }
 static void choose(int i) { if (i != g_menu.pick) { g_menu.pick = i; paint(g_menu.r); } }
-static int menuAt(int x, int y) { if (inside(g_menu.r, x, y)) for (int i = 0; i < g_menu.count; i++) if (y >= itemY(i) && y < itemY(i) + itemH()) return g_menu.item[i].flags & M_OFF ? -1 : i; return -1; }
+static int menuAt(int x, int y) { if (inside(g_menu.r, x, y)) for (int i = 0; i < g_menu.count; i++) if (inside(itemRect(i), x, y)) return g_menu.item[i].flags & M_OFF ? -1 : i; return -1; }
 static void menuStep(int by) { for (int i = 0, k = g_menu.pick < 0 && by < 0 ? 0 : g_menu.pick; i < g_menu.count; i++) { k = (k + by + g_menu.count) % g_menu.count; if (!(g_menu.item[k].flags & M_OFF)) { choose(k); return; } } }
 static void dockPress(int app) {
     int top = -1;
@@ -2657,7 +2739,7 @@ static int spotAt(int x, int y) {
     if (g_menu.on || (g_air.on && inside(g_air.r, x, y)) || (g_slide.on && inside(g_slide.r, x, y)) || (g_pane.on && inside(g_pane.r, x, y)) || g_shoot) return S_NONE;
     if (g_asking) return inside(askButton(0), x, y) ? S_NO : g_ask.yes && inside(askButton(1), x, y) ? S_YES : S_NONE;
     if (g_full) { const int i = g_fullAt >= TABBED ? appAt(appOf(g_wins[g_fullAt]), {0, 0, W, H}, x, y) : 0; return i ? S_WIN * (g_fullAt + 1) + P_ITEM + i : S_NONE; }
-    if (inside(g_bar, x, y)) return x < g_bar.h + 4 * U ? S_MENU : inside(dockRect(), x, y) ? S_DOCK + (x - dockRect().x) / dockItem(0).w : x > W - F * 5 / 2 ? S_POWER : inside(g_clockAt, x, y) ? S_CLOCK : g_meters.w && inside(g_meters, x, y) ? S_METERS : g_loud.w && inside(g_loud, x, y) ? S_VOLUME : g_cell.w && inside(g_cell, x, y) ? S_CELL : inside(g_netAt, x, y) ? S_NET : S_NONE;
+    if (onBar(x, y)) return inside(menuSlot(), x, y) ? S_MENU : inside(dockRect(), x, y) ? S_DOCK + (x - dockRect().x) / dockItem(0).w : inside(g_powerAt, x, y) ? S_POWER : inside(g_clockAt, x, y) ? S_CLOCK : g_meters.w && inside(g_meters, x, y) ? S_METERS : g_loud.w && inside(g_loud, x, y) ? S_VOLUME : g_cell.w && inside(g_cell, x, y) ? S_CELL : inside(g_netAt, x, y) ? S_NET : S_NONE;
     int at = windowAt(x, y);
     if (at >= 0) { int p = partAt(at, x, y); return p ? S_WIN * (at + 1) + p : S_NONE; }
     int i = g_desk ? folderAt(*g_desk, x, y) : -1;
@@ -2834,7 +2916,7 @@ static void press(int button, int x, int y) {
     if (g_shoot) { if (button) shootEnd(false); else { g_shootAt = {x, y, 0, 0}; hold(D_SHOOT, x, y); } return; }
     if (g_pane.on) {
         if (inside(g_pane.r, x, y)) { if (!button) paneClick(x, y); return; }
-        const bool again = g_pane.kind == PANE_NEWS ? inside(g_clockAt, x, y) : g_pane.kind == PANE_SEEK && x < g_bar.h + 4 * U && inside(g_bar, x, y);
+        const bool again = g_pane.kind == PANE_NEWS ? inside(g_clockAt, x, y) : g_pane.kind == PANE_SEEK && inside(menuSlot(), x, y);
         closePane();
         if (again) return;
         hover();
@@ -2869,7 +2951,7 @@ static void press(int button, int x, int y) {
     bool again = !button && twice(x, y);
     if (g_full) { if (g_fullAt == WEB) viewEvent(0, button, x, y); else if (g_fullAt >= TABBED) { const int at = g_fullAt; if (!button) { appPress(appOf(g_wins[at]), within(g_wins[at]), x, y); if (g_wins[at].open) { hold(D_APP, x, y, at); paint(placeNow(at)); } } } else pressText(button, x, y, again); return; }
     if (inside(dockRect(), x, y)) { if (g_spot >= S_DOCK && g_spot < S_DOCK + APPS) dockPress(g_spot - S_DOCK); return; }
-    if (inside(g_bar, x, y)) { if (g_spot == S_VOLUME) { if (button) loudness(g_volume, !g_mute); else openSlide(); } else if (g_spot == S_CELL) openSlide(true); else if (g_spot == S_METERS) taskManager(); else if (g_spot == S_MENU) mainMenu(); else if (g_spot == S_POWER) powerMenu(); else if (g_spot == S_NET) openAir(); else if (g_spot == S_CLOCK) openPane(PANE_NEWS); return; }
+    if (onBar(x, y)) { if (g_spot == S_VOLUME) { if (button) loudness(g_volume, !g_mute); else openSlide(); } else if (g_spot == S_CELL) openSlide(true); else if (g_spot == S_METERS) taskManager(); else if (g_spot == S_MENU) mainMenu(); else if (g_spot == S_POWER) powerMenu(); else if (g_spot == S_NET) openAir(); else if (g_spot == S_CLOCK) openPane(PANE_NEWS); return; }
     int at = windowAt(x, y);
     if (at >= 0) { pressWindow(at, button, x, y, again); return; }
     if (g_front_ >= 0) { focus(-1); paintAll(); }
@@ -2982,7 +3064,7 @@ static void dropIcons(int x, int y) {
     int s = spotAt(x, y);
     bool copy = keyCtrl();
     if (s == S_DOCK + D_TRASH) { folderTrash(from); return; }
-    if (inside(g_bar, x, y)) return;
+    if (onBar(x, y)) return;
     int at = windowAt(x, y);
     if (at < 0) { if (g_desk) folderDrop(from, *g_desk, folderAt(*g_desk, x, y), x - g_dragX, y - g_dragY, copy); return; }
     Win& w = g_wins[at];
@@ -3045,11 +3127,13 @@ static void motions() { // what moves without stopping anything: the dock and th
     if (gone > 60) gone = 60;
     bool dock = false;
     for (int i = 0; i < APPS; i++) {
-        int to = g_spot == S_DOCK + i ? 256 : 0, by = g_animate ? static_cast<int>(gone) * 256 / 120 : 256, is = g_lift[i];
+        const int far = g_spot - S_DOCK - i;
+        int to = g_spot < S_DOCK || g_spot >= S_DOCK + APPS ? 0 : !far ? 256 : far == 1 || far == -1 ? 80 : 0, by = g_animate ? static_cast<int>(gone) * 256 / 150 : 256, is = g_lift[i];
         int next = is < to ? (is + by > to ? to : is + by) : is - by < to ? to : is - by;
         if (next != is) { g_lift[i] = next; dock = true; }
         if (g_hopMs[i]) { dock = true; if (!g_animate || now - g_hopMs[i] >= HOP) g_hopMs[i] = 0; }
     }
+    if (g_trayMoved && !g_locked && !g_full) { g_trayMoved = false; paint(g_bar); }
     if (dock && !g_locked && !g_full) paint(spotRect(S_DOCK));
     if (!g_noteMs) return;
     if (g_noteEndMs) { if (!g_animate || now - g_noteEndMs >= static_cast<uint32_t>(NOTE_OUT)) noteEnds(); }
@@ -3074,7 +3158,7 @@ void deskTick() {
     if (termSeen() && !g_full && g_thumb != thumbNow()) paint(scrollRect());
     if (TabView* v = shownView()) {
         Rect r = viewRect();
-        bool in = V->pointerOn && !panelOpen() && !g_menu.on && !g_asking && inside(r, g_mouseX, g_mouseY) && (g_full || windowAt(g_mouseX, g_mouseY) == WEB) && (g_full || !inside(g_bar, g_mouseX, g_mouseY));
+        bool in = V->pointerOn && !panelOpen() && !g_menu.on && !g_asking && inside(r, g_mouseX, g_mouseY) && (g_full || windowAt(g_mouseX, g_mouseY) == WEB) && (g_full || !onBar(g_mouseX, g_mouseY));
         v->mouseX = in ? g_mouseX - r.x : -1;
         v->mouseY = in ? g_mouseY - r.y : -1;
         if (v->changed) {
@@ -3170,8 +3254,9 @@ static void keys() {
             else listEnd(k == '\n' ? g_list.pick : -1);
         }
         else if (g_menu.on) {
-            if (k == KEY_DOWN || k == '\t') menuStep(1);
-            else if (k == KEY_UP) menuStep(-1);
+            if (k == KEY_DOWN || k == '\t') menuStep(g_menu.main && k == KEY_DOWN ? MAIN_ROW : 1);
+            else if (k == KEY_UP) menuStep(g_menu.main ? -MAIN_ROW : -1);
+            else if (g_menu.main && (k == KEY_LEFT || k == KEY_RIGHT)) menuStep(k == KEY_LEFT ? -1 : 1);
             else if (k == '\n') { if (g_menu.pick >= 0) act(g_menu.item[g_menu.pick].act); }
             else if (g_menu.main && k > ' ' && k < 0x7F) { openPane(PANE_SEEK); paneKey(k); }
             else closeMenu();
@@ -3249,9 +3334,9 @@ static void deskTask(void*) {
     readStatus(g_status);
     V->show(nullptr);
     V->setClip({0, 0, 0, 0});           // the picture of the boot animation stays
-    const int bar = F * 5 / 2;
+    const int bar = F * 7 / 2;
     g_bar = {0, H - bar, W, bar};
-    g_titleH = F * 21 / 10;
+    g_titleH = F * 23 / 10;
     g_wins[TERM].r = g_wins[WEB].r = workRect();
     fitTerminal();
     filesStart();

@@ -25,6 +25,10 @@ The windows, the bar, the folders and the programs that come with the system. Th
 
 **The task.** `desktop.cpp` runs in its own task: welcome page, login screen, Wi-Fi panel (scanning and joining run in a task called `wifi`), wallpaper, bar, dock, windows, menus and dialogs. `files.cpp` holds the folders: icons, selection, renaming, copy and paste, drag and drop, and the trash (`~/.local/share/Trash`). `ui.cpp` draws the shapes, letters and icons that both use. The picture is put together in memory and only the changed part goes to the screen. File actions run as the normal user, never as root.
 
+**Surfaces.** Panels, the dock, the tray and the heads of windows are made of `frost()`: the wallpaper, blurred once after each change of it, under a layer of colour. The dock and the tray float over a strip of the wallpaper; `dockItem` and `tray` say where everything is. The content of a window is drawn square, and `lowerCorners` gives its lower corners back to what lies behind.
+
+**Icons** are drawn by `drawArt` from circles, lines and rounded squares on a sheet of 256 x 256, once for every size. Those of programs stand on a `tile`.
+
 **Painting never waits:** do not call `cpuRelax` or anything that yields from a drawing function. Each tab is a `Console` (`console.hpp`) with its own text grid, key queue and foreground task, and every task belongs to one. The letters of the desktop are in `font_ui.inc` (`scripts/generate/gen_font.py --ui`).
 
 **Settings.** `apps.cpp` holds it and the task manager. One function describes each page; it runs to draw the page, to find what is under the pointer, and to press it (`Mode`), so there is no list of controls to keep in step.

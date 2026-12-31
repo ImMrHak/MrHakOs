@@ -102,14 +102,14 @@ static void drawMonth() {
     char s[40];
     formatText(s, sizeof(s), "%s %d", MONTHS[mo - 1], y);
     say(m.x + F, baseIn(m.y + F / 2, F * 3 / 2), s, STRONG, 1 << 20, BOLD);
-    for (int k = 0; k < 2; k++) { const Rect a = monthArrow(k); if (inside(a, g_mouseX, g_mouseY)) box(a, 4 * U, HOT); arrow(a.x + a.w / 2, a.y + a.h / 2, k ? 1 : -1, 0, TEXT); }
+    for (int k = 0; k < 2; k++) { const Rect a = monthArrow(k); if (inside(a, g_mouseX, g_mouseY)) box(a, 8 * U, HOT); arrow(a.x + a.w / 2, a.y + a.h / 2, k ? 1 : -1, 0, TEXT); }
     static const char* const DAY[7] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
     const int top = m.y + F * 5 / 2, high = F * 8 / 5;
     for (int d = 0; d < 7; d++) center(DAY[d], m.x + F / 2 + d * cell + cell / 2, baseIn(top, high), FAINT);
     for (int d = 1; d <= days; d++) {
         const int at = lead + d - 1, cx = m.x + F / 2 + at % 7 * cell + cell / 2, cy = top + high * (1 + at / 7);
         const bool today = !g_month && d == t.day;
-        if (today) box(cx - F, cy, 2 * F, high - U, 4 * U, PICK);
+        if (today) box(cx - F, cy, 2 * F, high - U, 8 * U, PICK);
         formatText(s, sizeof(s), "%d", d);
         center(s, cx, baseIn(cy, high), today ? WHITE : at % 7 > 4 ? SOFT : TEXT);
     }
@@ -119,12 +119,12 @@ static void drawPane() {
     const Rect& m = g_pane.r;
     if (!seen(withShadow(m))) return;
     shadow(m);
-    panel(m, 5 * U, PANEL);
+    panel(m, 16 * U, PANEL);
     if (g_pane.kind == PANE_SEEK) drawField({m.x + F / 2, m.y + F / 2, m.w - F, fieldH() - F / 4}, g_pane.text);
     else {
         if (g_pane.kind == PANE_NEWS) drawMonth();
         say(m.x + F, baseIn(m.y + monthH() + F * 3 / 8, F * 3 / 2), g_pane.kind == PANE_CLIPS ? "Copied" : "Notices", STRONG, 1 << 20, BOLD);
-        if (g_pane.kind == PANE_CLIPS ? g_clipCount : g_newsCount) { const Rect c = paneClear(); if (inside(c, g_mouseX, g_mouseY)) box(c, 4 * U, HOT); center(g_pane.kind == PANE_CLIPS ? "Forget all" : "Clear", c.x + c.w / 2, baseIn(c.y, c.h), SOFT); }
+        if (g_pane.kind == PANE_CLIPS ? g_clipCount : g_newsCount) { const Rect c = paneClear(); if (inside(c, g_mouseX, g_mouseY)) box(c, 8 * U, HOT); center(g_pane.kind == PANE_CLIPS ? "Forget all" : "Clear", c.x + c.w / 2, baseIn(c.y, c.h), SOFT); }
     }
     if (g_pane.kind == PANE_NEWS) {
         for (int i = 0; i < g_newsCount && i < paneMost(); i++) {
@@ -142,7 +142,7 @@ static void drawPane() {
         const Rect r = paneRow(i);
         const PaneRow& k = g_rows[i];
         const bool on = i == g_pane.pick;
-        if (on) box(r, 4 * U, PICK);
+        if (on) box(r, 8 * U, PICK);
         const int s = F * 8 / 5;
         if (k.icon >= G_LOGO) glyph(k.icon, r.x + F / 2, r.y + (r.h - s) / 2, s, on ? WHITE : SOFT); else icon(k.icon, r.x + F / 2, r.y + (r.h - s) / 2, s);
         const int x = r.x + F * 3, right = r.x + r.w - F * 2 / 3, more = k.more[0] ? width(k.more) : 0, most = r.w * 2 / 5, w = more > most ? most : more;
@@ -166,7 +166,7 @@ static void openPane(int kind) {
     int w = kind == PANE_SEEK ? F * 34 : kind == PANE_CLIPS ? F * 32 : F * 27, h = (kind == PANE_SEEK ? F * 3 / 4 + fieldH() : monthH() + headH()) + (kind == PANE_SEEK ? SEEK_ROWS : kind == PANE_NEWS ? news : clips) * rowH() + F / 2;
     if (w > W - F) w = W - F;
     if (h > g_bar.y - F / 2) h = g_bar.y - F / 2;
-    g_pane.r = {kind == PANE_SEEK ? F / 3 : kind == PANE_CLIPS ? (W - w) / 2 : W - F / 3 - w, kind == PANE_CLIPS ? (g_bar.y - h) / 2 : g_bar.y - F / 3 - h, w, h};
+    g_pane.r = {kind == PANE_SEEK || kind == PANE_CLIPS ? (W - w) / 2 : W - F / 3 - w, kind == PANE_CLIPS ? (g_bar.y - h) / 2 : g_bar.y - F / 3 - h, w, h};
     moving([] { g_pane.on = true; g_spot = S_NONE; keysNow(); paint(withShadow(g_pane.r)); paint(g_bar); dropsDown(g_pane.r); });
     g_keepKeys = false;
     keysNow();
@@ -286,6 +286,6 @@ static void drawShoot() {
     const char* t = "Drag over what you want, or click a window. Esc: never mind";
     const int w = width(t) + F * 2;
     const Rect r = {(W - w) / 2, F * 3, w, F * 5 / 2};
-    panel(r, 5 * U, PANEL);
+    panel(r, 9 * U, PANEL);
     center(t, W / 2, baseIn(r.y, r.h), TEXT);
 }

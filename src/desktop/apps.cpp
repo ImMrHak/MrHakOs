@@ -74,7 +74,7 @@ static Rect card(const char* label, const char* sub, bool lit = false) {
     Rect r = {q.x, q.y, q.w, sub ? F * 16 / 5 : F * 5 / 2};
     q.y += r.h;
     if (draws()) { // rows with a thin line between them
-        if (lit) box(r.x - F / 2, r.y + U, r.w + F, r.h - 2 * U, 3 * U, HOT);
+        if (lit) box(r.x - F / 2, r.y + U, r.w + F, r.h - 2 * U, 7 * U, HOT);
         V->fill(r.x, r.y + r.h - U, r.w, U, LINE);
         say(r.x, sub ? r.y + F * 7 / 5 : baseIn(r.y, r.h), label, TEXT);
         if (sub) sayIn(r.x, r.y + F * 13 / 5, sub, SOFT, r.w - F * 7);
@@ -87,14 +87,14 @@ static bool toggle(const char* label, const char* sub, bool on) {
     card(label, sub, q.lit);
     if (draws()) {
         int w = F * 12 / 5, h = F * 13 / 10, x = r.x + r.w - w, y = r.y + (r.h - h) / 2, k = h - 6 * U;
-        box(x, y, w, h, 4 * U, on ? PICK : KNOB);
-        box(on ? x + w - k - 3 * U : x + 3 * U, y + 3 * U, k, k, 2 * U, WHITE);
+        box(x, y, w, h, h / 2, on ? PICK : KNOB);
+        box(on ? x + w - k - 3 * U : x + 3 * U, y + 3 * U, k, k, k / 2, WHITE);
     }
     return hit;
 }
 static bool press(const Rect& b, const char* text, bool can = true, bool red = false) {
     bool hit = control(b);
-    if (draws()) { box(b, 4 * U, !can ? HOT : red ? q.lit ? RED_HOT : RED : q.lit ? PICK_HOT : PICK); center(text, b.x + b.w / 2, baseIn(b.y, b.h), can ? WHITE : FAINT); }
+    if (draws()) { box(b, 8 * U, !can ? HOT : red ? q.lit ? RED_HOT : RED : q.lit ? PICK_HOT : PICK); center(text, b.x + b.w / 2, baseIn(b.y, b.h), can ? WHITE : FAINT); }
     return hit && can;
 }
 static bool button(const char* label, const char* sub, const char* text, bool can = true) {
@@ -125,11 +125,11 @@ static int choice(const char* label, const char* const* names, int n, int now) {
     int all = 0, hit = -1, h = F * 9 / 5;
     for (int i = 0; i < n; i++) all += width(names[i]) + F * 3 / 2;
     int x = r.x + r.w - all;
-    if (draws()) box(x, r.y + (r.h - h) / 2, all, h, 4 * U, LINE);
+    if (draws()) box(x, r.y + (r.h - h) / 2, all, h, 8 * U, LINE);
     for (int i = 0; i < n; i++) {
         Rect b = {x, r.y + (r.h - h) / 2, width(names[i]) + F * 3 / 2, h};
         if (control(b)) hit = i;
-        if (draws()) { if (i == now || q.lit) box(b, 4 * U, i == now ? PICK : HOT); center(names[i], b.x + b.w / 2, baseIn(b.y, b.h), i == now ? WHITE : TEXT); }
+        if (draws()) { if (i == now || q.lit) box(b, 8 * U, i == now ? PICK : HOT); center(names[i], b.x + b.w / 2, baseIn(b.y, b.h), i == now ? WHITE : TEXT); }
         x += b.w;
     }
     return hit;
@@ -149,8 +149,8 @@ static void field(const char* label, int i) {
     Rect r = card(label, nullptr), f = {r.x + F * 11, r.y + F / 3, r.w - F * 12, r.h - F * 2 / 3};
     if (control(f)) g_fieldOn = i;
     if (!draws()) return;
-    box(f, 4 * U, g_fieldOn == i ? ACCENT : q.lit ? SOFT : EDGE);
-    box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 3 * U, FIELD);
+    box(f, 8 * U, g_fieldOn == i ? ACCENT : q.lit ? SOFT : EDGE);
+    box(f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 7 * U, FIELD);
     int x = f.x + F * 2 / 3, gap = F * 6 / 10, dot = F * 4 / 10, most = (f.w - F * 2) / gap;
     for (int k = 0; k < g_field[i].len && k < most; k++, x += gap) box(x, f.y + (f.h - dot) / 2, dot, dot, dot / 2, STRONG);
     if (g_fieldOn == i) V->fill(x + U, f.y + f.h / 4, U, f.h / 2, ACCENT);
@@ -178,8 +178,8 @@ static void look() {
         Rect r = {line.x + line.w - (ACCENTS - i) * (d + F * 2 / 3) + F * 2 / 3, line.y + (line.h - d) / 2, d, d};
         if (control(r)) lookChange(g_dark, i);
         if (!draws()) continue;
-        if (i == g_accent || q.lit) { box(r.x - 3 * U, r.y - 3 * U, d + 6 * U, d + 6 * U, 5 * U, i == g_accent ? STRONG : SOFT); box(r.x - 2 * U, r.y - 2 * U, d + 4 * U, d + 4 * U, 4 * U, BODY); }
-        box(r, 3 * U, accentSample(i));
+        if (i == g_accent || q.lit) { box(r.x - 3 * U, r.y - 3 * U, d + 6 * U, d + 6 * U, 9 * U, i == g_accent ? STRONG : SOFT); box(r.x - 2 * U, r.y - 2 * U, d + 4 * U, d + 4 * U, 8 * U, BODY); }
+        box(r, 7 * U, accentSample(i));
     }
     q.y += F / 2;
     heading("Background");
@@ -399,7 +399,7 @@ static void settings(const Rect& c) {
         Rect r = {c.x + F / 3, c.y + F / 2 + i * F * 12 / 5, side - F * 2 / 3, F * 11 / 5};
         if (control(r)) { g_pageAt = i; g_setScroll = 0; forgetWords(); }
         if (!draws()) continue;
-        if (i == g_pageAt || q.lit) box(r, 4 * U, i == g_pageAt ? PICK : HOT);
+        if (i == g_pageAt || q.lit) box(r, 8 * U, i == g_pageAt ? PICK : HOT);
         glyph(PAGE[i].icon, r.x + F / 2, r.y + (r.h - F * 5 / 4) / 2, F * 5 / 4, i == g_pageAt ? WHITE : SOFT);
         if (side > F * 5) say(r.x + F * 5 / 2, baseIn(r.y, r.h), PAGE[i].name, i == g_pageAt ? WHITE : TEXT, r.x + r.w);
     }
@@ -524,7 +524,7 @@ static void tasks(const Rect& c) {
         if (control(r)) g_chosen = k->id;
         if (!draws()) continue;
         bool on = k->id == g_chosen;
-        if (on || q.lit) box(r, 3 * U, on ? PICK : HOT);
+        if (on || q.lit) box(r, 7 * U, on ? PICK : HOT);
         uint32_t kb = 0, share = k->share, ink = on ? WHITE : SOFT;
         linuxTask(k, &kb, &share);
         int base = baseIn(r.y, r.h);

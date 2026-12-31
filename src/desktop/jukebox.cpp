@@ -149,7 +149,7 @@ void slider(const Rect& r, int64_t at, int64_t of, bool hot) {
     if (hot && of > 0) { const int k = 5 * U; box(r.x + w - k, y - k, 2 * k, 2 * k, k, WHITE); }
 }
 void sign(const Rect& r, Icon what, bool hot, uint32_t rgb) {
-    if (hot) box(r, 5 * U, HOT);
+    if (hot) box(r, 9 * U, HOT);
     const int s = r.h * 5 / 9;
     glyph(what, r.x + (r.w - s) / 2, r.y + (r.h - s) / 2, s, rgb);
 }
@@ -263,7 +263,7 @@ void jukeDraw(const Rect& c, int hot) {
                 if (!g_small || g_small->w != w || g_small->h != h) { freeImage(g_small); g_small = scaleImage(g_cover, w, h); }
             }
             if (g_small) V->blit(x + (k - w) / 2, y + (k - h) / 2, w, h, g_small->px, w);
-            else { box(x, y, k, k, 8 * U, SIDE); glyph(G_MUSIC, x + k * 3 / 10, y + k * 3 / 10, k * 2 / 5, FAINT); }
+            else { box(x, y, k, k, 13 * U, SIDE); glyph(G_MUSIC, x + k * 3 / 10, y + k * 3 / 10, k * 2 / 5, FAINT); }
             const int under = y + k + F * 2, room = s.w - F * 2;
             const int tw = width(title, LARGE);
             if (tw <= room) center(title, s.x + s.w / 2, under, STRONG, LARGE); else sayIn(s.x + F, under, title, STRONG, room);
@@ -277,9 +277,9 @@ void jukeDraw(const Rect& c, int hot) {
         const char* t = g_why[0] ? g_why : "Opening";
         const int w = width(t) + F * 2;
         const Rect k = {s.x + (s.w - w) / 2, s.y + F, w, F * 2};
-        panel(k, 5 * U, PANEL);
+        panel(k, 9 * U, PANEL);
         center(t, s.x + s.w / 2, baseIn(k.y, k.h), g_why[0] ? RED : SOFT);
-    } else if (!soundHere() && g_p->sound.here) { const Rect k = {s.x + F, s.y + F, width("No sound chip was found") + F, F * 2}; panel(k, 5 * U, PANEL); say(k.x + F / 2, baseIn(k.y, k.h), "No sound chip was found", SOFT); }
+    } else if (!soundHere() && g_p->sound.here) { const Rect k = {s.x + F, s.y + F, width("No sound chip was found") + F, F * 2}; panel(k, 9 * U, PANEL); say(k.x + F / 2, baseIn(k.y, k.h), "No sound chip was found", SOFT); }
     if (const int w = listW(c)) {
         const Rect l = {c.x + c.w - w, c.y, w, c.h - barH()};
         V->fill(l.x, l.y, l.w, l.h, SIDE);
@@ -292,7 +292,7 @@ void jukeDraw(const Rect& c, int hot) {
         int i = nth(g_scroll);
         for (int k = 0; k < g_rows && i >= 0; k++, i = beside(i, 1)) {
             const Rect r = {l.x + F / 4, l.y + k * rowH(), l.w - F / 2, rowH()};
-            if (i == g_at) box(r, 4 * U, PICK); else if (hot == J_ROW + k) box(r, 4 * U, HOT);
+            if (i == g_at) box(r, 8 * U, PICK); else if (hot == J_ROW + k) box(r, 8 * U, HOT);
             char t[256];
             plain(t, sizeof(t), g_folder->item[i].name);
             sayIn(r.x + F / 2, baseIn(r.y, r.h), t, i == g_at ? WHITE : TEXT, r.w - F);

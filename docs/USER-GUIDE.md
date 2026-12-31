@@ -149,7 +149,7 @@ dns gmail.com mx
 | Windows+Up, Down | as large as possible; back, then away |
 | Windows+E, T, R, B, I, L | files, terminal (T and R), browser, settings, lock |
 | F11 | full screen |
-| Ctrl+Shift+Esc | task manager (or click the CPU and MEM gauges in the bar) |
+| Ctrl+Shift+Esc | task manager (or click the CPU and RAM gauges at the bottom right) |
 | Ctrl+Alt+L | lock (asks for a password once `user password` has set one) |
 | Shift+Page Up, Page Down, wheel | look back |
 

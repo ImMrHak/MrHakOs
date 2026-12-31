@@ -1129,9 +1129,9 @@ static void addText(Buffer& b, const char* t) { // as text inside HTML
 static void look(Buffer& h) { // our own pages have the colours of the desktop
     appendFormat(h, "<!doctype html><html><head><style>:root{--b:#%06x;--f:#%06x;--l:#%06x;--h:#%06x;--t:#%06x;--s:#%06x;--a:#%06x;--p:#%06x}", ui::BODY, ui::FIELD, ui::LINE, ui::STRONG, ui::TEXT, ui::SOFT, ui::ACCENT, ui::PICK);
     h.append("body{margin:0;background:var(--b);color:var(--t);line-height:1.5}main{max-width:720px;margin:0 auto;padding:48px 28px}h1{font-size:28px;margin:0 0 6px;color:var(--h)}h2{font-size:16px;margin:32px 0 6px;color:var(--h)}"
-        "a{color:var(--a);text-decoration:none}p{margin:8px 0}.s{color:var(--s)}.c{border-top:1px solid var(--l);padding:6px 0}.c p{padding:5px 0;margin:0}.b{display:inline-block;background:var(--p);color:#fff;border-radius:4px;padding:6px 16px;margin:4px 8px 4px 0}"
+        "a{color:var(--a);text-decoration:none}p{margin:8px 0}.s{color:var(--s)}.c{border-top:1px solid var(--l);padding:6px 0}.c p{padding:5px 0;margin:0}.b{display:inline-block;background:var(--p);color:#fff;border-radius:10px;padding:6px 16px;margin:4px 8px 4px 0}"
         ".g{background:var(--b);color:var(--t);border:1px solid var(--s);padding:5px 15px}table{width:100%;border-spacing:0}td{padding:7px 8px 7px 0;vertical-align:top;border-bottom:1px solid var(--l)}td:first-child{color:var(--s);width:190px}.f{display:flex;gap:8px;margin:18px 0 8px}"
-        "input[type=text]{flex:1;font-size:17px;padding:10px 14px;border-radius:4px;background:var(--f);color:var(--h);border:1px solid var(--s)}input[type=submit]{font-size:16px;padding:10px 22px;border-radius:4px;background:var(--p);border:1px solid var(--p);color:#fff}</style></head><body><main>");
+        "input[type=text]{flex:1;font-size:17px;padding:10px 14px;border-radius:10px;background:var(--f);color:var(--h);border:1px solid var(--s)}input[type=submit]{font-size:16px;padding:10px 22px;border-radius:10px;background:var(--p);border:1px solid var(--p);color:#fff}</style></head><body><main>");
 }
 
 static void downloads(char (&dir)[280]) { formatText(dir, sizeof(dir), "%s/Downloads", shellGet("HOME")); }
@@ -2374,7 +2374,7 @@ static void drawBar(Ui& u, Surface& s) {
     drawBox(s, all, 0, 0, u.w, u.barH, 0, BAR);
     int over = -1;
     for (int i = 0; i < BUTTONS; i++) if (in(u.at[i], u.v->mouseX, u.v->mouseY)) over = i;
-    auto behind = [&](int i) { if (over == i) drawBox(s, all, u.at[i].x, u.at[i].y, u.at[i].w, u.at[i].h, 4 * U, LIT); return over == i ? LIT : BAR; };
+    auto behind = [&](int i) { if (over == i) drawBox(s, all, u.at[i].x, u.at[i].y, u.at[i].w, u.at[i].h, u.at[i].h / 2, LIT); return over == i ? LIT : BAR; };
     auto mid = [&](int i, const char* t, int px, uint32_t rgb) { behind(i); word(s, all, u.at[i].x + (u.at[i].w - width(t, px)) / 2, u.at[i].y, u.at[i].h, t, px, rgb); };
     mid(B_BACK, "\xE2\x86\x90", 21 * U, u.b.at > 0 || u.place > 0 ? INK : ui::FAINT);
     mid(B_FORWARD, "\xE2\x86\x92", 21 * U, u.b.at + 1 < u.b.count || u.place < u.last ? INK : ui::FAINT);
@@ -2395,8 +2395,8 @@ static void drawBar(Ui& u, Surface& s) {
     }
     // The address
     const Rect& f = u.at[B_FIELD];
-    drawBox(s, all, f.x, f.y, f.w, f.h, 4 * U, u.inAddress ? MARK : 0xFF000000 | ui::EDGE);
-    drawBox(s, all, f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, 3 * U, FIELD_);
+    drawBox(s, all, f.x, f.y, f.w, f.h, f.h / 2, u.inAddress ? MARK : 0xFF000000 | ui::EDGE);
+    drawBox(s, all, f.x + U, f.y + U, f.w - 2 * U, f.h - 2 * U, f.h / 2 - U, FIELD_);
     Clip c = {f.x + 12 * U, f.y, f.x + f.w - 10 * U, f.y + f.h};
     int base = f.y + (f.h + size * 72 / 100) / 2;
     if (u.inAddress) {
@@ -2425,7 +2425,7 @@ static void drawBar(Ui& u, Surface& s) {
     char label[40];
     int blocked = d ? d->blocked : 0;
     if (blocked) formatText(label, sizeof(label), "%s \xC2\xB7 %d", tor ? "Tor" : "Direct", blocked); else copyText(label, sizeof(label), tor ? "Tor" : "Direct");
-    drawBox(s, all, t.x, t.y, t.w, t.h, 4 * U, tor ? over == B_SHIELD ? 0xFF000000 | ui::PICK_HOT : PICKED : over == B_SHIELD ? 0xFF6A7072 : 0xFF5C6468);
+    drawBox(s, all, t.x, t.y, t.w, t.h, t.h / 2, tor ? over == B_SHIELD ? 0xFF000000 | ui::PICK_HOT : PICKED : over == B_SHIELD ? 0xFF6A7072 : 0xFF5C6468);
     word(s, all, t.x + (t.w - width(label, 14 * U, F_BOLD)) / 2, t.y, t.h, label, 14 * U, 0xFFFFFF, F_BOLD);
     if (u.at[B_IDENTITY].w) mid(B_IDENTITY, "New identity", 14 * U, INK);
     mid(B_MARK, u.marked ? "\xE2\x98\x85" : "\xE2\x98\x86", 19 * U, u.marked ? ui::ACCENT : INK);

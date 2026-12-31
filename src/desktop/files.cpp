@@ -318,7 +318,7 @@ static void typing(const Folder& f, const Rect& c) {
     if (w < c.w) w = c.w;
     if (w > most) w = most;
     Rect b = {c.x + (c.w - w) / 2, c.y + iconSize() + F / 2, w, h};
-    box(b, 3 * U, ACCENT);
+    box(b, 7 * U, ACCENT);
     box(b.x + U, b.y + U, b.w - 2 * U, b.h - 2 * U, 2 * U, FIELD);
     char before[sizeof(f.typed)];
     copyText(before, static_cast<uint32_t>(f.typedAt) + 1, f.typed);
@@ -347,9 +347,9 @@ void folderDraw(Folder& f, bool active, int hot) {
         if (!seen({c.x - c.w / 4, c.y, c.w * 3 / 2, c.h})) continue;
         Rect back = {c.x + F / 4, c.y, c.w - F / 2, c.h - F / 4};
         const uint32_t light = f.desk ? WHITE : STRONG;
-        if (it.picked) box(back, 4 * U, active ? PICK : light, 15, active ? 200 : 50);
-        else if (i == hot) box(back, 4 * U, light, 15, 24);
-        if (i == f.at && active && !it.picked) box(back, 4 * U, ACCENT, 15, 50);
+        if (it.picked) box(back, 8 * U, active ? PICK : light, 15, active ? 200 : 50);
+        else if (i == hot) box(back, 8 * U, light, 15, 24);
+        if (i == f.at && active && !it.picked) box(back, 8 * U, ACCENT, 15, 50);
         icon(it.icon, c.x + (c.w - iconSize()) / 2, c.y + F / 4, iconSize(), it.cut ? 110 : 255);
         if (i == f.naming) typing(f, c); else label(it.name, c.x + c.w / 2, c.y + iconSize() + F / 3, c.w - F / 2, f.desk || (it.picked && active) ? WHITE : TEXT, f.desk && !(it.picked && active));
     }

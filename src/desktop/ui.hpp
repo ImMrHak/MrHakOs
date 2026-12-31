@@ -31,9 +31,13 @@ inline bool meet(const Rect& a, const Rect& b) { return a.w > 0 && b.w > 0 && a.
 Rect around(const Rect& a, const Rect& b); // both; an empty one does not count
 bool seen(const Rect& r);               // some of it is being drawn
 
+// The wallpaper, soft and far away, under a layer of colour: what panels and the dock are made of.
+void frostFrom(const uint32_t* wall);   // after each change of it; W x H
+void frost(const Rect& r, int radius, uint32_t rgb, int tint, int corners = 15); // tint: how much of the colour, 0 to 256
 // corners: 1 top left, 2 top right, 4 bottom left, 8 bottom right.
 void box(int x, int y, int w, int h, int r, uint32_t rgb, int corners = 15, int alpha = 255);
 inline void box(const Rect& r, int radius, uint32_t rgb, int corners = 15, int alpha = 255) { box(r.x, r.y, r.w, r.h, radius, rgb, corners, alpha); }
+int cornerCover(int i, int j, int r);   // of a round corner: how much of a dot lies inside, 0 to 255
 void panel(const Rect& r, int radius, uint32_t rgb); // with a thin edge
 // A ring, or the part of it between two angles (0-1023, clockwise from the top).
 // Sizes in half pixels.
