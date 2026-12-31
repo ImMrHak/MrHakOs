@@ -15,6 +15,9 @@ address ─► browser.cpp ─► html.cpp ─► css.cpp ─► layout.cpp ─�
 |---|---|
 | `cookie_store.cpp` | What the tabs without Tor have in common: a site that knows somebody in one tab knows them in the next |
 | `browser.cpp` | Window, tabs, loading, forms, cookies, downloads |
+| `loading.inc` | Fetching pages and what belongs to them; cookies |
+| `building.inc` | From a document to a page that is laid out |
+| `own_pages.inc` | The pages the browser writes itself |
 | `html.cpp` | The text of a page to a tree |
 | `css.cpp` | Style sheets, and which rule wins |
 | `layout.cpp` | Boxes to places on the page |

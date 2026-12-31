@@ -7,6 +7,12 @@ The windows, the bar, the folders and the programs that come with the system. Th
 | File | What it does |
 |---|---|
 | `desktop.cpp`, `desktop_pane.inc` | Windows, bar, login, menus; the panel for search, copied texts and notices |
+| `desktop_bar.inc` | The dock and the tray |
+| `desktop_inside.inc` | Tabs, folders and pictures: the inside of windows |
+| `desktop_login.inc` | How the login screen and the first set-up look |
+| `desktop_air.inc` | The Wi-Fi panel |
+| `desktop_lock.inc` | What login, lock and switching off do |
+| `desktop_mouse.inc` | What the buttons of the mouse do |
 | `ui.cpp` | Shapes, letters and icons |
 | `files.cpp` | Folders: icons, copying, dragging, trash |
 | `apps.cpp` | Settings and the task manager |

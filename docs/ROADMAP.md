@@ -25,7 +25,7 @@ How: [open an issue](https://github.com/ImMrHak/MrHakOs/issues/new) with the mod
 - [ ] Wi-Fi: Realtek and Atheros (there are [drafts](../src/drivers/wifi/README.md)), Intel BE200
 - [ ] Bluetooth: devices without Low Energy, headphones, Intel AX210 and newer
 - [ ] SD card readers by Realtek and others that do not follow the standard; microphones; USB sound of version 2
-- [ ] The deep sleep of laptops (S3)
+- [ ] The deep sleep of laptops (S3). The picture is gone afterwards, so it needs a real graphics driver first
 
 ## Browser
 
@@ -35,7 +35,7 @@ How: [open an issue](https://github.com/ImMrHak/MrHakOs/issues/new) with the mod
 
 ## System
 
-- [ ] Split the largest files (`desktop.cpp`, `browser.cpp`, `shell.cpp`)
+- [ ] Make the parts of `desktop.cpp`, `browser.cpp` and `shell.cpp` (their `.inc` files) independent of each other
 - [ ] More tests in `tests/steps`. **Easy**
 
 ## Will not come

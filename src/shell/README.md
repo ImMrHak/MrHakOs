@@ -8,6 +8,11 @@ The terminal, the language that is typed there, and the commands.
 |---|---|
 | `terminal.cpp` | Screen, keys and the line that is edited |
 | `shell.cpp` | The language: pipes, variables, loops, functions, jobs |
+| `shell_tokens.inc` | Cuts a line into words and signs |
+| `shell_expand.inc` | Variables, patterns and `$( )` in words |
+| `shell_run.inc` | Runs what a line says |
+| `shell_jobs.inc` | Commands that run in a task of their own |
+| `shell_builtins.inc` | Commands that change the shell itself |
 | `coreutils.cpp` | `ls`, `cat`, `grep`, `sed`, `sort`, `find` and more |
 | `unix.cpp` | `ln`, `tree`, `diff`, `ps`, `uname` and more |
 | `nettools.cpp` | `net`, `dns`, `ping`, `traceroute`, `curl`, `nc` |
