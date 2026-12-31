@@ -1152,6 +1152,15 @@ bool deskMeasure(uint32_t us[3]) { // the whole screen: by the processor; by the
     return true;
 }
 
+static void watchText();
+// While something moves the others go on, but what they draw is only collected.
+struct Hush {
+    bool on = true;
+    Hush() { g_changed = {0, 0, 0, 0}; g_quiet = true; V->covered = [](const Rect& r) { g_changed = around(g_changed, onScreen(r)); }; }
+    bool over() { if (!on) return false; on = false; g_quiet = false; watchText(); return g_changed.w && g_changed.h; } // true: they did
+    ~Hush() { over(); }
+};
+
 // From one picture to the next, softly.
 static int g_softMs = 0;                 // how long the change may take that is being collected
 template <class Change> static void crossfade(Change change, int span = 260) {
@@ -1164,17 +1173,20 @@ template <class Change> static void crossfade(Change change, int span = 260) {
     uint32_t start = timerMillis();
     if (!g_animate) span = 0;
     V->lift();
+    Hush hush;
     for (int part = 0; old && part < 256;) {
         int now = span ? static_cast<int>(timerMillis() - start) * 256 / span : 256;
         if (now >= 256 || !timerInterruptsLive()) break;
-        if (now <= part) { asm volatile("pause"); continue; }
+        if (now <= part) { taskWaitUntil(timerMillis() + 1); continue; }
         // What is left of the old one: the part that was mixed in already counts.
         int step = (now - part) * 256 / (256 - part);
         part = now;
         pixelsMix(old, old, g_canvas, n, step);
         V->blit(0, 0, W, H, old, W);
+        taskWaitUntil(timerMillis() + 2);
     }
     kfree(old);
+    if (hush.over()) compose({0, 0, W, H});
     toGlass({0, 0, W, H}, g_canvas);
 }
 
@@ -1203,12 +1215,13 @@ template <class Change> static void moving(Change change, int ms = 110) {
     Motion m;
     bool good = motionStart(m, all, g_canvas, W, gpuWorks());
     compose(all);
+    Hush hush;
     const uint32_t start = timerMillis();
     for (uint32_t last = start - 100; good;) {
         uint32_t now = timerMillis();
         int age = static_cast<int>(now - start);
         if (age >= w.ms || pressWaits()) break; // who goes on working does not wait for it
-        if (now - last < 7) { asm volatile("pause"); continue; }
+        if (now - last < 7) { taskWaitUntil(last + 7); continue; }
         last = now;
         int t = glide(age + 4, w.ms), solid = w.solid0 + (w.solid1 - w.solid0) * t / 1024, part = w.rest < 0 ? t * 256 / 400 : w.rest ? (t - 700) * 256 / 324 : t / 4;
         motionFrame(m, w.from, w.to, between(w.start, w.end, t), part > 256 ? 256 : part < 0 ? 0 : part, solid > 256 ? 256 : solid < 0 ? 0 : solid);
@@ -1216,6 +1229,7 @@ template <class Change> static void moving(Change change, int ms = 110) {
     }
     gpuWait();
     motionEnd(m);
+    if (hush.over()) { all = around(all, onScreen(g_changed)); compose(all); }
     toGlass(all, g_canvas);
 }
 static Rect smaller(const Rect& r, int percent) { int w = r.w * percent / 100, h = r.h * percent / 100; return {r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h}; }

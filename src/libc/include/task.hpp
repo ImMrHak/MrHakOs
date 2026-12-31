@@ -8,7 +8,8 @@
 // circuits. A task gives up the CPU only inside cpuRelax() (it waits for
 // something) or interruptRequested() (it has run for a while), so code between
 // those calls never sees another task's changes. Anything held across them needs
-// a Mutex.
+// a Mutex. Two exceptions, both from the timer: inside a TaskOpen the others get
+// their turn at any instruction, and a task that lets nobody run for HANG_MS is closed.
 struct Console;                 // console.hpp
 enum TaskState : uint8_t { TASK_READY, TASK_STOPPED, TASK_DONE };
 
@@ -25,6 +26,7 @@ struct Task {
     void (*entry)(void*);
     void* arg;
     bool user;              // belongs to a shell, not to the system
+    int open;               // TaskOpen: the timer may let others run here
     int held;               // mutexes it holds; it must not be stopped then
     bool keep;              // somebody will taskReap() it; else it goes by itself
     const char* name;       // for ps; must outlive the task
@@ -50,9 +52,23 @@ Task* taskCurrent();
 Task* taskFirst();              // walk with ->next; for ps
 void taskReap(Task* t);         // free a finished task
 void taskYield();               // let the others run once
+struct TaskHold { char name[24]; uint32_t since, ms; uintptr_t at; }; // the longest times without a turn for the others
+const TaskHold* taskHolds();    // 16 of them, ms 0: unused
 void taskPause();               // nothing to do: used by cpuRelax()
 void taskSlice();               // yield if this task has run for long
+void taskWaitUntil(uint32_t ms);  // the others run; at that time this one goes first
 void taskStopSelf();            // sleep until somebody sets TASK_READY
+// Around long calculations on memory that no other task uses. Allocating is fine
+// (heap.cpp holds g_noSwitch meanwhile); files, windows and other shared things are not.
+struct TaskOpen {
+    TaskOpen() { if (Task* t = taskCurrent()) t->open++; }
+    ~TaskOpen() { if (Task* t = taskCurrent()) t->open--; }
+};
+struct TaskShut { // the opposite, inside: things of the whole system follow
+    Task* t; int was;
+    TaskShut() : t(taskCurrent()), was(t ? t->open : 0) { if (t) t->open = 0; }
+    ~TaskShut() { if (t) t->open = was; }
+};
 // No task switch while held; used around the packet receive path.
 extern int g_noSwitch;
 

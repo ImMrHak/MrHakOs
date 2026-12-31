@@ -284,11 +284,16 @@ static void keysOn(uintptr_t flags);
 bool g_drawing = false;
 bool interruptRequested() {
     if (g_drawing) return false;        // neither other tasks nor the screen in the middle of a picture
-    termTick();
-    pollKeyboard();
-    Serial::pollConsole();
-    if (g_timer_live) taskSlice();
-    suspendIfAsked();
+    static uint32_t looked = 0; // asking the hardware takes microseconds, and loops call this for every line
+    if (!g_timer_live || timerMillis() != looked) {
+        looked = timerMillis();
+        TaskShut shut;
+        termTick();
+        pollKeyboard();
+        Serial::pollConsole();
+        if (g_timer_live) taskSlice();
+    }
+    { TaskShut shut; suspendIfAsked(); }
     Task* t = taskCurrent();
     if (t && t->killed) return true;
     Console* c = console();
@@ -765,6 +770,7 @@ void calibrateTimerLiveness() {
 }
 
 void cpuRelax() {
+    TaskShut shut;
     termTick();
     suspendIfAsked();
     if (g_timer_live) {

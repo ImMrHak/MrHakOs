@@ -181,9 +181,24 @@ static int sysName(int argc, char** argv) {
     b.release();
     return 0;
 }
+static int sysBusy(int, char**) { // for finding what makes the system stutter
+    TaskHold h[16];
+    memcpy(h, taskHolds(), sizeof(h));
+    int shown = 0;
+    out("The longest times in which one task let no other run:\n");
+    for (;; shown++) {
+        TaskHold* best = nullptr;
+        for (TaskHold& k : h) if (k.ms && (!best || k.ms > best->ms)) best = &k;
+        if (!best) break;
+        out("%7u ms  %-12s %6u s after the start, at %llx\n", best->ms, best->name, best->since / 1000, static_cast<unsigned long long>(best->at));
+        best->ms = 0;
+    }
+    if (!shown) out("none longer than 40 ms\n");
+    return 0;
+}
 static int cmdSys(int argc, char** argv) {
     static const SubCommand LIST[] = {{"memory", sysMemory, false}, {"processor", sysProcessor, false}, {"devices", sysDevices, false}, {"graphics", sysGraphics, false}, {"identity", sysIdentity, false}, {"security", sysSecurity, false},
-        {"certificates", sysCertificates, false}, {"log", sysLog, false}, {"name", sysName, false}, {nullptr, nullptr, false}};
+        {"certificates", sysCertificates, false}, {"log", sysLog, false}, {"busy", sysBusy, false}, {"name", sysName, false}, {nullptr, nullptr, false}};
     if (argc > 1) return runSubCommand(LIST, argc, argv);
     uint32_t m = timerMillis() / 60000;
     const NetworkInfo& i = g_net->getInfo();
@@ -356,7 +371,7 @@ static int cmdNotify(int argc, char** argv) {
 }
 const Command SYSTEM_COMMANDS[] = {
     {"notify", cmdNotify, "notify TEXT", "show a notice on the desktop, for example when something long is done", G_SYSTEM},
-    {"sys", cmdSys, "sys [memory|processor|devices|graphics|identity [temp|perm|clear]|security|certificates [update]|log|name [NEW]]", "show or change facts about this system", G_SYSTEM},
+    {"sys", cmdSys, "sys [memory|processor|devices|graphics|identity [temp|perm|clear]|security|certificates [update]|log|busy|name [NEW]]", "show or change facts about this system", G_SYSTEM},
     {"stick", cmdStick, "stick [eject NAME]", "USB sticks with files, and making them safe to pull out", G_SYSTEM},
     {"power", cmdPower, "power [sleep|light PERCENT]", "battery, lid and brightness of a laptop, and sleeping", G_SYSTEM},
     {"tor", cmdTor, "tor [on|off|new|ip|status|rotate each|MINUTES|off]", "send everything through Tor (`tor help` lists more)", G_NET},

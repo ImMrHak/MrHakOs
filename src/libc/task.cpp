@@ -1,20 +1,26 @@
 #include <task.hpp>
 #include <console.hpp>
+#include <cpu.hpp>
 #include <heap.hpp>
 #include <interrupts.hpp>
 #include <linux.hpp>
 #include <power.hpp>
 #include <serial.hpp>
 #include <string.hpp>
+#include <text.hpp>
 
 static const uint32_t CANARY = 0x5AFE57ACu;
 static Task g_boot;
 static Task* g_current = nullptr;
 static uint32_t g_since = 0;        // when the current task was switched in
+static uint32_t g_heldMs = 0;       // when the others could run last
 static uint64_t g_startCycles, g_sinceCycles, g_idleCycles;
 static uint32_t g_startMs;
 static int g_nextId = 2;
 int g_noSwitch = 0;
+static Task* g_urgent = nullptr;    // in taskWaitUntil()
+static uint32_t g_urgentMs;
+static bool urgentNow() { return g_urgent && g_urgent != g_current && static_cast<int32_t>(timerMillis() - g_urgentMs) >= 0 && g_urgent->state == TASK_READY; }
 
 struct Local { void* p; uint32_t n; };
 static Local g_locals[64];
@@ -27,6 +33,7 @@ static void account() { uint64_t now = cycles(); g_current->cycles += now - g_si
 static void nap() {
     account();
     if (!powerNap()) asm volatile("sti; hlt");
+    g_heldMs = timerMillis();
     uint64_t now = cycles();
     g_idleCycles += now - g_sinceCycles;
     g_sinceCycles = now;
@@ -132,6 +139,7 @@ Task* taskFirst() { return &g_boot; }
 
 void taskReap(Task* t) {
     if (!t || !t->stack || t == g_current || t->state != TASK_DONE) return;
+    if (g_urgent == t) g_urgent = nullptr;
     for (Task* p = &g_boot; p; p = p->next) if (p->next == t) { p->next = t->next; break; }
     kfree(t->stack);
     kfree(t->locals);
@@ -144,6 +152,7 @@ static void sweep() {
 }
 
 static Task* nextReady(bool busyOnly) {
+    if (urgentNow()) return g_urgent;
     Task* t = g_current;
     do {
         t = t->next ? t->next : &g_boot;
@@ -162,7 +171,7 @@ static void switchTo(Task* to) {
     }
     saveLocals(from);
     g_current = to;
-    g_since = now;
+    g_since = g_heldMs = now;
     switchStacks(&from->sp, to->sp);
     // Back again: whoever switched here has set g_current to us.
     loadLocals(g_current);
@@ -173,7 +182,7 @@ static void enter(Task* to) { if (g_boot.locals && !g_noSwitch) switchTo(to); }
 
 void taskYield() {
     if (g_noSwitch) return;
-    if (Task* t = nextReady(false)) enter(t);
+    if (Task* t = nextReady(false)) enter(t); else g_heldMs = timerMillis();
 }
 
 void taskPause() {
@@ -199,9 +208,50 @@ void taskPause() {
 }
 
 void taskSlice() {
-    if (g_noSwitch || timerMillis() - g_since < 15) return;
+    if (g_noSwitch || (timerMillis() - g_since < 15 && !urgentNow())) return;
     if (Task* t = nextReady(false)) enter(t);
-    g_since = timerMillis();
+    g_since = g_heldMs = timerMillis();
+}
+
+void taskWaitUntil(uint32_t ms) {
+    if (g_noSwitch) { while (static_cast<int32_t>(timerMillis() - ms) < 0) asm volatile("pause"); return; }
+    g_urgent = g_current; g_urgentMs = ms;
+    while (static_cast<int32_t>(timerMillis() - ms) < 0) taskPause();
+    if (g_urgent == g_current) g_urgent = nullptr;
+}
+
+// ---- What the timer does to a task ----
+static const uint32_t HANG_MS = 10000;
+static TaskHold g_holds[16];            // who kept the processor from the others, and for how long
+const TaskHold* taskHolds() { return g_holds; }
+static void noteHold(uint32_t ms, uintptr_t ip) {
+    TaskHold* h = nullptr;
+    for (TaskHold& k : g_holds) if (k.ms && k.since == g_heldMs) h = &k;
+    if (!h) { h = g_holds; for (TaskHold& k : g_holds) if (k.ms < h->ms) h = &k; if (h->ms >= ms) return; }
+    copyText(h->name, sizeof(h->name), g_current->name ? g_current->name : "?");
+    h->since = g_heldMs; h->ms = ms; h->at = ip;
+}
+// The timer interrupted the kernel; ip lies on the stack, followed by what the
+// processor saved. Interrupts are off, and the timer has been told that it is served.
+extern "C" void taskTick(uintptr_t* ip) {
+    if (!g_current || !g_boot.locals) return;
+    const uint32_t ms = timerMillis() - g_heldMs;
+    if (g_current->open && !g_noSwitch && (timerMillis() - g_since >= 15 || urgentNow())) {
+        uint8_t room[512 + 16], *fp = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(room) + 15) & ~static_cast<uintptr_t>(15));
+        const int open = g_current->open;
+        g_current->open = 0;            // the next interrupt has to leave this alone
+        asm volatile("fxsave (%0)" : : "r"(fp) : "memory");
+        asm volatile("sti");
+        if (Task* t = nextReady(false)) enter(t);
+        g_since = g_heldMs = timerMillis();
+        asm volatile("cli");
+        asm volatile("fxrstor (%0)" : : "r"(fp) : "memory");
+        g_current->open = open;
+        return;
+    }
+    if (ms < 40) return;
+    noteHold(ms, *ip);
+    if (ms > HANG_MS && !g_noSwitch && g_current->stack && !g_current->crashed) { g_heldMs = timerMillis(); faultHang(ip); }
 }
 
 void taskStopSelf() {

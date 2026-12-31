@@ -1,6 +1,7 @@
 #include <page.hpp>
 #include <interrupts.hpp>
 #include <string.hpp>
+#include <task.hpp>
 #include <text.hpp>
 
 // Pictures and the compression of web pages. All input is hostile. Integers only.
@@ -70,6 +71,7 @@ static bool roomFor(Buffer& b, size_t more) {
     return true;
 }
 static bool inflateBits(Bits& b, Buffer& out, size_t limit) {
+    TaskOpen open;
     static const uint16_t LENGTH[] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
     static const uint8_t LENGTH_BITS[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
     static const uint16_t BACK[] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};

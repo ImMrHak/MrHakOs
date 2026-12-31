@@ -50,7 +50,7 @@ static const uint32_t RTL_DESC_EOR = 0x40000000u;
 static const uint32_t RTL_DESC_FS  = 0x20000000u;
 static const uint32_t RTL_DESC_LS  = 0x10000000u;
 static const uint16_t RTL8169_RX_DESC_COUNT = 128; // a gigabit burst while the CPU is busy
-static const uint16_t RTL8169_TX_DESC_COUNT = 4;
+static const uint16_t RTL8169_TX_DESC_COUNT = 16;
 static const uint16_t RTL8169_RX_BUF_SIZE = 2048;
 
 static bool rtl8169UseMmio = false;
@@ -96,8 +96,8 @@ static uint8_t (*rtl8169TxBuffers)[RTL8169_RX_BUF_SIZE] = nullptr;
 
 static bool e1000UseIo = false;
 static uintptr_t e1000RegBase = 0;
-static const uint16_t E1000_RX_DESC_COUNT = 16;
-static const uint16_t E1000_TX_DESC_COUNT = 8;
+static const uint16_t E1000_RX_DESC_COUNT = 64;
+static const uint16_t E1000_TX_DESC_COUNT = 16;
 static const uint16_t E1000_RX_BUF_SIZE = 2048;
 
 struct E1000RxDesc {
@@ -699,7 +699,7 @@ bool Network::sendFrameRtl8169(const uint8_t* destMac, uint16_t etherType, const
     if (!info.rtl8139Present || !info.rxEnabled || static_cast<uint32_t>(payloadLen) + 14u > 1536u) return false;
 
     Rtl8169Desc& desc = rtl8169TxDesc[txIndex];
-    for (int spin = 0; spin < 100000; spin++) {
+    for (int spin = 0; spin < 300000; spin++) {
         if ((desc.command & RTL_DESC_OWN) == 0) break;
     }
     if (desc.command & RTL_DESC_OWN) return false;
@@ -720,20 +720,17 @@ bool Network::sendFrameRtl8169(const uint8_t* destMac, uint16_t etherType, const
     if (rtlIs8125) rtl8125Kick(rtl8169RegBase);
     else rtl8169Write8(0x38, 0x40); // normal-priority TX poll
 
-    bool ok = false;
-    for (int spin = 0; spin < 300000; spin++) {
-        if ((desc.command & RTL_DESC_OWN) == 0) { ok = true; break; }
-    }
+    // The card goes on by itself; the next frame has a place of its own.
     txIndex = static_cast<uint8_t>((txIndex + 1) % RTL8169_TX_DESC_COUNT);
     info.txPackets++;
-    return ok;
+    return true;
 }
 
 bool Network::sendFrameE1000(const uint8_t* destMac, uint16_t etherType, const uint8_t* payload, uint16_t payloadLen) {
     if (!info.rtl8139Present || !info.rxEnabled || static_cast<uint32_t>(payloadLen) + 14u > 1536u) return false;
 
     E1000TxDesc& desc = e1000TxDesc[txIndex];
-    for (int spin = 0; spin < 100000; spin++) {
+    for (int spin = 0; spin < 300000; spin++) {
         if (desc.status & 0x01) break; // DD
     }
     if ((desc.status & 0x01) == 0) return false;
@@ -755,13 +752,10 @@ bool Network::sendFrameE1000(const uint8_t* destMac, uint16_t etherType, const u
     desc.special = 0;
     e1000Write32(0x3818, static_cast<uint32_t>((txIndex + 1) % E1000_TX_DESC_COUNT));
 
-    bool ok = false;
-    for (int spin = 0; spin < 300000; spin++) {
-        if (desc.status & 0x01) { ok = true; break; }
-    }
+    // The card goes on by itself; the next frame has a place of its own.
     txIndex = static_cast<uint8_t>((txIndex + 1) % E1000_TX_DESC_COUNT);
     info.txPackets++;
-    return ok;
+    return true;
 }
 
 void Network::poll() {

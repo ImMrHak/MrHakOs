@@ -5,6 +5,7 @@ global isr_keyboard
 extern isr_timer_handler
 extern isr_keyboard_handler
 extern linuxTick
+extern taskTick
 extern linuxReturn
 extern linuxKernelCr3
 extern linuxStack
@@ -68,6 +69,8 @@ isr_timer:
     test byte [rsp + 18 * 8], 3
     jnz .program
     call isr_timer_handler
+    lea rdi, [rsp + 17 * 8]      ; where it was
+    call taskTick
     POP_REGS
     iretq
 .program:

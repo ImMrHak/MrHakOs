@@ -1,6 +1,7 @@
 #include <land.hpp>
 #include <draw.hpp>
 #include <heap.hpp>
+#include <task.hpp>
 
 const Land LANDS[] = {
     {"Moss", 0x15231D, 0x35584A, 0x5E8A76},
@@ -73,6 +74,7 @@ void landRow(LandRow& r, int y, int w, int h, int thick) {
 }
 void landEnd(LandRow& r) { kfree(r.here); r.here = nullptr; }
 void landPaint(const Land& l, uint32_t* out, int w, int h, int stride, int thick) {
+    TaskOpen open;
     LandRow r;
     if (!landStart(r, w, h)) { for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) out[y * stride + x] = l.low; return; }
     uint32_t ground[LAND_STEPS + 1];

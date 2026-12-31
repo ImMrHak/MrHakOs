@@ -743,7 +743,7 @@ bool TcpConn::send(const uint8_t* data, uint32_t len) {
 bool TcpConn::wait(uint32_t needed, uint32_t timeoutMs) {
     for (uint32_t start = timerMillis();;) {
         g_net->service();
-        if (rxLen - rxUsed >= needed) return true;
+        if (rxLen - rxUsed >= needed) { taskSlice(); return true; } // a fast download never waits
         if (reset || finished || timerMillis() - start >= timeoutMs || interruptRequested()) return false;
         // Tell the peer about room it does not know of yet.
         if (window() >= advertised + 8192) { compact(); segment(ACK, sendNext, nullptr, 0); }

@@ -47,6 +47,18 @@ static void crashed() { // in the place of the instruction, on the stack of the 
     t->state = TASK_DONE;
     for (;;) taskYield();
 }
+void faultHang(uintptr_t* ip) { // from the timer: this task has let nobody run for too long
+    Task* t = taskCurrent();
+    char at[32];
+    hexText(at, *ip);
+    formatText(g_what, sizeof(g_what), "%s: it stopped answering and was closed (at %s)\n", t->name ? t->name : "system", at);
+    Serial::writeString("[fault] ");
+    Serial::writeString(g_what);
+#if defined(__x86_64__)
+    ip[3] = ((ip[3] - 256) & ~static_cast<uintptr_t>(15)) - 8; // its stack; without a change of level the 32-bit processor has not saved it
+#endif
+    *ip = reinterpret_cast<uintptr_t>(crashed);
+}
 extern "C" void faultHandler(Regs* r) {
     static int deep = 0;
     if (r->kind == 13 && (r->ip == reinterpret_cast<uintptr_t>(msrReadAt) || r->ip == reinterpret_cast<uintptr_t>(msrWriteAt))) { r->ip += 2; r->cx = static_cast<decltype(r->cx)>(-1); return; }

@@ -1,4 +1,5 @@
 #include <heap.hpp>
+#include <task.hpp>
 #include <string.hpp>
 
 struct Block {
@@ -96,7 +97,9 @@ static void split(Block* b, size_t size) {
 bool cageRoom(size_t size);
 void cageGiveBack(uintptr_t from, uintptr_t to);
 #endif
+struct Alone { Alone() { g_noSwitch++; } ~Alone() { g_noSwitch--; } }; // the timer may interrupt a TaskOpen anywhere, but not in here
 static void* take(bool high, size_t size) {
+    Alone alone;
     if (size > g_stats.total) return nullptr;
 #if defined(CAGE)
     if (!cageRoom(size)) return nullptr;
@@ -137,6 +140,7 @@ static void joinNext(Block* b) { // the next one is free and hangs nowhere any m
 }
 void kfree(void* p) {
     if (!p) return;
+    Alone alone;
     Block* b = static_cast<Block*>(p) - 1;
     if (b->magic != MAGIC || !b->used) return; // not ours, or freed twice
     b->used = 0;
@@ -160,6 +164,7 @@ void* krealloc(void* p, size_t size) {
     if (b->magic != MAGIC || !b->used) return nullptr;
     if (size <= b->size) return p;
     if (size > g_stats.total) return nullptr;
+    g_noSwitch++;
     Block* n = nextOf(b);
     size_t old = b->size;
     if (n && !n->used && b->size + sizeof(Block) + n->size >= size) { // it can grow where it is
@@ -168,8 +173,10 @@ void* krealloc(void* p, size_t size) {
         split(b, (size + 15) & ~static_cast<size_t>(15));
         g_stats.used += b->size - old;
         if (g_stats.used > g_stats.peak) g_stats.peak = g_stats.used;
+        g_noSwitch--;
         return p;
     }
+    g_noSwitch--;
     void* q = b->high ? kmallocAny(size) : kmalloc(size);
     if (!q) return nullptr;
     memcpy(q, p, b->size);

@@ -426,6 +426,16 @@ The stages of a pipeline run one after the other, each passing its full output t
 - **Memory.** Pages come when they are first touched (`cageRoom` refuses before the PC runs out), and are overwritten when they go (`Space::secret`).
 - The 64-bit kernel is linked with `--gc-sections`, so engine code that only the browser uses is not in it. Vector pictures, PDF, films and pictures opened from Files are still decoded in the kernel.
 
+### Tasks and the timer
+
+`task.cpp` runs the tasks of the system. Most code gives up the processor only in `cpuRelax()` and `interruptRequested()`, so it needs no locks between those calls. The timer steps in three times:
+
+- **Programs and the browser** are interrupted anywhere.
+- **`TaskOpen`** marks a long calculation on memory that no other task uses, such as unpacking or sorting. There the timer lets the others run after 15 ms. Memory may be allocated inside; files, windows and other shared things may not be touched.
+- **The watchdog**: a task that lets nobody run for 10 seconds is closed, like one that made a mistake. Code that holds `g_noSwitch` is left alone.
+
+`taskWaitUntil(ms)` lets the others run and puts this task first when the time has come; the movements of the desktop use it between two pictures. `sys busy` lists the longest times in which one task let no other run, with the address in the kernel: `llvm-addr2line -f -e bin/kernel64.elf ADDRESS` names the function.
+
 ### Filesystem
 
 #### `src/libc/include/filesystem.hpp` + `src/libc/filesystem.cpp`
@@ -853,7 +863,7 @@ MrHakOS is intended to behave more like a real Linux/Windows-style operating sys
 - [ ] The system's own commands in user mode
 - [x] C, C++, Python, Rust, Go and Node.js, from Alpine packages
 - [ ] Listening sockets for programs, `/proc` with all tasks
-- [x] Process scheduling and multitasking (cooperative tasks and background jobs)
+- [x] Process scheduling and multitasking (cooperative tasks, helped by the timer, and background jobs)
 - [ ] Disk I/O driver (IDE/AHCI) and persistent filesystem
 - [x] TCP retransmission and receive buffering, many connections at once
 - [ ] TCP listen/accept sockets

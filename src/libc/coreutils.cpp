@@ -444,6 +444,16 @@ static int headTail(int argc, char** argv, bool head) {
         if (!count) cut = b.len;
     }
     if (head) outBytes(b.text(), cut); else outBytes(b.text() + cut, b.len - cut);
+    // These never end, but one read gives only a piece.
+    const char* path = head && o.on['c'] && first < n ? fixed[first] : "";
+    if (!strcmp(path, "/dev/zero") || !strcmp(path, "/dev/random") || !strcmp(path, "/dev/urandom")) {
+        for (uint32_t left = count - static_cast<uint32_t>(cut); left && cut && !interruptRequested(); left -= static_cast<uint32_t>(cut)) {
+            b.release();
+            if (!g_fs.read(path, b) || !b.len) break;
+            cut = left < b.len ? left : b.len;
+            outBytes(b.text(), cut);
+        }
+    }
     b.release();
     return status;
 }
@@ -720,6 +730,7 @@ static int cmdSort(int argc, char** argv) {
     LineRef* v = static_cast<LineRef*>(kmalloc(sizeof(LineRef) * (n + 1)));
     LineRef* t = static_cast<LineRef*>(kmalloc(sizeof(LineRef) * (n + 1)));
     if (v && t) {
+        { TaskOpen open;
         at = 0; n = 0;
         while (nextLine(b, &at, &l, &len)) v[n++] = {l, len};
         for (uint32_t w = 1; w < n; w *= 2) { // merge sort: stable, no recursion
@@ -731,6 +742,7 @@ static int cmdSort(int argc, char** argv) {
                 }
             }
             LineRef* x = v; v = t; t = x;
+        }
         }
         for (uint32_t k = 0; k < n; k++) if (!o.on['u'] || !k || compareLines(v[k], v[k - 1], false)) outLine(v[k].p, v[k].n);
     }
@@ -885,9 +897,10 @@ static int hashFiles(int argc, char** argv, int kind) { // 1, 5, 256, 384
         if (!readInput(argv[0], i < argc ? i + 1 : i, argv, i, b)) { status = 1; b.release(); continue; }
         const uint8_t* d = reinterpret_cast<const uint8_t*>(b.text());
         uint32_t n = static_cast<uint32_t>(b.len), size = kind == 1 ? 20 : kind == 5 ? 16 : kind / 8;
+        { TaskOpen open;
         if (kind == 1) sha1(d, n, h);
         else if (kind == 5) { Md5Ctx c; md5_init(&c); md5_update(&c, d, n); md5_final(&c, h); }
-        else { HashCtx c; hash_init(&c, kind == 384 ? HASH_SHA384 : HASH_SHA256); hash_update(&c, d, n); hash_final(&c, h); }
+        else { HashCtx c; hash_init(&c, kind == 384 ? HASH_SHA384 : HASH_SHA256); hash_update(&c, d, n); hash_final(&c, h); } }
         for (uint32_t k = 0; k < size; k++) out("%02x", h[k]);
         out("  %s\n", i < argc ? argv[i] : "-");
         b.release();

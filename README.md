@@ -204,6 +204,7 @@ download them yourself. `sudo mrhak install` can get them too, when it can't rea
 | The installer finds no disk | Set the storage mode to AHCI in the firmware setup (not Intel RST or RAID). A Windows on that computer may no longer start then. |
 | No Wi-Fi card found | Run `make wifi-firmware` before `make usb-image`. A phone with USB tethering works too. |
 | Wi-Fi doesn't connect | Run `sys log \| tail -n 30`. It names the step that failed. |
+| It stutters, or stands still for a moment | A part of the system that hangs for 10 seconds is closed by itself. `sys busy` shows which one kept the others waiting. |
 | The pointer doesn't move | Wait 20 seconds, or plug in a USB mouse. `sys log \| grep mouse` shows what was found. |
 | A page asks to open unencrypted | The site has no HTTPS. Open it only if you don't mind others reading along. |
 
