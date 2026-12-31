@@ -10,15 +10,16 @@ struct OutlineGlyph { uint16_t code, offset, advance; };
 #include "font_more.inc"
 
 struct Font { const OutlineGlyph* list; const uint8_t* data; int count; };
-static const Font FONTS[4] = {
+static const Font FONTS[5] = {
     {SANS_G, SANS, sizeof(SANS_G) / sizeof(SANS_G[0])},
     {SANS_BOLD_G, SANS_BOLD, sizeof(SANS_BOLD_G) / sizeof(SANS_BOLD_G[0])},
     {MONO_G, MONO, sizeof(MONO_G) / sizeof(MONO_G[0])},
     {MORE_G, MORE, sizeof(MORE_G) / sizeof(MORE_G[0])}, // other scripts, for all faces
+    {MORE_BOLD_G, MORE_BOLD, sizeof(MORE_BOLD_G) / sizeof(MORE_BOLD_G[0])}, // the Latin ones of them
 };
 static const Font& fontOf(int face) { return FONTS[face & F_MONO ? 2 : face & F_BOLD ? 1 : 0]; }
-static const Font& homeOf(const Font& f, const OutlineGlyph* o) { return o >= MORE_G && o < MORE_G + FONTS[3].count ? FONTS[3] : f; }
-static uint16_t g_quick[4][256]; // code to place in the list + 1
+static const Font& homeOf(const Font& f, const OutlineGlyph* o) { for (const Font* k = FONTS + 3; k < FONTS + 5; k++) if (o >= k->list && o < k->list + k->count) return *k; return f; }
+static uint16_t g_quick[5][256]; // code to place in the list + 1
 
 static const OutlineGlyph* glyphOf(const Font& f, uint32_t c) {
     if (c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x3000) c = ' ';
@@ -38,7 +39,8 @@ static int advanceOf(const Font& f, uint32_t c, int size, const OutlineGlyph** g
     *g = nullptr;
     if (isInvisible(c)) return 0;
     *g = glyphOf(f, c);
-    if (!*g && c >= 0x250) *g = glyphOf(FONTS[3], c);
+    if (!*g && c >= 0x180 && &f == FONTS + 1) *g = glyphOf(FONTS[4], c);
+    if (!*g && c >= 0x180) *g = glyphOf(FONTS[3], c);
     if (!*g && c > 0x2000) { // one that looks much the same
         static const uint16_t ALIKE[][2] = {{0x276E, 0x2039}, {0x276F, 0x203A}, {0x2770, 0x2039}, {0x2771, 0x203A}, {0x2715, 0xD7}, {0x2716, 0xD7}, {0x2A2F, 0xD7}, {0x2795, '+'}, {0x2796, 0x2013}, {0x2011, '-'}, {0x2012, 0x2013}, {0x2015, 0x2014}, {0x2024, '.'}, {0x22C5, 0xB7}, {0x2219, 0xB7}, {0x30FB, 0xB7}, {0x2215, '/'}, {0x2044, '/'}, {0x2216, '\\'}, {0x2223, '|'}, {0x2758, '|'}, {0xFF5C, '|'}};
         for (const uint16_t* k : ALIKE) if (k[0] == c) *g = glyphOf(f, k[1]);
