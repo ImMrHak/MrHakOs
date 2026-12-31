@@ -58,7 +58,7 @@ struct Away {
     bool loaded, dirty, stale;          // stale: the entry does not fit any more
 };
 static Mount g_mounts[4];
-static uint32_t g_seen[4];              // the disks that were looked at
+static uint32_t g_seen[PLUG_UNITS];              // the disks that were looked at
 static bool g_hurry = false;
 uint32_t g_stickTurn = 0;
 
@@ -74,7 +74,7 @@ static void rest(uint32_t ms) { for (uint32_t t = timerMillis(); timerMillis() -
 // ---------------------------------------------------------------------------
 // Sectors and clusters
 // ---------------------------------------------------------------------------
-static bool here(const Mount& m) { return m.on && usbDiskNumber(m.d.unit) == m.number; }
+static bool here(const Mount& m) { return m.on && plugNumber(m.d.unit) == m.number; }
 static bool get(Mount& m, uint64_t sector, void* to, uint32_t n) { return here(m) && driveRead(m.d, m.at + sector, to, n); }
 static bool put(Mount& m, uint64_t sector, const void* from, uint32_t n) { return here(m) && driveWrite(m.d, m.at + sector, from, n); }
 static uint32_t clusterBytes(const Mount& m) { return m.perCluster * 512; }
@@ -549,10 +549,10 @@ static bool openAt(const Drive& d, uint32_t number, uint64_t at, uint64_t room) 
     return true;
 }
 static void plugged(int unit, uint32_t number) {
-    Drive list[4];
+    Drive list[PLUG_UNITS];
     Locked lock(g_drivesBusy);
     if (!lock.ok) return;
-    const int n = usbDisks(list, 4);
+    const int n = plugDisks(list, PLUG_UNITS);
     const Drive* d = nullptr;
     for (int i = 0; i < n; i++) if (list[i].unit == unit) d = &list[i];
     if (!d) return;
@@ -975,8 +975,8 @@ static void stickTask(void*) {
     uint32_t changes = g_fs.changes, since = 0, tidied = 0;
     bool waiting = false;
     for (;; rest(250)) {
-        for (int u = 0; u < 4; u++) {
-            const uint32_t now = usbDiskNumber(u);
+        for (int u = 0; u < PLUG_UNITS; u++) {
+            const uint32_t now = plugNumber(u);
             if (now == g_seen[u]) continue;
             for (Mount& m : g_mounts) if (m.on && m.d.unit == u) {
                 Locked lock(g_drivesBusy);

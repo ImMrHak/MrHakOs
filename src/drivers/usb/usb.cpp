@@ -14,6 +14,7 @@
 #include <network.hpp>
 #include <nettools.hpp>
 #include <spoof.hpp>
+#include <sound.hpp>
 #include <text.hpp>
 #include <usb_frames.hpp>
 
@@ -60,6 +61,7 @@ struct Device {
     uint8_t ttSlot, ttPort;                 // for slow devices behind a fast hub
     uint32_t route;
     uint16_t vendor, product, packet0;
+    uint8_t entries;                        // the highest pipe in use
     uint8_t cls, ports;                     // ports: only for hubs
     uint32_t hubUp;                         // hub ports that have been dealt with
     bool keyboard, mouse;
@@ -327,6 +329,8 @@ static uint32_t* inputContext(Controller* c, Device* d, uint32_t index) { // 0 =
     return reinterpret_cast<uint32_t*>(d->page[1] + index * c->contextSize);
 }
 static void slotContext(Controller* c, Device* d, uint32_t entries) {
+    if (entries < d->entries) entries = d->entries; // the pipes that it has already
+    d->entries = static_cast<uint8_t>(entries);
     uint32_t* s = inputContext(c, d, 1);
     s[0] = d->route | static_cast<uint32_t>(d->speed) << 20 | (d->ports ? 1u << 26 : 0) | entries << 27;
     s[1] = static_cast<uint32_t>(d->rootPort) << 16 | static_cast<uint32_t>(d->ports) << 24;
@@ -346,7 +350,10 @@ static void endpointContext(Controller* c, Device* d, uint32_t id, uint32_t type
     e[4] = type == 4 ? 8 : 8 | packet << 16;
 }
 
+#include "usb_sound.inc"
+
 static void forget(Controller* c, Device* d) {
+    if (d == g_usbSound.d) endSound();
     for (UsbDisk& k : g_disks) if (k.d == d) { k.d = nullptr; k.code = 0; k.wait = 0; Serial::writeString("[usb] disk removed\n"); }
     if (d == g_blue.d) {
         g_blue.d = nullptr;
@@ -855,7 +862,7 @@ static bool attach(Controller* c, uint8_t rootPort, uint8_t speed, Device* hub, 
     if (request(c, d, 0x00, 9, net.kind ? net.configuration : conf[5], 0, 0) < 0) return true;
     if (net.kind) { startNet(c, d, net); return true; }
     if (d->cls == 9) { if (d->depth < 5 && speed <= SPEED_HIGH) startHub(c, d); }
-    else if (!startBluetooth(c, d, conf, total) && (d->cls != 8 || !startDisk(c, d, conf, total))) startInput(c, d, conf, total);
+    else if (!startBluetooth(c, d, conf, total) && (d->cls != 8 || !startDisk(c, d, conf, total))) { startSound(c, d, conf, total); startInput(c, d, conf, total); } // headsets have keys, too
     return true;
 }
 

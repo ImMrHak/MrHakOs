@@ -67,8 +67,10 @@ void Serial::writeChar(char c) {
 
 void Serial::send(char c) {
     if (c == '\n') send('\r');
-    for (uint32_t spin = 0; spin < 1000000 && !serialTransmitEmpty(basePort); spin++) asm volatile("pause");
-    outb(basePort, static_cast<uint8_t>(c));
+    static bool stuck = false; // nobody takes the letters at the other end: they are lost, but nobody waits for them
+    for (uint32_t spin = 0; spin < (stuck ? 1u : 1000000u) && !serialTransmitEmpty(basePort); spin++) asm volatile("pause");
+    stuck = !serialTransmitEmpty(basePort);
+    if (!stuck) outb(basePort, static_cast<uint8_t>(c));
 }
 
 void Serial::rawWrite(const char* data, uint32_t len) { if (initialized) for (uint32_t i = 0; i < len; i++) send(data[i]); }

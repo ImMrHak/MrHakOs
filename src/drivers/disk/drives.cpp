@@ -251,8 +251,11 @@ int drivesFind(Drive* list, int most, bool* hidden, DriveKinds which) {
         }
         cpuRelax();
     }
-    return which == DRIVES_INSIDE ? count : count + usbDisks(list + count, most - count);
+    if (which != DRIVES_USB) count += sdDisks(list + count, most - count, true);
+    return which == DRIVES_INSIDE ? count : count + plugDisks(list + count, most - count);
 }
+int plugDisks(Drive* list, int most) { const int n = usbDisks(list, most); return n + sdDisks(list + n, most - n, false); }
+uint32_t plugNumber(int unit) { return unit < 4 ? usbDiskNumber(unit) : sdNumber(unit); }
 void drivesRest(Drive* list, int n) {
     for (Nvme*& p : g_nvme) if (p) nvmeRest(p);
     for (Sata*& s : g_sata) if (s) sataRest(s);

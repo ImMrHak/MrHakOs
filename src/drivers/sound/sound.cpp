@@ -75,7 +75,11 @@ static void mix(uint32_t n) {
     }
     g_mixed = g_mixed + n;
 }
+static uint32_t (*g_elsewhere)() = nullptr; // another device plays
+static int16_t* g_chipRing = nullptr;    // the one of the chip, also while another device plays
+static void chipPlays(int16_t* ring) { Quiet q; g_chipRing = ring; if (!g_elsewhere) { g_lastAt = 0; g_mixed = g_played = 0; g_ring = ring; } }
 static uint32_t chipAt() { // where in the ring it reads
+    if (g_elsewhere) return g_elsewhere() % RING;
     if (g_stream) return rd32(g_stream + 4) / 4 % RING;
     for (int i = 0; i < 4; i++) { // the piece and what is left of it, read so that they belong together
         uint8_t piece = inb(static_cast<uint16_t>(g_port + 0x14));
@@ -338,7 +342,7 @@ static bool openHda(uint8_t bus, uint8_t dev, uint8_t fn, bool digital) {
     wr8(s + 3, 0x1C);
     wr8(s, 2);
     g_stream = s;
-    { Quiet q; g_lastAt = 0; g_mixed = g_played = 0; g_ring = ring; }
+    chipPlays(ring);
     return true;
 }
 // Loudspeakers are silent while headphones are plugged in.
@@ -379,14 +383,14 @@ static bool openAc97(uint8_t bus, uint8_t dev, uint8_t fn) {
     outb(static_cast<uint16_t>(port + 0x1B), 1);
     copyText(g_name, sizeof(g_name), "AC'97");
     g_port = port;
-    { Quiet q; g_lastAt = 0; g_mixed = g_played = 0; g_ring = ring; }
+    chipPlays(ring);
     return true;
 }
 
 static void soundInit() {
     // Loudspeakers first, whatever chip they hang on; a screen only when there is nothing else.
-    for (int round = 0; round < 3 && !g_ring; round++)
-        for (int bus = 0; bus < 256 && !g_ring; bus++) for (uint8_t dev = 0; dev < 32 && !g_ring; dev++) for (uint8_t fn = 0; fn < 8 && !g_ring; fn++) {
+    for (int round = 0; round < 3 && !g_chipRing; round++)
+        for (int bus = 0; bus < 256 && !g_chipRing; bus++) for (uint8_t dev = 0; dev < 32 && !g_chipRing; dev++) for (uint8_t fn = 0; fn < 8 && !g_chipRing; fn++) {
             uint8_t b = static_cast<uint8_t>(bus);
             if (Pci::readConfig16(b, dev, fn, 0) == 0xFFFF) { if (!fn) break; continue; }
             uint16_t kind = Pci::readConfig16(b, dev, fn, 0x0A);
@@ -395,7 +399,23 @@ static void soundInit() {
             if (!fn && !(Pci::readConfig8(b, dev, fn, 0x0E) & 0x80)) break;
         }
 }
-const char* soundName() { return g_name; }
+const int16_t* soundAt(uint32_t moment) { return g_ring + moment % RING * 2; }
+static int16_t* g_otherRing = nullptr;
+static char g_otherName[48];
+void soundElsewhere(uint32_t (*at)(), const char* name) {
+    if (at && !g_otherRing) g_otherRing = static_cast<int16_t*>(kmallocAny(RING * 4));
+    if (at && !g_otherRing) return;
+    Quiet q;
+    if (at && g_chipRing) memset(g_chipRing, 0, RING * 4); // it goes on, silent
+    if (at) { memset(g_otherRing, 0, RING * 4); copyText(g_otherName, sizeof(g_otherName), name); }
+    if (!at && !g_elsewhere) return;
+    g_elsewhere = at;
+    g_ring = at ? g_otherRing : g_chipRing;
+    g_mixed = g_played = 0;
+    g_lastAt = 0;
+    if (!at && g_ring) { g_lastAt = chipAt(); g_mixed = g_played = g_lastAt; } // from where the chip is now
+}
+const char* soundName() { return g_elsewhere ? g_otherName : g_name; }
 void soundVolume(int percent, bool mute) { g_volume = percent < 0 ? 0 : percent > 100 ? 100 : percent; g_mute = mute; }
 static void chimeTask(void*) { chimePlay(); }
 static void soundTask(void*) {

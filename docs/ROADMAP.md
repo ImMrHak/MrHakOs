@@ -24,6 +24,7 @@ How: [open an issue](https://github.com/ImMrHak/MrHakOs/issues/new) with the mod
 
 - [ ] Wi-Fi: Realtek and Atheros (there are [drafts](../src/drivers/wifi/README.md)), Intel BE200
 - [ ] Bluetooth: devices without Low Energy, headphones, Intel AX210 and newer
+- [ ] SD card readers by Realtek and others that do not follow the standard; microphones; USB sound of version 2
 - [ ] The deep sleep of laptops (S3)
 
 ## Browser

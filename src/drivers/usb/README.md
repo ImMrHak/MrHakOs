@@ -7,6 +7,7 @@ USB keyboards, mice, sticks, network adapters and phones, hubs, and Bluetooth, w
 | File | What it does |
 |---|---|
 | `usb.cpp` | xHCI controllers, finding devices, and the simple drivers |
+| `usb_sound.inc` | Headsets and loudspeakers, part of `usb.cpp` |
 | `bluetooth.cpp` | Bluetooth Low Energy: search, pairing, keyboards and mice |
 | `hid.hpp` | What the reports of a keyboard mean, for its extra keys |
 | `usb_frames.hpp` | How USB network devices wrap Ethernet frames |

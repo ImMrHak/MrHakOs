@@ -44,6 +44,8 @@ Everything you can do with MrHakOS, and what it can't do yet. To build or change
 
 ### Sound
 - Intel HD Audio driver, for the sound chips of most computers since 2005
+- USB headsets and loudspeakers: plug one in and the sound moves there, pull it out and it comes back
+- SD cards in readers that follow the standard; they appear like USB sticks. Small laptops with eMMC memory instead of a disk can have the system installed there
 - `volume`, the volume keys and the loudspeaker in the bar; `play` for sound files (MP3, FLAC, WAV, AAC, M4A)
 - Short sounds for messages, a wrong password, locking and unlocking, the trash and the loudness. **Settings → Sound → System sounds** turns them off; `play message`, `wrong`, `unlock`, `lock`, `trash` and `step` play them
 
