@@ -16,7 +16,7 @@ import struct
 
 # Must match FIRMWARE_DIR_SECTOR in src/libc/include/firmware.hpp and stay
 # behind the kernel region (KERNEL_SECTORS in the Makefile).
-FIRMWARE_DIR_SECTOR = 2576
+FIRMWARE_DIR_SECTOR = 4112
 SECTOR_SIZE = 512
 MAX_NAME_LEN = 48
 MAX_ENTRIES = 48

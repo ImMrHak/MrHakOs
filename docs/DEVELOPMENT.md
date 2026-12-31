@@ -629,7 +629,7 @@ Physical Address         Contents
 0x000A0000 – 0x000AFFFF  VGA memory (general)
 0x000B8000 – 0x000B8F9F  VGA text buffer (80×25 = 4000 bytes)
 0x00100000 – 0x004EFFFF  Kernel: code, constants, data, .bss with the kernel stack
-0x00600000 – 0x0073FFFF  Packed kernel at the start (1.25 MiB at most)
+0x00600000 – 0x007FFFFF  Packed kernel at the start (2 MiB at most)
 0x01000000 – ...         Kernel heap (all memory; needs at least 24 MB of RAM)
 ```
 

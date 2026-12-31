@@ -77,9 +77,10 @@ DISK_IMAGE_SIZE_BYTES := 33554432
 SECTOR_SIZE       := 512
 # The boot sector reads the packed kernel in pieces of 64 sectors and has the BIOS move
 # them to 6 MiB. On the disk it ends before the firmware directory (FIRMWARE_DIR_SECTOR =
-# 2576, see firmware.hpp / scripts/embed_firmware.py). It unpacks to 1 MiB.
-KERNEL_SECTORS_32 := 2560
-KERNEL_SECTORS_64 := 2560
+# 4112, see firmware.hpp / scripts/embed_firmware.py). It unpacks to 1 MiB.
+# No more than 4096: the boot sector maps 2 MiB there, and has a room of 2 MiB there.
+KERNEL_SECTORS_32 := 4096
+KERNEL_SECTORS_64 := 4096
 
 KERNEL_MAX_32     := $(shell expr $(KERNEL_SECTORS_32) \* $(SECTOR_SIZE))
 KERNEL_MAX_64     := $(shell expr $(KERNEL_SECTORS_64) \* $(SECTOR_SIZE))

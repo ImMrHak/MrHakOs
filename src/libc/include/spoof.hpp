@@ -82,13 +82,9 @@ struct SpoofSector {
 };
 static_assert(sizeof(SpoofSector) == 1024 && sizeof(SystemSpoofProfile) <= 1000, "reads and writes are whole sectors");
 
-// Reserved sectors holding the persistent identity. The firmware directory
-// starts at FIRMWARE_DIR_SECTOR (1040 in firmware.hpp) and firmware files
-// extend beyond it, so SPOOF_SECTOR must sit past all firmware blobs. The
-// image is 32 MiB = 65536 sectors; firmware ends around sector 23029, so
-// sectors 24000-24001 are safely empty. SPOOF_SECTORS = 2 because the raw
-// profile is 568 bytes, too big for a single 512-byte sector.
-static const uint32_t SPOOF_SECTOR = 24000;
+// Where a kept identity lies: in the gap between the kernel, which ends with sector 4096
+// (KERNEL_SECTORS in the Makefile), and the firmware directory (firmware.hpp).
+static const uint32_t SPOOF_SECTOR = 4100;
 static const uint8_t  SPOOF_SECTORS = 2;
 
 // Verify the on-disk sector: magic, version, profile size and CRC-32.

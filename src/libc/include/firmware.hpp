@@ -24,7 +24,7 @@ static const uint32_t FIRMWARE_MAX_SIZE = 4 * 1024 * 1024;
 // Sector where the firmware directory is located.  Must stay behind the kernel
 // region (KERNEL_SECTORS in the Makefile).  Kept in sync with the same constant
 // in scripts/embed_firmware.py.
-static const uint32_t FIRMWARE_DIR_SECTOR = 2576;
+static const uint32_t FIRMWARE_DIR_SECTOR = 4112;
 
 struct FirmwareEntry {
     char name[FIRMWARE_MAX_NAME_LEN];

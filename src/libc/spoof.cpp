@@ -1,3 +1,4 @@
+#include <firmware.hpp>
 #include <spoof.hpp>
 #include <crypto.hpp>
 #include <serial.hpp>
@@ -103,9 +104,10 @@ static void logIdentity(const char* origin) {
 // --- persistent identity ----------------------------------------------------
 //
 // The identity lives on a reserved raw sector of the boot disk (SPOOF_SECTOR),
-// behind the kernel and firmware regions. The filesystem itself is RAM-only,
+// between the kernel and the firmware. The filesystem itself is RAM-only,
 // so this raw sector is the only place an identity can survive a reboot.
 // ----------------------------------------------------------------------------
+static_assert(SPOOF_SECTOR > 4096 && SPOOF_SECTOR + SPOOF_SECTORS <= FIRMWARE_DIR_SECTOR, "it would lie on the kernel or on firmware");
 bool spoofSectorValid(const SpoofSector& s) {
     static const uint8_t kMagic[8] = {'M','R','H','K','I','D','\0','\0'};
     for (int i = 0; i < 8; i++) if (s.magic[i] != kMagic[i]) return false;
