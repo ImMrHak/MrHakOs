@@ -169,7 +169,7 @@ dns gmail.com mx
 | Three: down | show the empty desktop, and the windows again |
 | Three: tap | middle click |
 
-This needs a pad that tells where the fingers are: Synaptics and Elan pads at the PS/2 port, and precision touchpads on an I2C bus of an Intel chipset. `sys devices` and Settings, Mouse, say what was found. Any other pad works as a plain mouse. Tapping and the direction of scrolling can be changed in Settings, Mouse. If the pointer does not move any more, choose the safe start in the start menu, or add `mrhakos.nopad` to the `multiboot2` line: then a pad at the PS/2 port stays a plain mouse. `sys log` has lines with `[touch]` that say how far it got.
+This needs a pad that tells where the fingers are: Synaptics and Elan pads at the PS/2 port, and precision touchpads on an I2C bus of an Intel or AMD chipset. `sys devices` and Settings, Mouse, say what was found. Any other pad works as a plain mouse. Tapping and the direction of scrolling can be changed in Settings, Mouse. If the pointer does not move any more, choose the safe start in the start menu, or add `mrhakos.nopad` to the `multiboot2` line: then a pad at the PS/2 port stays a plain mouse. `sys log` has lines with `[touch]` that say how far it got.
 
 **Keys:** Tab completes, the right arrow takes the grey suggestion, Up/Down walk the history, Ctrl+R searches it, Ctrl and `+` or `-` changes the size of the letters, PgUp/PgDn scroll, Ctrl+C stops a command, Ctrl+L clears.
 

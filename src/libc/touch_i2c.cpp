@@ -13,7 +13,7 @@
 // Touchpads on an I2C bus, as in most laptops of the last years. Written from
 // "HID over I2C protocol specification" 1.0, the HID 1.11 report descriptors, Microsoft's
 // description of precision touchpads, and the register list of the Synopsys I2C block that
-// Intel's chipsets have.
+// the chipsets of Intel and AMD have.
 
 // ---------------------------------------------------------------------------
 // The controller
@@ -334,6 +334,12 @@ static void lookInTable(const uint8_t* t, uint32_t size) {
         else if (t[i] == 0x70 && t[i + 1] <= 1 && !memcmp(t + i + 2, "HID2", 4)) note(g_where, g_wheres, 8, t[i + 1]);
     }
 }
+static bool known() { // is there such a controller at g_bus?
+    if (reg(TYPE) != IS_I2C) return false;
+    g_deep = static_cast<int>((reg(SIZES) >> 8 & 255) + 1);
+    if (g_deep < 2 || g_deep > 256) g_deep = 16;
+    return true;
+}
 static bool openBus(int device, int function) { // of Intel's chipsets: 15.x, 19.x and, in small ones, 16.x and 17.x
     PciDeviceInfo c;
     memset(&c, 0, sizeof(c));
@@ -352,11 +358,28 @@ static bool openBus(int device, int function) { // of Intel's chipsets: 15.x, 19
     g_bus = mapDevice(at, 4096);
     if (!g_bus) return false;
     if (reg(TYPE) != IS_I2C) { set(RESET, 0); rest(1); set(RESET, 7); rest(2); } // it was held still
-    if (reg(TYPE) != IS_I2C) return false;
-    g_deep = static_cast<int>((reg(SIZES) >> 8 & 255) + 1);
-    if (g_deep < 2 || g_deep > 256) g_deep = 16;
+    if (!known()) return false;
     Serial::writeString("[touch] I2C controller "); Serial::writeHex16(c.deviceId); Serial::writeString("\n");
     return true;
+}
+// The controllers of AMD: the task "power" asks the firmware for them and switches them on.
+static bool findAmd() {
+    for (uint32_t t = timerMillis(); g_padPlaces < 0 && timerMillis() - t < 30000;) rest(100);
+    for (int i = 0; i < g_padPlaces; i++) {
+        const PadPlace& p = g_padPlace[i];
+        g_bus = mapDevice(p.bus, 4096);
+        if (!g_bus) continue;
+        bool there = false;
+        for (int k = 0; k < 10 && !(there = known()); k++) rest(5);
+        if (!there) { Serial::writeString("[touch] the I2C controller of AMD does not answer\n"); continue; }
+        Serial::writeString("[touch] I2C controller of AMD\n");
+        for (int k = 0; k < 5; k++) {   // it may still be starting
+            if (p.where >= 0 ? tryPad(p.address, p.where) : tryPad(p.address, 0x01) || tryPad(p.address, 0x20)) return true;
+            rest(50);
+        }
+        enable(false);
+    }
+    return false;
 }
 static bool find() {
     static const uint8_t SLOT[] = {0x15, 0x19, 0x16, 0x17};
@@ -378,7 +401,7 @@ static void touchTask(void*) {
     for (int w : PLACES) note(g_where, g_wheres, 8, w);
     g_pad = static_cast<Pad*>(kmallocAny(sizeof(Pad)));
     uint8_t* r = static_cast<uint8_t*>(kmallocAny(256));
-    if (!g_pad || !r || !find()) { kfree(g_pad); kfree(r); g_pad = nullptr; return; }
+    if (!g_pad || !r || (!find() && !findAmd())) { kfree(g_pad); kfree(r); g_pad = nullptr; return; }
     const Pad& p = *g_pad;
     g_touchName = p.pad ? "Precision touchpad on an I2C bus" : "Touchpad on an I2C bus, as a mouse";
     Serial::writeString("[touch] "); Serial::writeString(g_touchName); Serial::writeString("\n");

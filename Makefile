@@ -160,7 +160,7 @@ OBJS := \
 	$(BUILD_DIR)/chime.o \
 	$(BUILD_DIR)/motion.o \
 	$(BUILD_DIR)/touch.o \
-	$(BUILD_DIR)/touch_i2c.o \
+	$(BUILD_DIR)/touch_i2c.o $(BUILD_DIR)/touch_acpi.o \
 	$(BUILD_DIR)/gpu.o \
 	$(BUILD_DIR)/land.o \
 	$(BUILD_DIR)/code.o \
@@ -264,7 +264,7 @@ X64_OBJS := \
 	$(BUILD_DIR)/chime64.o \
 	$(BUILD_DIR)/motion64.o \
 	$(BUILD_DIR)/touch64.o \
-	$(BUILD_DIR)/touch_i2c64.o \
+	$(BUILD_DIR)/touch_i2c64.o $(BUILD_DIR)/touch_acpi64.o \
 	$(BUILD_DIR)/gpu64.o \
 	$(BUILD_DIR)/land64.o \
 	$(BUILD_DIR)/code64.o \
@@ -324,7 +324,7 @@ CFLAGS   := -ffreestanding -Os -nostdlib -Wall -Wextra $(INCLUDES)
 CXXFLAGS := $(COMMON_CXXFLAGS)
 X64_CXXFLAGS := -target x86_64-elf -D__x86_64__ $(COMMON_CXXFLAGS) -ffunction-sections -fdata-sections -mno-red-zone -mgeneral-regs-only -Wno-new-returns-null
 # What mostly waits for people or the network is built for size only.
-SMALL := address cage fence jukebox reader shot stick aml power keep settings touch touch_i2c gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
+SMALL := address cage fence jukebox reader shot stick aml power keep settings touch touch_i2c touch_acpi gpu drives install unix apps code pkg play sound browser onion ed25519 html image privacy shell coreutils nettools users system top editor terminal torcmd text dns web inet tls x509 procfs usb acpi cpu firmware wireless iwlwifi mt7922 unlzma wireless_ath9k wireless_rtlwifi wireless_ralink
 $(SMALL:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -Oz
 
 # Scripts of web pages count with floating point, motion.cpp mixes many pixels at once; nothing else may use those registers.
@@ -354,7 +354,7 @@ $(QUICK:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -O2
 $(QUICK:%=$(BUILD_DIR)/%.o): CXXFLAGS += -O2
 
 # What reads data from strangers checks its stack before it returns: see fault.cpp.
-WARY := address cage tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick
+WARY := address cage tune image webp svg pdf h264 aac html css dom wasm js_regex js_num web tls x509 dns inet tor onion pkg wifi_link wifi_sta usb network install drives keep aml stick touch_acpi
 $(WARY:%=$(BUILD_DIR)/%64.o): X64_CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 $(WARY:%=$(BUILD_DIR)/%.o): CXXFLAGS += -fstack-protector-strong -mstack-protector-guard=global
 

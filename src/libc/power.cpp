@@ -14,6 +14,7 @@
 #include <string.hpp>
 #include <task.hpp>
 #include <text.hpp>
+#include <touch.hpp>
 
 // References: ACPI Specification 6.5, chapters 4 (registers), 5.2.10 (lock), 9 (lid), 10
 // (batteries), 12 (embedded controller), appendix B (brightness); Intel's Programmer's
@@ -406,6 +407,7 @@ static void powerTask(void*) {
     rest(1500);                         // the desktop first
     const bool works = wake();
     if (!works) logLine(g_state);
+    touchAskFirmware(works && !g_touchOff);
     deepRest();
     takeButton();                       // old presses do not count
     // Some chipsets report the button only when asked to. That also raises the interrupt of ACPI, so only if nobody listens to it.

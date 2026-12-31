@@ -23,3 +23,8 @@ struct Ps2 { bool (*say)(uint8_t b); int (*hear)(uint32_t ms); };
 bool touchPs2Start(const Ps2& port);    // is it a pad we know? Then it reports fingers from now on
 bool touchPs2Byte(uint8_t b);           // true: the byte was wrong at this place
 void touchI2cStart();                   // looks for one, as a task
+// Pads at the I2C controllers of AMD, as the firmware describes them (touch_acpi.cpp).
+struct PadPlace { uint64_t bus; int address, where; }; // the controller in memory; where its description begins, -1: not told
+extern PadPlace g_padPlace[4];
+extern volatile int g_padPlaces;        // -1: not known yet
+void touchAskFirmware(bool works);      // by the task "power", once; false: its programs do not work

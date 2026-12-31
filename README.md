@@ -224,7 +224,7 @@ More in the [user guide](docs/USER-GUIDE.md).
 | PDF documents | 262 pages compared with another reader, and thousands of damaged files. JPEG 2000 and JBIG2 pictures (some scans) show as a grey box. Forms are shown but cannot be filled in; no printing |
 | Install on a disk | NVMe, SATA (AHCI) and USB disks, tested in virtual machines only. No eMMC, no old IDE, no disks with 4096-byte sectors, and not next to another system on the same disk |
 | Wi-Fi | Works on a real laptop with an Intel 9560. Other Intel cards and MediaTek MT7921/MT7922 are tested in simulation only |
-| Touchpad | PS/2 pads, with gestures on those from Synaptics and Elan. I2C precision touchpads with Intel chipsets. The gestures and the I2C driver are tested in simulation only. I2C pads in AMD laptops don't work yet |
+| Touchpad | PS/2 pads, with gestures on those from Synaptics and Elan. I2C precision touchpads with Intel and AMD chipsets. The gestures and the I2C drivers are tested in simulation only |
 | Battery, lid, brightness | The interpreter for the firmware's programs gives the same answers as Intel's reference on the tables of 150 laptops. On a real laptop none of it has been tried yet. Sleep keeps memory and devices on; the deep sleep of other systems is missing |
 | Sound | Works in virtual machines, not yet confirmed on a real PC |
 | Video | H.264 with AAC. No VP9, AV1 or copy-protected video. YouTube stops after about 40 seconds |
