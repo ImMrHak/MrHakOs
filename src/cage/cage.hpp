@@ -71,7 +71,7 @@ struct CageWork { uint32_t job; int32_t page, w, h; char word[128]; };
 struct CageDocument { int32_t pages, titles; char name[256]; }; // PART_LIST: two int32_t for each page, PART_MORE: CageLink for the table of contents
 struct CagePage { int32_t chars, links, missing; };         // PART_LIST: PdfChar, PART_MORE: CageLink
 struct CageLink { int32_t x, y, w, h, page, text; };         // text: where in PART_TEXT, -1 none. In a table of contents x is the level
-struct CagePicture { int32_t w, h, ownW, ownH, clear, drawing; };
+struct CagePicture { int32_t w, h, ownW, ownH, clear, drawing, loose; };
 struct CageFilm {
     uint32_t order;                             // of CageNow, the last one that was followed
     uint8_t paused, seeking, ended, waiting, sound, picture;
@@ -81,7 +81,7 @@ struct CageFilm {
 };
 enum CageTune : uint64_t { TUNE_RATE, TUNE_ROOM, TUNE_QUEUED, TUNE_RUN, TUNE_CLEAR, TUNE_LOUD };
 
-static const uint32_t CAGE_VERSION = 5;
+static const uint32_t CAGE_VERSION = 6;
 static const int CAGE_COLOURS = 17;
 
 struct CageClock { volatile uint32_t ms; };     // one page for all, written by the timer

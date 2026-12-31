@@ -649,13 +649,13 @@ Picture32* decodeImage(const uint8_t* d, size_t n, const char** problem) {
 // Smaller: the mean of what falls into a pixel. Larger: between the neighbours.
 Picture32* scaleImage(const Picture32* f, int w, int h) {
 #if defined(__x86_64__) && !defined(CAGE)
-    if (f->source) if (Picture32* p = helperDrawing(f->source, f->sourceLen, w, h)) { p->ownW = f->ownW; p->ownH = f->ownH; return p; } // helper.cpp
+    if (f->source) if (Picture32* p = helperDrawing(f->source, f->sourceLen, w, h)) { p->ownW = f->ownW; p->ownH = f->ownH; p->loose = f->loose; return p; } // helper.cpp
 #else
-    if (f->source) if (Picture32* p = svgFile(f->source, f->sourceLen, w, h)) { p->ownW = f->ownW; p->ownH = f->ownH; return p; }
+    if (f->source) if (Picture32* p = svgFile(f->source, f->sourceLen, w, h)) { p->ownW = f->ownW; p->ownH = f->ownH; p->loose = f->loose; return p; }
 #endif
     Picture32* p = newPicture(w, h);
     if (!p) return nullptr;
-    p->clear = f->clear; p->ownW = f->ownW; p->ownH = f->ownH;
+    p->clear = f->clear; p->ownW = f->ownW; p->ownH = f->ownH; p->loose = f->loose;
     for (int y = 0; y < h; y++) {
         if ((y & 31) == 0) interruptRequested();
         int64_t y0 = static_cast<int64_t>(y) * f->h * 256 / h, y1 = static_cast<int64_t>(y + 1) * f->h * 256 / h;

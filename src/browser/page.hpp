@@ -39,7 +39,7 @@ static inline bool isElement(Tag t) { return t && t <= T_OTHER; }
 
 struct Attr { const char* name; const char* value; Attr* next; };
 struct Style;
-struct Picture32 { uint32_t* px; int w, h, ownW, ownH; bool clear; uint8_t* source; size_t sourceLen; }; // 0xAARRGGBB; ownW, ownH: before scaling; clear: some of it is transparent; source: of a drawing, to make it anew in another size
+struct Picture32 { uint32_t* px; int w, h, ownW, ownH; bool clear; uint8_t* source; size_t sourceLen; bool loose; }; // 0xAARRGGBB; ownW, ownH: before scaling; clear: some of it is transparent; loose: a drawing that says its proportions but no size; source: of a drawing, to make it anew in another size
 
 // What the user typed or chose. Lives outside the arena's zeroed copies, so it
 // survives a new layout.
@@ -101,7 +101,7 @@ enum Display : uint8_t { D_INLINE, D_NONE, D_BLOCK, D_INLINE_BLOCK, D_LIST, D_FL
 enum : uint8_t { F_BOLD = 1, F_ITALIC = 2, F_MONO = 4, F_UNDER = 8, F_STRIKE = 16 };
 enum : uint8_t { AL_START, AL_CENTER, AL_END, AL_STRETCH, AL_BETWEEN, AL_AROUND, AL_AUTO, AL_BASE };
 enum : uint8_t { W_NORMAL, W_NOWRAP, W_PRE, W_PREWRAP, W_PRELINE };
-enum : uint8_t { V_BASE, V_TOP, V_MIDDLE, V_BOTTOM, V_SUB, V_SUPER };
+enum : uint8_t { V_BASE, V_TOP, V_MIDDLE, V_BOTTOM, V_SUB, V_SUPER, V_TEXTTOP, V_TEXTBOTTOM };
 enum : uint8_t { P_STATIC, P_RELATIVE, P_ABSOLUTE };
 // What is drawn behind a box, or cuts its colour out.
 struct Blend { static const int MOST = 12; int count; int32_t dx, dy; uint32_t color[MOST]; int16_t at[MOST], px[MOST]; }; // a gradient towards dx, dy (thousandths); at: thousandths, NOWHERE: not said; px: and so many pixels
@@ -133,6 +133,7 @@ struct Style {
     const Elem* room;               // the container that its sizes go by, if any
     // Not inherited
     bool noRing;                    // outline: none
+    bool inLine;                    // its display was one of those that stand in a line, before the position changed it
     bool oldBox, boxDown;           // display: -webkit-box, and whether its parts stand below each other
     uint8_t clamp;                  // -webkit-line-clamp: only so many lines are shown; 0 all
     uint8_t contains;               // container-type: 1 for widths, 2 for heights as well
@@ -181,7 +182,7 @@ struct Item {
     uint16_t layer;                 // while painting: larger is above
     int16_t clip;                   // index into clips, -1 = none
     uint16_t size;                  // of the letters
-    int32_t x, y, w, h, base;       // base: from y down to the line the letters stand on
+    int32_t x, y, w, h, base;       // base: from y down to the line the letters stand on; I_BACK and I_CUT: base and len say how the picture is scaled, 1 + this / 1000 across and down
     uint32_t color;
     uint16_t radius;
     uint8_t edge[4];                // I_BORDER; I_TEXT: the first says that its lines run to the left

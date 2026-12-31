@@ -172,7 +172,7 @@ static Picture32* picture(const uint8_t* d, size_t n, int w, int high, const cha
     Buffer& px = h->part[PART_PIXELS];
     Picture32* p = nullptr;
     if (k && k->w > 0 && k->h > 0 && k->w <= 65535 && k->h <= 65535 && px.len == static_cast<size_t>(k->w) * static_cast<size_t>(k->h) * 4 && (p = static_cast<Picture32*>(kmallocAny(sizeof(Picture32))))) {
-        *p = {reinterpret_cast<uint32_t*>(px.data), k->w, k->h, within(k->ownW, 1, 65535), within(k->ownH, 1, 65535), k->clear != 0, nullptr, 0};
+        *p = {reinterpret_cast<uint32_t*>(px.data), k->w, k->h, within(k->ownW, 1, 65535), within(k->ownH, 1, 65535), k->clear != 0, nullptr, 0, k->loose != 0};
         px.data = nullptr;
         if (k->drawing && !w && (p->source = static_cast<uint8_t*>(kmallocAny(n + 1)))) { memcpy(p->source, d, n); p->source[n] = 0; p->sourceLen = n; } // to be drawn again in the size it is needed
     } else if (!(h->gone && h->status == -1)) *problem = "this picture is broken or of an unknown kind";

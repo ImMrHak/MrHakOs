@@ -562,7 +562,8 @@ Picture32* svgFile(const uint8_t* d, size_t n, int w, int h, uint32_t* onto) { /
         svgSize(svg, &ownW, &ownH);
         if (ownW <= 0) ownW = 300;
         if (ownH <= 0) ownH = 150;
-        if (F q[4]; !boxOf(svg, q)) { // none, or one that makes no sense: so that it can be made in any size
+        const bool shaped = [&] { F q[4]; return boxOf(svg, q); }();
+        if (!shaped) { // none, or one that makes no sense: so that it can be made in any size
             char box[48];
             formatText(box, sizeof(box), "0 0 %d %d", ownW, ownH);
             Attr* held = svg->attrs;
@@ -571,7 +572,11 @@ Picture32* svgFile(const uint8_t* d, size_t n, int w, int h, uint32_t* onto) { /
         }
         if (!w || !h) { w = ownW; h = ownH; while (static_cast<int64_t>(w) * h > 4000000) { w /= 2; h /= 2; } }
         out = drawn(*p, svg, w > 0 ? w : 1, h > 0 ? h : 1, svg->style ? svg->style->color : 0xFF000000, 16, 0, onto);
-        if (out) { out->ownW = ownW; out->ownH = ownH; }
+        if (out) {
+            const char *x = attr(svg, "width"), *y = attr(svg, "height");
+            out->ownW = ownW; out->ownH = ownH;
+            out->loose = (!x || findText(x, "%")) && (!y || findText(y, "%")) && shaped;
+        }
     }
     p->release();
     kfree(p);

@@ -1604,7 +1604,7 @@ static void apply(Page& p, Style& s, const Style& parent, uint8_t prop, Bit v, i
         case P_text_transform: s.transform = v.is("uppercase") ? 1 : v.is("lowercase") ? 2 : v.is("capitalize") ? 3 : 0; break;
         case P_text_decoration: case P_text_decoration_line: if (v.has("none")) s.lines = 0; else s.lines = static_cast<uint8_t>((v.has("underline") ? F_UNDER : 0) | (v.has("line-through") ? F_STRIKE : 0)); break;
         case P_white_space: s.white = v.is("pre") ? W_PRE : v.is("nowrap") ? W_NOWRAP : v.is("pre-wrap") || v.is("break-spaces") ? W_PREWRAP : v.is("pre-line") ? W_PRELINE : W_NORMAL; break;
-        case P_vertical_align: s.vertical = v.is("top") || v.is("text-top") ? V_TOP : v.is("middle") ? V_MIDDLE : v.is("bottom") || v.is("text-bottom") ? V_BOTTOM : v.is("sub") ? V_SUB : v.is("super") ? V_SUPER : V_BASE; break;
+        case P_vertical_align: s.vertical = v.is("top") ? V_TOP : v.is("text-top") ? V_TEXTTOP : v.is("text-bottom") ? V_TEXTBOTTOM : v.is("middle") ? V_MIDDLE : v.is("bottom") ? V_BOTTOM : v.is("sub") ? V_SUB : v.is("super") ? V_SUPER : V_BASE; break;
         case P_list_style: case P_list_style_type:
             while (nextPart(rest, 0, &w)) {
                 int k = w.is("none") ? 0 : w.is("disc") ? 1 : w.is("circle") ? 2 : w.is("square") ? 3 : w.is("decimal") || w.is("decimal-leading-zero") ? 4 : w.is("lower-alpha") || w.is("lower-latin") ? 5 : w.is("upper-alpha") || w.is("upper-latin") ? 6 : w.is("lower-roman") ? 7 : -1;
@@ -2110,6 +2110,7 @@ static void applyTo(Page& p, Elem* start, bool alone) { // alone: not what is in
             } else if (s.boxDown) s.column = true;
         }
         if (s.display != D_NONE && (s.side || s.position == P_ABSOLUTE || !n->parent)) {
+            s.inLine = s.display == D_INLINE || s.display == D_INLINE_BLOCK || s.display == D_INLINE_FLEX || s.display == D_INLINE_GRID;
             if (s.display == D_INLINE || s.display == D_INLINE_BLOCK) s.display = D_BLOCK;
             else if (s.display == D_INLINE_FLEX) s.display = D_FLEX;
             else if (s.display == D_INLINE_GRID) s.display = D_GRID;

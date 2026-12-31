@@ -552,7 +552,7 @@ int glyphPath(uint32_t c, int face, GlyphPoint* out, int most, int* step) {
 void fitSize(const Fit& f, int w, int h, int* pw, int* ph) {
     int ow = f.pic ? f.pic->ownW : 0, oh = f.pic ? f.pic->ownH : 0;
     if (ow <= 0 || oh <= 0) { *pw = w; *ph = h; if (f.how == 3) { if (f.w.set) *pw = f.w.of(w); if (f.h.set) *ph = f.h.of(h); } return; }
-    if (f.how == 0) { *pw = ow; *ph = oh; return; }
+    if (f.how == 0 && !f.pic->loose) { *pw = ow; *ph = oh; return; }
     int64_t byW = static_cast<int64_t>(oh) * w / ow; // its height when as wide as the box
     if (f.how < 3) { bool wide = f.how == 1 ? byW >= h : byW <= h; *pw = wide ? w : static_cast<int>(static_cast<int64_t>(ow) * h / oh); *ph = wide ? static_cast<int>(byW) : h; }
     else {
@@ -719,8 +719,20 @@ void paintPage(const Page& p, Surface& s, int left, int top, const Clip& view, c
                 if (f->blend) { drawBlend(s, c, x, y, k.w, k.h, k.radius, *f->blend, k.alpha); break; }
                 if (!f->pic || k.w <= 0 || k.h <= 0) break;
                 int pw, ph;
-                fitSize(*f, k.w, k.h, &pw, &ph);
-                int px = x + f->x.of(k.w - pw), py = y + f->y.of(k.h - ph), ex = px + pw, ey = py + ph;
+                int byX = 1000 + k.base, byY = 1000 + static_cast<int>(k.len), left, up;
+                if (byX < 0) byX = -byX;
+                if (byY < 0) byY = -byY;
+                if ((byX == 1000 && byY == 1000) || !byX || !byY) { fitSize(*f, k.w, k.h, &pw, &ph); left = f->x.of(k.w - pw); up = f->y.of(k.h - ph); }
+                else { // as it would be, then all of it larger or smaller
+                    auto by = [](int v, int more) { return static_cast<int>((static_cast<int64_t>(v) * more + (v < 0 ? -500 : 500)) / 1000); };
+                    const int w = static_cast<int>((static_cast<int64_t>(k.w) * 1000 + byX / 2) / byX), h = static_cast<int>((static_cast<int64_t>(k.h) * 1000 + byY / 2) / byY);
+                    fitSize(*f, w, h, &pw, &ph);
+                    left = by(f->x.of(w - pw), byX); up = by(f->y.of(h - ph), byY);
+                    pw = by(pw, byX); ph = by(ph, byY);
+                    if (pw < 1) pw = 1;
+                    if (ph < 1) ph = 1;
+                }
+                int px = x + left, py = y + up, ex = px + pw, ey = py + ph;
                 Clip q = both(c, {x, y, x + k.w, y + k.h});
                 if (f->again & 1) { while (px > q.x0) px -= pw; while (px + pw <= q.x0) px += pw; ex = q.x1; }
                 if (f->again & 2) { while (py > q.y0) py -= ph; while (py + ph <= q.y0) py += ph; ey = q.y1; }

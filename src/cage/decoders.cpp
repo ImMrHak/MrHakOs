@@ -74,7 +74,7 @@ static int64_t picture(const CageWork& w) {
     const char* why = nullptr;
     Picture32* p = w.w > 0 && w.h > 0 ? svgFile(g_file, g_len, w.w, w.h) : decodeImage(g_file, g_len, &why);
     if (!p) return 0;
-    const CagePicture head = {p->w, p->h, p->ownW, p->ownH, p->clear, p->source != nullptr};
+    const CagePicture head = {p->w, p->h, p->ownW, p->ownH, p->clear, p->source != nullptr, p->loose};
     give(PART_HEAD, &head, sizeof(head));
     give(PART_PIXELS, p->px, static_cast<size_t>(p->w) * static_cast<size_t>(p->h) * 4);
     freeImage(p);

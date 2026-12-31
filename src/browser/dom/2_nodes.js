@@ -696,7 +696,7 @@ element('Canvas', 'canvas', '', { get width() { return parseInt(this.getAttribut
 class OffscreenCanvas extends EventTarget { constructor(w, h) { super(); this.width = w; this.height = h; } getContext(k) { return k === '2d' ? once(this, 'ctx', () => new CanvasRenderingContext2D(this)) : null; } convertToBlob() { return Promise.resolve(blank()); } }
 
 // ---- Style sheets ----
-const ruleOf = (t, s) => { const i = t.indexOf('{'), style = Object.fromEntries([...t.slice(i + 1).matchAll(DECL)].map(m => [camel(m[1].trim()), m[2].trim()])); return Object.assign(Object.create(CSSRule.prototype), { cssText: t, parentStyleSheet: s, selectorText: t.slice(0, i).trim(), type: t[0] === '@' ? 4 : 1, style: hide(style, { setProperty: nothing, getPropertyValue: n => style[camel(n)] || '' }) || style }); };
+const ruleOf = (t, s) => { const i = t.indexOf('{'), said = t.slice(i + 1, t.endsWith('}') ? -1 : undefined).trim(), style = Object.fromEntries([...said.matchAll(DECL)].map(m => [camel(m[1].trim()), m[2].trim()])); return Object.assign(Object.create(CSSRule.prototype), { cssText: t, parentStyleSheet: s, selectorText: t.slice(0, i).trim(), type: t[0] === '@' ? 4 : 1, style: hide(style, { cssText: said, removeProperty: () => '', getPropertyPriority: () => '', setProperty: nothing, getPropertyValue: n => style[camel(n)] || '' }) || style }); };
 class CSSRule { constructor() { illegal(); } }
 const rulesOf = t => {
     const r = [];

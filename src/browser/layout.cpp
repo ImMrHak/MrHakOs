@@ -28,8 +28,10 @@ struct Flow {                                       // the lines of one box
     int decos;
     bool turns;                                     // not everything in this line runs to the right
     const Elem* lastText;                           // to continue its item
+    int under;                                      // how many of `waiting` come below this line
 };
-struct Waiting { Elem* n; int x, y; uint16_t layer; };
+struct Flow;
+struct Waiting { Elem* n; int x, y; uint16_t layer; const Flow* under; }; // under: its place is below the line that this one is still filling
 struct Track { int px, share, least; bool fits, range; };
 struct Context { uint16_t up; bool own; int32_t z; int rank; int place; }; // up: the stacking context around it; own: it is one itself
 struct Child { Elem* n; int w, min, h, from, to, x, y, col, row, cols, rows, waits, clips, layers; }; // the last three: how far those lists were before it
@@ -570,6 +572,8 @@ struct Layout {
         if (any && marker) placeMarker(base);
         if (any) lastBase = base;
         sp->y += up + down;
+        for (int i = waiting.n - 1; i >= 0 && f.under; i--) if (waiting.at[i].under == &f) { waiting.at[i].y = sp->y + sp->plus - sp->minus; waiting.at[i].under = nullptr; f.under--; }
+        f.under = 0;
         atoms.n = f.first;
         f.started = false;
         f.lastText = nullptr;
@@ -777,6 +781,14 @@ struct Layout {
             move(from, p.items.n, 0, shift);
             a->up = h / 2 + middle + mt; a->down = h - h / 2 - middle + mb;
         }
+        if (s.vertical == V_TEXTTOP || s.vertical == V_TEXTBOTTOM) { // at the edges of the letters, however high the line is
+            int top, bottom;
+            fontMetrics(f.box->style->fontSize, f.box->style->face, &top, &bottom);
+            const int all = mt + h + mb;
+            if (s.vertical == V_TEXTTOP) bottom = all - top; else top = all - bottom;
+            move(from, p.items.n, 0, bottom - mb - (h - up));
+            a->up = top; a->down = bottom;
+        }
         if (s.position == P_RELATIVE) nudge(s, from, base);
         f.x += w + ml + mr;
         f.lastText = nullptr;
@@ -818,7 +830,7 @@ struct Layout {
             }
             c->top = sp->y;
             c->left = f.started ? f.x : f.x0;
-            if (s.position == P_ABSOLUTE) { if (Waiting* w = waiting.add()) *w = {c, f.started ? f.x : f.x0, sp->y + sp->plus - sp->minus, layer}; continue; }
+            if (s.position == P_ABSOLUTE) { if (Waiting* w = waiting.add()) { const bool below = f.started && !s.inLine; *w = {c, f.started && !below ? f.x : f.x0, sp->y + sp->plus - sp->minus, layer, below ? &f : nullptr}; f.under += below; } continue; }
             if (s.side) { floating(f, c); continue; }
             if (s.display == D_CONTENTS) { if (!tooDeep()) { depth++; children(f, c); depth--; } continue; }
             if (isBlockLevel(s.display)) { endLine(f); if (!tooDeep()) { depth++; block(c, f.x0, f.x1); depth--; } continue; }
@@ -846,6 +858,7 @@ struct Layout {
     }
     void contents(Elem* n, int x0, int x1) {
         Flow f;
+        f.under = 0;
         memset(&f, 0, sizeof(f));
         f.box = n; f.x0 = x0; f.x1 = most(x1, x0); f.first = atoms.n;
         children(f, n);
@@ -936,7 +949,13 @@ struct Layout {
                 const int size = static_cast<int>(static_cast<int64_t>(k.size) * (1000 + s.moreX) / 1000);
                 if (size < 5 || size > 400) k.kind = I_NONE; else { k.size = static_cast<uint16_t>(size); k.base = within1(static_cast<int64_t>(k.base) * (1000 + s.moreX) / 1000); k.w = xe - k.x; k.h = ye - k.y; }
             } else if (k.kind == I_TEXT || k.kind == I_FIELD || k.kind == I_DOT) { if (xe - k.x < k.w / 2 || ye - k.y < k.h / 2) k.kind = I_NONE; else { k.x += (xe - k.x - k.w) / 2; k.y += (ye - k.y - k.h) / 2; } }
-            else { k.w = xe - k.x; k.h = ye - k.y; }
+            else {
+                k.w = xe - k.x; k.h = ye - k.y;
+                if (k.kind == I_BACK || k.kind == I_CUT) { // the picture in it goes along
+                    auto both = [](int64_t was, int more) { const int64_t v = (1000 + was) * (1000 + more) / 1000 - 1000; return static_cast<int>(v < -100000 ? -100000 : v > 100000 ? 100000 : v); };
+                    k.base = both(k.base, s.moreX); k.len = static_cast<uint32_t>(both(static_cast<int>(k.len), s.moreY));
+                }
+            }
             if (k.clip > clip) { c0 = least(c0, k.clip); c1 = most(c1, k.clip); }
         }
         for (int c = most(c0, 0); c <= c1; c++) { Clip& k = p.clips.at[c]; span(ox, s.moreX, &k.x0, &k.x1); span(oy, s.moreY, &k.y0, &k.y1); }
@@ -1063,7 +1082,7 @@ struct Layout {
         wrapTexts(n);
         for (Elem* c = n->first; c; c = c->next) {
             if (!c->tag || c->style->display == D_NONE || list.n >= 3000) continue;
-            if (c->style->position == P_ABSOLUTE) { if (Waiting* w = waiting.add()) *w = {c, x0, sp->y, layer}; continue; }
+            if (c->style->position == P_ABSOLUTE) { if (Waiting* w = waiting.add()) *w = {c, x0, sp->y, layer, nullptr}; continue; }
             if (c->style->display == D_CONTENTS) { if (!tooDeep()) { depth++; collect(c, list, x0); depth--; } continue; }
             Child* k = list.add();
             if (!k) return false;
@@ -1690,7 +1709,7 @@ struct Layout {
             int skip = 0; // the frame stays, only the contents move
             for (int j = c.from; j < c.to && j < c.from + 3; j++) if (p.items.at[j].node == c.n && (p.items.at[j].kind == I_BOX || p.items.at[j].kind == I_BORDER || p.items.at[j].kind == I_SPOT)) skip = j - c.from + 1;
             stretch(c.from, c.to, c.n, tall);
-            if (spare > 0 && k.vertical != V_TOP && k.vertical != V_BASE) move(c.from + skip, c.to, 0, k.vertical == V_BOTTOM ? spare : spare / 2);
+            if (spare > 0 && (k.vertical == V_MIDDLE || k.vertical == V_BOTTOM)) move(c.from + skip, c.to, 0, k.vertical == V_BOTTOM ? spare : spare / 2);
         }
         sp->y = rows ? y : sp->y;
         kfree(frames);

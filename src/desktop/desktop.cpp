@@ -35,7 +35,7 @@
 
 using namespace ui;
 
-struct Picture32 { uint32_t* px; int w, h, ownW, ownH; bool clear; uint8_t* source; size_t sourceLen; }; // as in page.hpp
+struct Picture32 { uint32_t* px; int w, h, ownW, ownH; bool clear; uint8_t* source; size_t sourceLen; bool loose; }; // as in page.hpp
 Picture32* decodeImage(const uint8_t* d, size_t n, const char** problem); // image.cpp
 Picture32* scaleImage(const Picture32* from, int w, int h);
 void freeImage(Picture32*& p);
