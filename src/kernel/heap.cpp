@@ -158,6 +158,32 @@ void kfree(void* p) {
 #endif
 }
 
+void* kmallocAligned(size_t size, size_t align) {
+    Alone alone;
+    if (size > g_stats.total) return nullptr;
+    size = (size + 15) & ~static_cast<size_t>(15);
+    if (!size) size = 16;
+    uint8_t* p = static_cast<uint8_t*>(kmallocAny(size + 2 * align));
+    if (!p) return nullptr;
+    uint8_t* at = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(p) + align - 1) & ~(static_cast<uintptr_t>(align) - 1));
+    while (at != p && at - p < 256) at += align;    // what is in front becomes a block of its own
+    Block* b = reinterpret_cast<Block*>(p) - 1;
+    const size_t was = b->size + sizeof(Block);
+    if (at != p) {
+        split(b, static_cast<size_t>(at - p) - sizeof(Block));
+        Block* mine = nextOf(b);
+        unhang(mine);
+        mine->used = 1;
+        b->used = 0;
+        if (b->prev && !b->prev->used) { Block* front = b->prev; unhang(front); joinNext(front); b = front; }
+        hang(b);
+        b = mine;
+    }
+    split(b, size);
+    g_stats.used -= was - (b->size + sizeof(Block));
+    return payload(b);
+}
+
 void* krealloc(void* p, size_t size) {
     if (!p) return kmalloc(size);
     Block* b = static_cast<Block*>(p) - 1;
@@ -184,6 +210,12 @@ void* krealloc(void* p, size_t size) {
     return q;
 }
 
+void heapRest() { // in the browser's program: free memory goes back to the system
+#if defined(CAGE)
+    for (auto& f : g_free) for (Block* first : f.first) for (Block* b = first; b; b = links(b)->next)
+        if (b->size >= 65536) cageGiveBack(reinterpret_cast<uintptr_t>(links(b) + 1), reinterpret_cast<uintptr_t>(payload(b)) + b->size);
+#endif
+}
 HeapStats heapStats() { return g_stats; }
 // One runaway command must not take everything.
 size_t bigLimit() { size_t half = g_stats.total / 2; return half < 1u << 30 ? half : 1u << 30; }

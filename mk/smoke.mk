@@ -143,5 +143,6 @@ test: all64 all32
 	@python3 tests/run.py
 	@sh tests/bluetooth/keys.sh
 	@sh tests/touchpad/gestures.sh
+	@sh tests/kernel/heap.sh
 check-docs:
 	@python3 tests/check_docs.py

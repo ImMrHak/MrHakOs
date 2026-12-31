@@ -2038,6 +2038,17 @@ static void setTitle(Ui& u, const char* t) {
 }
 // ---- Pages in pages ----
 static const int FRAMES = 24, DEEP = 5; // of one page, all together; inside each other
+static bool restIn(Ui& u) {
+    bool any = u.dom && domRest(*u.dom);
+    for (Frame* f = u.frames; f; f = f->next) any = restIn(*f->ui) || any;
+    return any;
+}
+static void rest(Ui& u) { // a page that does nothing gives back what it does not need
+    static uint32_t lookedMs = 0;
+    if (timerMillis() - lookedMs < 2500) return;
+    lookedMs = timerMillis();
+    if (restIn(u)) heapRest();
+}
 static int countFrames(const Ui& u) { int n = 0; for (Frame* f = u.frames; f; f = f->next) n += 1 + countFrames(*f->ui); return n; }
 static Ui* byNumber(Ui& u, int id) { if (u.id == id) return &u; for (Frame* f = u.frames; f; f = f->next) if (Ui* k = byNumber(*f->ui, id)) return k; return nullptr; }
 static Frame* frameOf(Ui& u, const Elem* n) { for (Frame* f = u.frames; f; f = f->next) if (f->n == n) return f; return nullptr; }
@@ -3302,6 +3313,7 @@ static void openWindow(Ui& u, const char* first) {
         hover(u);
         round(u);
         if (u.mail) deliver(u);
+        rest(u);
         if (u.noteMs && timerMillis() - u.noteMs > 5000) { u.noteMs = 0; u.dirty = true; }
         Doc* d = now(u);
         if (d && busy(d) && timerMillis() - drawn > 40 && !u.dirty && u.v->px) { Surface s = {u.v->px, u.v->w, u.v->h, u.v->w}; if (u.v->w == u.w) { drawBar(u, s); u.v->changed = true; } drawn = timerMillis(); }

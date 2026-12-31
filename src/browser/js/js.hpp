@@ -254,6 +254,7 @@ JsV jsRunCode(Vm& vm, Code* c, JsV self);
 void jsJobs(Vm& vm);                    // run all microtasks
 void jsAddJob(Vm& vm, void (*run)(Vm&, JsV*), JsV a, JsV b = UNDEF, JsV c = UNDEF, JsV d = UNDEF);
 void jsCollect(Vm& vm);
+void jsTrim(Vm& vm);             // also gives the empty memory back; only from outside of scripts
 void jsMark(Vm& vm, JsV v);
 void jsMark(Vm& vm, Cell* c);
 JsV jsTake(Vm& vm);                     // the waiting exception; it waits no more

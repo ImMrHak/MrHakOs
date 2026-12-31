@@ -6,6 +6,7 @@
 | `tests/run.py shell files` | only these, on both systems; `--bits 64` for one | `make all64 all32` |
 | `tests/bluetooth/pair.py` | pairs simulated keyboards and mice, honest and dishonest ones | python-cryptography, QEMU with usbredir |
 | `tests/bluetooth/keys.sh` | the examples of the Bluetooth specification, and damaged descriptions of reports | clang |
+| `tests/kernel/heap.sh` | the heap of the kernel with random work | clang |
 | `tests/touchpad/gestures.sh` | taps, double taps, holding and dragging with simulated fingers | clang |
 | `tests/touchpad/run.sh` | the touchpad driver against a model of the hardware | clang, iasl |
 | `make smoke`, `make smoke64-net`, ... | older quick tests with screenshots; their helpers are in `tests/smoke` | QEMU |

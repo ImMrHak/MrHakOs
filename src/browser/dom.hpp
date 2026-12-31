@@ -61,6 +61,7 @@ void domDestroy(Dom*& d);
 void domStart(Dom& d);                      // run what is in the page
 void domStep(Dom& d);                       // timers that are due
 int domWait(const Dom& d);                  // milliseconds until domStep() has something to do; -1: nothing
+bool domRest(Dom& d);                      // true: it has given memory back
 bool domChanged(const Dom& d);              // the page has to be styled and laid out again
 void domShown(Dom& d);                      // that was done
 void domAnswer(Dom& d, uint32_t id, int status, const char* url, const char* head, const uint8_t* body, size_t n); // status 0: failed

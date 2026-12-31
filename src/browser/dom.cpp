@@ -33,6 +33,7 @@ struct Dom {
     Arena selectors;
     const char* url;
     WasmStore* wasm;
+    size_t bytesThen;                       // see domRest
 };
 static const char MINE = 0;
 static int64_t (*g_now)();
@@ -1186,6 +1187,16 @@ void domStart(Dom& d) { d.changed = true; ENTER(); ask(d, H_START, nullptr, 0); 
 void domStep(Dom& d) { ENTER(); if (!d.waits || static_cast<int32_t>(d.h.clock(d.h.owner) - d.due) < 0) return; d.waits = false; ask(d, H_DUE, nullptr, 0); }
 int domWait(const Dom& d) { if (d.dead || !d.waits) return -1; int32_t left = static_cast<int32_t>(d.due - d.h.clock(d.h.owner)); return left > 0 ? left : 0; }
 bool domChanged(const Dom& d) { return d.changed; }
+bool domRest(Dom& d) { // called now and then: tidies up once nothing has run since the last time
+    Vm& vm = *d.vm;
+    if (d.dead || d.inside || vm.frame) return false;
+    const bool still = vm.bytes == d.bytesThen;
+    d.bytesThen = vm.bytes;
+    if (!still || vm.bytes < (2u << 20)) return false;
+    jsTrim(vm);
+    d.bytesThen = vm.bytes;
+    return true;
+}
 void domShown(Dom& d) { d.changed = false; }
 bool domDead(const Dom& d) { return d.dead; }
 void domAnswer(Dom& d, uint32_t id, int status, const char* url, const char* head, const uint8_t* body, size_t n) {

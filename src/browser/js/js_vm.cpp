@@ -35,9 +35,9 @@ static bool addPage(Vm& vm, uint8_t* p) {
 }
 struct Block { Block* next; };
 static bool morePages(Vm& vm) { // 1 MiB at a time
-    uint8_t* raw = static_cast<uint8_t*>(kmallocAny((1u << 20) + PAGE + 64));
+    uint8_t* raw = static_cast<uint8_t*>(kmallocAligned(1u << 20, PAGE));
     if (!raw) return false;
-    uint8_t* p = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(raw) + PAGE - 1) & ~static_cast<uintptr_t>(PAGE - 1));
+    uint8_t* p = raw;
     for (int i = 0; i < 16; i++, p += PAGE) {
         if (!addPage(vm, p)) { if (!i) kfree(raw); return i > 0; }
         JsPage* g = reinterpret_cast<JsPage*>(p);
@@ -70,7 +70,7 @@ static void* block(Vm& vm, size_t n) { // memory beside the cells; null with an 
     return p;
 }
 void* jsCell(Vm& vm, CellKind kind, size_t n) {
-    if (vm.bytes > (vm.live > (32u << 20) ? vm.live : 32u << 20) && !vm.hold) jsCollect(vm);
+    if (vm.bytes > (vm.live > (16u << 20) ? vm.live : 16u << 20) && !vm.hold) jsCollect(vm);
     int k = 0;
     while (k < 12 && SIZES[k] < n) k++;
     if (k == 12) return nullptr; // cannot happen: larger things have blocks of their own
@@ -281,6 +281,35 @@ __attribute__((noinline)) void jsCollect(Vm& vm) {
     }
     vm.live = live;
     vm.bytes = 0;
+}
+// Collects, and gives back what is empty: for a page that is at rest.
+void jsTrim(Vm& vm) {
+    if (vm.hold) return;
+    jsCollect(vm);
+    // 16 pages lie in one block of the heap, and the first of them knows it. It can go when all are empty.
+    for (JsPage* p = vm.spare; p; p = p->next) p->cls = 0;
+    bool any = false;
+    for (JsPage* p = vm.spare; p; p = p->next) if (uint8_t* raw = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(p) + 48)) {
+        int empty = 0;
+        for (int i = 0; i < 16; i++) empty += reinterpret_cast<JsPage*>(raw + static_cast<size_t>(i) * PAGE)->count == 0;
+        if (empty == 16) { any = true; for (int i = 0; i < 16; i++) reinterpret_cast<JsPage*>(raw + static_cast<size_t>(i) * PAGE)->cls = 1; }
+    }
+    if (!any) return;
+    JsPage* gone = nullptr;             // those that carry a block
+    for (JsPage** at = &vm.spare; JsPage* p = *at;) {
+        if (!p->cls) { at = &p->next; continue; }
+        *at = p->next;
+        if (*reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(p) + 48)) { p->next = gone; gone = p; }
+        vm.pageCount--;
+    }
+    memset(vm.pageTable, 0, vm.pageTableSize * sizeof(uint8_t*));
+    JsPage* const lists[2] = {vm.pages, vm.spare};
+    for (JsPage* list : lists) for (JsPage* p = list; p; p = p->next) {
+        uint32_t h = pageHash(reinterpret_cast<uintptr_t>(p), vm.pageTableSize);
+        while (vm.pageTable[h]) h = (h + 1) & (vm.pageTableSize - 1);
+        vm.pageTable[h] = reinterpret_cast<uint8_t*>(p);
+    }
+    while (gone) { JsPage* next = gone->next; kfree(*reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(gone) + 48)); gone = next; }
 }
 
 // ---------------------------------------------------------------------------

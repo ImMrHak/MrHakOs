@@ -21,15 +21,17 @@ struct Group { void* raw; uint32_t busy, count; };  // chunks that the heap gave
 struct Chunk { Chunk *next, *prev; Group* group; uint32_t free; uint16_t refs[256]; uint8_t list[256]; };
 static_assert(sizeof(Chunk) <= PAGE, "one page");
 static Chunk* g_chunks = nullptr;                   // those with free pages
+static uint32_t g_have = 0;                         // chunks in all: the next piece is a quarter more, so a small program takes little
 
 static void hang(Chunk* c) { c->prev = nullptr; c->next = g_chunks; if (g_chunks) g_chunks->prev = c; g_chunks = c; }
 static void unhang(Chunk* c) { if (c->prev) c->prev->next = c->next; else g_chunks = c->next; if (c->next) c->next->prev = c->prev; }
 static bool moreChunks(uint32_t count) {
     Group* g = static_cast<Group*>(kmalloc(sizeof(Group)));
-    void* raw = g ? kmallocAny((count + 1) * CHUNK) : nullptr;
+    void* raw = g ? kmallocAligned(count * CHUNK, CHUNK) : nullptr;
     if (!raw) { kfree(g); return false; }
     *g = {raw, 0, count};
-    uint64_t at = (reinterpret_cast<uint64_t>(raw) + CHUNK - 1) & ~(CHUNK - 1);
+    uint64_t at = reinterpret_cast<uint64_t>(raw);
+    g_have += count;
     for (uint32_t i = 0; i < count; i++, at += CHUNK) {
         Chunk* c = reinterpret_cast<Chunk*>(at);
         memset(c, 0, sizeof(Chunk));
@@ -45,7 +47,7 @@ static inline void wipe(void* p) { uint64_t n = PAGE / 8; asm volatile("rep stos
 static inline void copyPage(void* to, const void* from) { uint64_t n = PAGE / 8; asm volatile("rep movsq" : "+D"(to), "+S"(from), "+c"(n) : : "memory"); }
 
 uint8_t* pageNew(bool zero) {
-    if (!g_chunks && !moreChunks(16) && !moreChunks(1)) return nullptr;
+    if (!g_chunks && !moreChunks(g_have < 4 ? 1 : g_have < 64 ? g_have / 4 : 16) && !moreChunks(1)) return nullptr;
     Chunk* c = g_chunks;
     int k = c->list[--c->free];
     if (!c->free) unhang(c);
@@ -63,7 +65,8 @@ void pageDrop(uint8_t* p) {
     if (c->free == 1) hang(c);
     if (c->free < 255 || --c->group->busy) return;
     Group* g = c->group; // nobody uses any of it: back to the heap
-    uint64_t at = (reinterpret_cast<uint64_t>(g->raw) + CHUNK - 1) & ~(CHUNK - 1);
+    uint64_t at = reinterpret_cast<uint64_t>(g->raw);
+    g_have -= g->count;
     for (uint32_t i = 0; i < g->count; i++) unhang(reinterpret_cast<Chunk*>(at + i * CHUNK));
     kfree(g->raw);
     kfree(g);

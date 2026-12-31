@@ -10,10 +10,12 @@ void heapInit(bool high, uintptr_t start, uintptr_t end); // adds memory; high: 
 void* kmalloc(size_t size);     // always below 4 GiB, so devices can use it
 void* kmallocAny(size_t size);  // for data only the CPU touches: files, text
 void* krealloc(void* p, size_t size); // on failure p stays valid
+void* kmallocAligned(size_t size, size_t align); // align: a power of 2, from 256 on
 void kfree(void* p);
 
 struct HeapStats { size_t total, used, peak; uint32_t blocks; };
 HeapStats heapStats();
+void heapRest();
 size_t bigLimit();              // the most one file or pipe may hold
 
 // Find RAM for the heap: all of it (Multiboot2 memory map, or the CMOS size and a probe on
