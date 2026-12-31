@@ -1,4 +1,5 @@
 #include <dom.hpp>
+const char* browserAgent(); // browser.cpp
 #include <interrupts.hpp>
 #include <js.hpp>
 #include <wasm.hpp>
@@ -769,6 +770,7 @@ static const struct { const char* name; Native f; int length; } TOOLS[] = {
         b.release();
         return r;
     }, 2},
+    {"agent", FN { return textOf(vm, browserAgent(), strlen(browserAgent())); }, 0},
     {"view", FN {
         Dom& d = domOf(vm);
         if (jsTrue(a[0])) layout(d);

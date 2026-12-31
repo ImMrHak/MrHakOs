@@ -26,7 +26,9 @@ void deskPaste(bool lines);                  // what was copied goes to the prog
 TabView* deskView();                    // the picture of this tab, made on first use; null = no desktop
 void deskViewEnd();
 void deskOpen(const char* path); // a file or folder with the window that shows such ones
-void deskBrowser(const char* url, bool direct = false); // a new tab in the browser window; direct: without Tor
+extern int g_browserWay;            // how the browser opens: 0 not chosen yet (then through Tor), 1 through Tor, 2 without
+void deskBrowser(const char* url, bool direct = g_browserWay == 2); // a new tab in the browser window; direct: without Tor
+void deskLeaveTor(const char* url); // asks the user whether to open this without Tor. The question is the system's own, so no page can fake it
 bool deskWebTab();                  // this program runs in such a tab
 extern char* g_browserStart;        // what a new browser opens first; it frees it
 void deskOff();                     // as if somebody chose "Switch off": saves first

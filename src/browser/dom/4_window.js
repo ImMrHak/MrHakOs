@@ -757,7 +757,7 @@ class History {
 tag(History, 'History');
 
 // ---- The same for every user ----
-const AGENT = 'Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0';
+const AGENT = $.agent(), OWN = AGENT.includes('MrHakOS'), OS = OWN ? 'MrHakOS x86_64' : 'Windows NT 10.0; Win64; x64'; // the same as in the requests: see browserAgent()
 const refuse = (n = 'NotAllowedError') => Promise.reject(oops(n, 'this is not available'));
 class Navigator { constructor(k) { if (k !== HOLDS) illegal(); } } class Screen { constructor(k) { if (k !== HOLDS) illegal(); } } class Performance extends EventTarget {} class MediaQueryList extends EventTarget {} class Crypto { constructor(k) { if (k !== HOLDS) illegal(); } } class SubtleCrypto { constructor(k) { if (k !== HOLDS) illegal(); } }
 const LANGS = Object.freeze(['en-US', 'en']), PLUGINS = Object.assign([], { item: () => null, namedItem: () => null, refresh: nothing });
@@ -766,7 +766,7 @@ const PARTS = { // one of each: pages compare them
     permissions: { query: q => Promise.resolve(Object.assign(new EventTarget(), { state: 'denied', name: q && q.name, onchange: null })) }, locks: new LockManager(HOLDS),
     storage: { estimate: async () => ({ quota: 10737418240, usage: 0 }), persist: async () => false, persisted: async () => false }, mediaSession: { metadata: null, playbackState: 'none', setActionHandler: nothing, setPositionState: nothing },
     userActivation: { hasBeenActive: true, isActive: true }, mediaCapabilities: { decodingInfo: async c => { const v = c && c.video, a = c && c.audio, supported = !!(v || a) && !c.keySystemConfiguration && (!v || (film(null, 0, v.contentType) && v.width * v.height <= 2100000)) && (!a || film(null, 0, a.contentType)); return { supported, smooth: supported, powerEfficient: false }; } },
-    userAgent: AGENT, appVersion: '5.0 (Windows)', appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko', productSub: '20100101', vendor: '', vendorSub: '', platform: 'Win32', oscpu: 'Windows NT 10.0; Win64; x64', language: 'en-US', onLine: true, cookieEnabled: true, hardwareConcurrency: 2, maxTouchPoints: 0, doNotTrack: 'unspecified', globalPrivacyControl: true, webdriver: false, pdfViewerEnabled: true, buildID: '20181001000000'
+    userAgent: AGENT, appVersion: OWN ? '5.0 (X11)' : '5.0 (Windows)', appName: 'Netscape', appCodeName: 'Mozilla', product: 'Gecko', productSub: '20100101', vendor: '', vendorSub: '', platform: OWN ? OS : 'Win32', oscpu: OS, language: 'en-US', onLine: true, cookieEnabled: true, hardwareConcurrency: 2, maxTouchPoints: 0, doNotTrack: 'unspecified', globalPrivacyControl: true, webdriver: false, pdfViewerEnabled: true, buildID: '20181001000000'
 };
 for (const k in PARTS) both(Navigator.prototype, k, () => PARTS[k]);
 hide(Navigator.prototype, { javaEnabled() { return false; }, sendBeacon() { return true; }, vibrate() { return false; }, registerProtocolHandler() {}, share() { return refuse(); }, canShare() { return false; }, taintEnabled() { return false; } }); // what sendBeacon is asked to report stays here

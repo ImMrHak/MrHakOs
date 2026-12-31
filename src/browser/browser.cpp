@@ -21,7 +21,7 @@
 #include <ui.hpp>
 #include <web.hpp>
 #if defined(CAGE)
-bool cageSwitch();
+bool cageSwitch(int what = 0, const char* url = nullptr);
 #endif
 
 // The browser. Loading runs in tasks of its own; the task that owns the window
@@ -35,7 +35,11 @@ bool cageSwitch();
 // (dom.cpp) unless they are switched off, but only in the task that owns the window,
 // and what they ask of the window happens after they have returned.
 
-static const char AGENT[] = "Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0"; // that of Tor Browser
+// Through Tor everybody has to look alike: the description of Tor Browser. Without Tor we say who we are;
+// "Gecko" and "Firefox" stay in there as in other browsers, because sites choose by them what they send.
+static const char AGENT_TOR[] = "Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0";
+static const char AGENT_OWN[] = "Mozilla/5.0 (X11; MrHakOS x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 MrHakOS/" MRHAKOS_VERSION;
+const char* browserAgent() { return torModeActive() ? AGENT_TOR : AGENT_OWN; }
 
 enum ResState : uint8_t { R_WAIT, R_BUSY, R_DONE, R_FAILED };
 static const int SIZES = 6;
@@ -480,7 +484,7 @@ static bool fetchIt(Doc* d, Want want, char* url, WebSession* session, WebResult
         q.url = url;
         q.method = method;
         q.headers = head.text();
-        q.userAgent = AGENT;
+        q.userAgent = browserAgent();
         const Buffer& form = a ? a->body : d->post;
         if (post) { q.body = reinterpret_cast<const uint8_t*>(form.text()); q.bodyLen = static_cast<uint32_t>(form.len); }
         q.maxBytes = want == WANT_PAGE || a ? 64u << 20 : 24u << 20;
@@ -1159,6 +1163,9 @@ static bool bookmarks(Buffer& b) {
 static void homePage(Buffer& h) {
     look(h);
     appendFormat(h, "<title>New page</title><svg width=44 height=44 viewBox='0 0 256 256' style='margin-top:40px'><path d='M22 204L86 66L128 142L170 66L234 204' fill=none stroke='#%06x' stroke-width=34 stroke-linecap=round stroke-linejoin=round /></svg>", ui::ACCENT);
+    if (!g_browserWay) h.append("<h2>How do you want to browse?</h2><div class=c><p><a class=b href='browser:way-normal'>Normal</a> <span class=s>Fast, and nearly every site works. Sites see your address, like in other browsers.</span></p>"
+        "<p><a class=b href='browser:way-tor'>Private, through Tor</a> <span class=s>No site sees who you are. Slower, and many sites turn Tor visitors away or ask again and again whether they are robots.</span></p>"
+        "<p class=s>You can change this in Settings, Privacy, and switch for a while with the button beside the address.</p></div>");
     h.append("<form class=f action='browser:search' method=get><input type=text name=q autofocus placeholder='Search with DuckDuckGo, or type an address'><input type=submit value=Search></form><p class=s>");
     h.append(torModeActive() ? "Through Tor: every site gets its own way, and none sees your address. <a href='browser:direct'>Switch to a direct connection</a>" : "Direct: fast, but sites and your network provider can see your address. <a href='browser:tor'>Switch to Tor</a>");
     h.append("</p>");
@@ -1218,8 +1225,8 @@ static void privacyPage(Browser& b, const Doc* about, Buffer& h) {
         "<tr><td>Cookies<td>A site can only read its own, and one that is shown inside another gets separate ones there. %d held now, none saved."
         "<tr><td>Sites kept apart<td>Each site has its own Tor circuit, so two sites cannot see that the same person visits them."
         "<tr><td>Encryption<td>HTTPS is always tried first. Unencrypted pages open only if you say so."
-        "<tr><td>What sites learn<td>No page tells the next one where you came from. Every user sends the same description: Tor Browser on Windows, in English."
-        "<tr><td>Traces<td>No history, cache or cookies on any disk.</table></div>", b.scripts ? "They run in an interpreter of our own that makes no machine code. They all see the same computer: Windows, English, UTC, two processors, no graphics card, a clock that counts in steps, and drawings that come back empty. They cannot reach your own network." : "Switched off. Sites cannot measure anything, but many show little without them.", trackerCount(), b.blocked, b.cleaned, b.jar.count);
+        "<tr><td>What sites learn<td>No page tells the next one where you came from. Through Tor every user sends the same description, that of Tor Browser. Without Tor the browser says that it is MrHakOS."
+        "<tr><td>Traces<td>No history, cache or cookies on any disk.</table></div>", b.scripts ? "They run in an interpreter of our own that makes no machine code. They all see the same computer: English, UTC, two processors, no graphics card, a clock that counts in steps, and drawings that come back empty. They cannot reach your own network." : "Switched off. Sites cannot measure anything, but many show little without them.", trackerCount(), b.blocked, b.cleaned, b.jar.count);
     h.append("<h2>What it cannot hide</h2><div class=c><p>The way it speaks TLS differs from Tor Browser, so an attentive site can tell that you use MrHakOS. For that crowd to hide in, use Tor Browser. What you type into a site, the site knows.</p></div></main>");
 }
 static void problemPage(const Doc* d, Buffer& h) {
@@ -1519,6 +1526,31 @@ static void useTor(Ui& u, bool on) {
     u.b.tor = g_torOnce = on;
     identity(u); // pages and cookies of one must not meet the other
     tell(u, on ? "Tor is on. This is a new identity." : torModeActive() ? "The whole system uses Tor (command: tor off)" : "Tor is OFF: sites see your real address");
+}
+static void chooseWay(Ui& u, bool tor) { // the first time; later in Settings
+#if defined(CAGE)
+    if (!cageSwitch(tor ? 1 : 2)) return;
+    g_browserWay = tor ? 1 : 2;
+    if (u.b.tor != tor) { u.quit = true; return; }
+#else
+    g_browserWay = tor ? 1 : 2;
+    if (u.b.tor != tor) { useTor(u, tor); return; }
+#endif
+    internalPage(u, "home", true);
+}
+// A site that does not let Tor visitors in: it says "forbidden" or "too many requests", or shows Google's page about unusual traffic.
+static bool refusesTor(const Doc* d) {
+    return d && torModeActive() && !d->internal && !d->inside && !isOnion(d->site) && d->state == DOC_READY && (d->status == 403 || d->status == 429 || d->status == 503 || findText(d->url, "/sorry/index"));
+}
+static const char LEAVE[] = "This site turns Tor visitors away.  Open it without Tor?";
+static Rect leaveRect(const Ui& u) { const int w = textWidth(LEAVE, strlen(LEAVE), 14 * u.U, 0) + 28 * u.U; return {(u.w - w) / 2, u.h - 46 * u.U, w, 32 * u.U}; }
+static void leaveTor(Ui& u) {
+    const Doc* d = now(u);
+#if defined(CAGE)
+    cageSwitch(3, d->url);
+#else
+    deskLeaveTor(d->url);
+#endif
 }
 static void step(Ui& u, int by) { if (!u.dom || u.shown != now(u) || !domBack(*u.dom, by)) leave(u, by); }
 static void addBookmark(Ui& u, const char* url = nullptr) { // or takes it away; url: only that
@@ -2669,6 +2701,7 @@ static void draw(Ui& u) {
     }
     if (Ui* l = listOwner(u)) drawList(*l, s, area);
     auto strip = [&](int x, int y, const char* t, uint32_t back, uint32_t ink) { int bw = width(t, 13 * U) + 18 * U; if (bw > w - 40 * U) bw = w - 40 * U; if (x < 0) x = w - bw - 20 * U; Clip c = {x, y, x + bw - 6 * U, y + 26 * U}; drawBox(s, area, x, y, bw, 26 * U, 6 * U, back); word(s, c, x + 9 * U, y, 26 * U, t, 13 * U, ink); };
+    if (!u.parent && refusesTor(d)) { const Rect k = leaveRect(u); drawBox(s, area, k.x, k.y, k.w, k.h, 6 * U, PICKED); word(s, area, k.x + 14 * U, k.y, k.h, LEAVE, 14 * U, 0xFFFFFF); }
     if (u.hint[0]) strip(6 * U, h - 32 * U, u.hint, 0xF0000000 | ui::PANEL, INK);
     if (u.noteMs) strip(-1, h - 34 * U, u.note, PICKED, 0xFFFFFF);
     if (u.inFind) {
@@ -2833,6 +2866,7 @@ static void action(Ui& u, const char* a) { // links of our own pages
         reload(u);
     }
     else if (strcmp(a, "identity") == 0) { identity(u); tell(u, "New identity: nothing from before is left"); }
+    else if (strcmp(a, "way-tor") == 0 || strcmp(a, "way-normal") == 0) chooseWay(u, a[4] == 't');
     else if (strcmp(a, "tor") == 0) useTor(u, true);
     else if (strcmp(a, "direct") == 0) useTor(u, false);
     else if (strcmp(a, "scripts") == 0 || strcmp(a, "noscripts") == 0) { u.b.scripts = a[0] == 's'; internalPage(u, "privacy", true); }
@@ -3115,6 +3149,7 @@ static void pageKey(Ui& u, char key) { // what the key does by itself
 }
 static void onPress(Ui& u, int button, int x, int y) {
     u.dirty = true;
+    if (!u.parent && !button && refusesTor(now(u)) && in(leaveRect(u), x, y)) { leaveTor(u); return; }
     if (!u.parent && toolPress(u, button, x, y)) return;
     if (!u.parent) if (Ui* l = listOwner(u)) if (l != &u) { Rect at = placeOf(*l); onPress(*l, button, x - at.x, y - at.y); return; }
     if (u.list) { if (in(u.listBox, x, y)) pickOption(u, u.listTop + (y - u.listBox.y) / (26 * u.U)); else u.list = nullptr; return; }
@@ -3391,10 +3426,11 @@ void browserMain(const char* first, bool tor, bool text) { // called by src/cage
 }
 #else
 int cmdBrowser(int argc, char** argv) {
-    Run r = {nullptr, true, false};
+    Run r = {nullptr, g_browserWay != 2, false};
     int i = 1;
     for (; i < argc; i++) {
         if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "--direct") == 0) r.tor = false;
+        else if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--tor") == 0) r.tor = true;
         else if (strcmp(argv[i], "text") == 0 && !r.text) r.text = true;
         else break;
     }

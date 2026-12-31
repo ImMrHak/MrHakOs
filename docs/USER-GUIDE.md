@@ -380,7 +380,7 @@ Keys: Ctrl+L address, Ctrl+F find, Ctrl+R reload, Ctrl+D bookmark (again: remove
 What it does for your privacy:
 
 - **Tor by default**, one circuit per site. If Tor cannot connect, nothing is loaded. The **Tor** button shows the way and gives a new circuit
-- **Scripts** run in an interpreter of our own that makes no machine code. All see the same computer: Windows, English, UTC, two processors, a clock that counts in steps, and drawings that come back empty. The same button also switches scripts off; Esc ends those that hang
+- **Scripts** run in an interpreter of our own that makes no machine code. All see the same computer: English, UTC, two processors, a clock that counts in steps, and drawings that come back empty. The same button also switches scripts off; Esc ends those that hang
 - **Sound** only after you clicked or typed something in the page
 - Public pages may not reach your own network, and what scripts store is gone on closing
 - **HTTPS first**: an unencrypted page opens only if you agree
@@ -388,7 +388,8 @@ What it does for your privacy:
 - **Downloads** never start by themselves: a file gets a page with *Save it*, and for PDF, music and films *Save and open*. The name is made safe and never replaces another file
 - Marks such as `utm_source` are cut from addresses
 - **Cookies** only for the site you are on. Cookies and history live in memory and are overwritten on closing; bookmarks and downloads are files in memory
-- Sites get no referrer, and the same description as Tor Browser on Windows
+- **Through Tor or not:** the first time, the browser asks how you want to browse. Settings, Privacy changes it later; the button beside the address switches for a while. Many sites turn Tor visitors away or ask again and again whether they are robots: a button at the bottom then offers to open that one page without Tor
+- Sites get no referrer. Through Tor everybody sends the description of Tor Browser; without Tor the browser says that it is MrHakOS
 - **New identity** forgets everything and changes all circuits
 
 Video is H.264 with AAC sound, in MP4, also when a page delivers it in pieces.

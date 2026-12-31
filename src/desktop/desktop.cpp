@@ -1580,9 +1580,35 @@ void deskBrowser(const char* url, bool direct) {
     kfree(g_browserStart);
     g_browserStart = url ? static_cast<char*>(kmallocAny(strlen(url) + 1)) : nullptr;
     if (g_browserStart) memcpy(g_browserStart, url, strlen(url) + 1);
-    if (newTab(WEB)) typeInto(g_page, direct ? "browser -d; exit\n" : "browser; exit\n"); // the tab goes with it
+    if (newTab(WEB)) typeInto(g_page, direct ? "browser -d; exit\n" : "browser -t; exit\n"); // the tab goes with it
 }
 bool deskWebTab() { return console()->web; }
+int g_browserWay = 0;
+static char* g_leaveTor = nullptr;       // waits for the question, then for the answer
+static bool g_leaveAsked = false;
+void deskLeaveTor(const char* url) {
+    if (g_leaveTor || !(startsWith(url, "https://") || startsWith(url, "http://"))) return;
+    char* t = static_cast<char*>(kmallocAny(strlen(url) + 1));
+    if (t) { memcpy(t, url, strlen(url) + 1); g_leaveAsked = false; g_leaveTor = t; }
+}
+static void leaveTorAsk() {
+    if (!g_leaveTor || g_leaveAsked || g_asking || g_locked) return;
+    Dialog d;
+    memset(&d, 0, sizeof(d));
+    const char* host = findText(g_leaveTor, "://") + 3;
+    int n = 0;
+    while (host[n] && host[n] != '/' && host[n] != '?' && host[n] != '#' && n < 60) n++;
+    formatText(d.title, sizeof(d.title), "Open without Tor?");
+    formatText(d.text[0][0], 96, "%.*s", n, host);
+    copyText(d.text[1][0], 96, "The site then sees your real address, and your");
+    copyText(d.text[2][0], 96, "provider sees that you visit it. Other tabs stay in Tor.");
+    d.lines = 3;
+    d.yes = "Open";
+    d.act = ACT_LEAVE_TOR;
+    d.icon = I_WEB;
+    g_leaveAsked = true;
+    openDialog(d);
+}
 void ui::openWeb(const char* address) { deskBrowser(address); }
 TabView* deskView() {
     Console* c = console();
@@ -1822,6 +1848,7 @@ void ui::openDialog(const Dialog& d) {
 }
 static void closeDialog(bool yes) {
     moving([] { g_asking = false; g_spot = S_NONE; keysNow(); paintAll(); }, 120);
+    if (g_ask.act == ACT_LEAVE_TOR && g_leaveTor) { if (yes) deskBrowser(g_leaveTor, true); memset(g_leaveTor, 0, strlen(g_leaveTor)); kfree(g_leaveTor); g_leaveTor = nullptr; g_ask.act = 0; return; }
     if (yes && g_ask.yes) { if (g_ask.act == ACT_END) endChosen(); else fileAct(g_ask.act); }
 }
 
@@ -3275,6 +3302,7 @@ static void deskTask(void*) {
         listCheck();
         keys();
         wantedTab();
+        leaveTorAsk();
         clearInterruptRequest();
         clearUp();
         cpuRelax();

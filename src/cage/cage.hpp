@@ -28,7 +28,7 @@ enum CageCall : uint64_t {
     CAGE_PASTE,         // (1: with lines) what was copied comes as keys; only just after a key
     CAGE_SAY,           // (text) a notice in the corner
     CAGE_TAB,           // (address or 0) a new tab, with Tor as this one
-    CAGE_SWITCH,        // a new, empty tab of the other kind: with Tor, or direct
+    CAGE_SWITCH,        // (what, address) 0: a new, empty tab of the other kind: with Tor, or direct. 1, 2: from now on with Tor, without. 3: ask the user about opening an address without Tor
     CAGE_OPEN,          // (name in Downloads, "": the folder) with the program for it
     CAGE_LIST,          // (to PageFile[], most) -> count: what lies in Downloads
     CAGE_THERE,         // (name) -> 1: there is such a file in Downloads
@@ -93,6 +93,7 @@ struct CageNow {                                // one page for each program; it
     volatile bool keys, events;                 // there are some
     volatile bool tor, torReady;                // everything goes through Tor; a way is there
     volatile bool direct;                       // the program was started without Tor
+    volatile uint8_t way;                       // g_browserWay
     volatile bool online, full, sound, text;    // text: `browser text`
     volatile int32_t wantW, wantH, scale, mouseX, mouseY, columns;
     volatile uint32_t colour[CAGE_COLOURS];

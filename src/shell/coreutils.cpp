@@ -1155,7 +1155,7 @@ const Command CORE_COMMANDS[] = {
     {"basename", cmdBasename, "basename PATH [SUFFIX]", "strip the directory from a path", G_TEXT},
     {"dirname", cmdDirname, "dirname PATH", "strip the last part of a path", G_TEXT},
     {"date", cmdDate, "date [+FORMAT|set \"YYYY-MM-DD HH:MM:SS\"|zone [+HOURS]|sync|source]", "show or set the clock", G_SYSTEM},
-    {"browser", cmdBrowser, "browser [-d] [ADDRESS] | browser [-d] text ADDRESS", "private web browser, through Tor (-d: without Tor); text: print a page", G_NET},
+    {"browser", cmdBrowser, "browser [-d|-t] [ADDRESS] | browser [-d|-t] text ADDRESS", "web browser (-t: through Tor, -d: without); text: print a page", G_NET},
     {"top", cmdTop, "top [list]", "task manager: processor, memory, network and what is running", G_SYSTEM},
     {"sleep", cmdSleep, "sleep SECONDS", "wait", G_SYSTEM},
     {"time", cmdTime, "time COMMAND [ARG...]", "measure how long a command takes", G_SYSTEM},

@@ -1,3 +1,4 @@
+#include <privacy.hpp>
 #include <cage.hpp>
 
 #if defined(__x86_64__)
@@ -75,6 +76,7 @@ static void refresh(Cage* c) { // what the program can see
     const HeapStats h = heapStats();
     const uint64_t spare = h.total / 16 < 64u << 20 ? h.total / 16 : 64u << 20, left = h.total - h.used;
     n.room = left > spare ? left - spare : 0;
+    n.way = static_cast<uint8_t>(g_browserWay);
     if (c->helper) { n.sound = c->helper->kind == CAGE_PLAYER && soundHere(); n.closing = c->helper->closing || taskCurrent()->killed; return; }
     const Console* k = console();
     const TabView* v = c->text ? nullptr : k->view;
@@ -309,7 +311,22 @@ static int64_t answer(Cage* c, Space* s, const Regs* r) {
             kfree(t);
             return ok;
         }
-        case CAGE_SWITCH: if (c->text || !spend(c->touchedMs, 10000)) return 0; deskBrowser(nullptr, c->tor); return 1; // empty: an address could tell who asks
+        case CAGE_SWITCH: // only just after the user did something, and never with an address: that could tell who asks
+            if (c->text || a > 3 || !spend(c->touchedMs, 10000)) return 0;
+            if (a == 1 || a == 2) { // the first choice; later ones are made in Settings
+                if (g_browserWay) return 0;
+                g_browserWay = static_cast<int>(a);
+                if (c->tor == (a == 1)) return 1;
+            }
+            if (a == 3) { // the user sees the site and decides; the question is drawn by the desktop
+                char* t = c->tor ? static_cast<char*>(kmallocAny(URL_MAX_LEN)) : nullptr;
+                const bool ok = t && textIn(s, t, b, URL_MAX_LEN);
+                if (ok) { for (const char* p = t; *p; p++) if (*p <= ' ' || *p == 127) { kfree(t); return 0; } deskLeaveTor(t); }
+                kfree(t);
+                return ok;
+            }
+            deskBrowser(nullptr, c->tor);
+            return 1;
         case CAGE_OPEN: if (c->text || !placeOf(c, s, a, path, true) || !spend(c->touchedMs, 30000)) return 0; deskOpen(path); return 1;
         case CAGE_LIST: {
             const int most = b < 500 ? static_cast<int>(b) : 500;
@@ -548,10 +565,11 @@ void helperTask(void* arg) { // helper.cpp starts it
 }
 
 int cmdBrowser(int argc, char** argv) {
-    bool tor = true, text = false;
+    bool tor = g_browserWay != 2, text = false;
     int i = 1;
     for (; i < argc; i++) {
         if (strcmp(argv[i], "-d") == 0 || strcmp(argv[i], "--direct") == 0) tor = false;
+        else if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--tor") == 0) tor = true;
         else if (strcmp(argv[i], "text") == 0 && !text) text = true;
         else break;
     }

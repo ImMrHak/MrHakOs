@@ -151,7 +151,8 @@ bool deskKey(int key) { return key == DESK_FULL && ask(CAGE_FULL); }
 void deskPaste(bool lines) { ask(CAGE_PASTE, lines); }
 void deskSay(const char* text) { ask(CAGE_SAY, at(text)); }
 void deskBrowser(const char* url, bool) { ask(CAGE_TAB, at(url)); }
-bool cageSwitch() { return ask(CAGE_SWITCH) != 0; }
+bool cageSwitch(int what, const char* url) { return ask(CAGE_SWITCH, static_cast<uint64_t>(what), at(url)) != 0; }
+int g_browserWay = 0;
 TabView* deskView() { look(); return &g_view; }
 void deskViewEnd() { kfree(g_view.px); g_view.px = nullptr; }
 
@@ -343,6 +344,7 @@ extern "C" __attribute__((noreturn, used)) void cageStart(const CageNow* now, co
     heapInit(false, now->heap, now->heapEnd);
     if (now->kind != CAGE_BROWSER) { decoderMain(now); ask(CAGE_EXIT, 0); }
     g_torOnce = !now->direct;
+    g_browserWay = now->way;
     look();
     useRoots();
     browserMain(first, !now->direct, now->text);
